@@ -18,24 +18,13 @@
 
 - **Identificadores técnicos:**
   - Crates `zumby-*`.
-  - Bundle id: **pendiente**. Tiene que ser un dominio que controlemos al revés. `zumby.app` está ocupado, así que `app.zumby.desktop` no vale. Si se compra `zumby.chat`, sería `chat.zumby.desktop`.
+  - Bundle id: **`dev.klausus.zumby`** (el dominio de la web al revés).
   - Esquema propio de URL `zumby://`.
-- **Disponibilidad del nombre (comprobada el 15/12/2026):**
-
-  | Dónde | Resultado |
-  |---|---|
-  | GitHub `zumby` | **Ocupado** (un usuario desde 2017) |
-  | GitHub `zumby-app`, `zumbyapp` | Libres |
-  | crates.io `zumby`, `zumby-core`, `zumby-protocol` | Libres |
-  | Dominios `zumby.com`, `.app`, `.org`, `.es`, `.eu` | **Ocupados** |
-  | Dominios `zumby.chat`, `zumby.dev`, `zumbyapp.com` | Libres |
-
-- **Reservar el nombre:**
-  - **Organización de GitHub `zumby-app`**: gratis, se crea desde la web (la API no permite crear organizaciones). El repositorio se transfiere a ella cuando exista.
-  - **Dominio**: `zumby.chat` encaja con la app (unos 30–40 €/año); `zumby.dev` o `zumbyapp.com` como alternativa.
-  - **crates.io: no reservar con crates vacíos**: sus normas prohíben ocupar nombres sin uso real. Se publica cuando haya código útil (p. ej. `zumby-protocol`).
-  - npm ya no hace falta (no hay frontend en JavaScript).
-  - **EUIPO** (software, clases 9 y 38): antes de la v1.0. No hay apps llamadas "Zumby"; lo más parecido son las apps de fitness de Zumba/Zumbini (otro sector).
+- **Es un proyecto personal (hobby).** Decidido el 15/12/2026:
+  - **Web:** `zumby.klausus.dev`, un subdominio del dominio propio. No se compra dominio.
+  - **GitHub:** sin organización; el repositorio vive en la cuenta personal (`Klausus/zumby`). El usuario `zumby` de GitHub está ocupado desde 2017, pero no afecta: el nombre del repositorio es libre dentro de cada cuenta.
+  - **crates.io:** se publica cuando haya código útil (p. ej. `zumby-protocol`). Nunca crates vacíos para reservar el nombre (las normas de crates.io lo prohíben). `zumby` está libre a 15/12/2026.
+  - **Sin registro de marca.** La EUIPO es la oficina de marcas de la Unión Europea; registrar "Zumby" solo tendría sentido si el proyecto creciera mucho. No hay apps llamadas "Zumby"; lo más parecido son las apps de fitness de Zumba/Zumbini (otro sector).
 - **Marcas de terceros en la UI:** la app no muestra "MSN" ni "Windows Live" en ningún texto. Las opciones usan nombres neutros (p. ej. "Imágenes a la derecha / a la izquierda"). La referencia a MSN queda para la documentación interna.
 
 ## 1. Qué es
@@ -440,7 +429,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 1. **Core:** workspace de Cargo, `zumby-core` como librería, `zumby-app` con la ventana principal, crate `zumby-protocol` (JSON-RPC, `hello` con versión), supervisor de procesos con espera exponencial, modelo de datos en SQLite y **`zumby-mod-fake`**.
    - **Hecho (15/12/2026), el esqueleto:** workspace con los 5 crates; protocolo con tipos y tests; `zumby-core` con `es_zumbido` y la conexión con un módulo (`modulo.rs`: arrancar, `hello`, peticiones y eventos); `zumby-mod-fake` con datos de los mockups y test de punta a punta; `zumby-app` con la lista de contactos en Slint rellenada desde el módulo de pruebas; `zumby-web` que abre una URL. Falta: supervisor con reinicios, SQLite y el resto.
    - **Medida de referencia** (macOS, Apple Silicon, `--release`, solo la lista de contactos): `zumby-app` **48 MB de huella física** (lo que muestra el Monitor de Actividad; el RSS da 98 MB porque cuenta las librerías compartidas del sistema), CPU en reposo 0 %. `zumby-mod-fake`: 1,6 MB. Binarios: app 11 MB, `zumby-web` 1 MB. Para comparar con el umbral de la fase 0, usar siempre la huella física.
-2. **Módulo Telegram** con TDLib: QR, lista de chats, enviar y recibir texto. Hace falta `api_id` y `api_hash` de my.telegram.org (**nunca en el repositorio**: variables de entorno o un fichero local ignorado por git).
+2. **Módulo Telegram** con TDLib: QR, lista de chats, enviar y recibir texto. Usa el `api_id` y el `api_hash` de my.telegram.org, que están en `~/.config/zumby/dev.env` (ver §17). **Nunca en el repositorio.**
 3. **UI estilo MSN:** lista de contactos, componente de conversación en los dos modos, notificaciones y avisos emergentes.
 4. **Módulo WhatsApp** (cuando haya un número secundario): QR, guardar el history sync inicial, lista de chats, enviar y recibir texto.
 5. **Contenido:** multimedia (con `zumby-web` para el vídeo), grupos, confirmaciones de lectura, "escribiendo…", texto enriquecido y vistas previas de enlaces.
@@ -515,18 +504,23 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
 
 - **Stack definitivo:** Slint, iced o Tauri, según la fase 0 (§13).
 - **Licencia libre concreta**, antes de la v1.0 (§12).
-- **Dominio y organización de GitHub** (§0), y con ellos el bundle id.
 - **Botones de ventana en macOS:** los nativos (semáforo) o los dibujados en la app.
 - **Telegram y la base de mensajes de TDLib:** duplicar en el core o pedir a TDLib bajo demanda (§3).
 
 ## 17. Repositorio y convenciones
 
-- **Repositorio:** git, rama `main`, en GitHub como **privado** (`Klausus/zumby`) hasta la v1.0. Se transferirá a la organización cuando exista (§0).
+- **Repositorio:** git, rama `main`, en GitHub como **privado** (`Klausus/zumby`) hasta la v1.0. Sin organización (§0).
 - **Identidad de git del repositorio:** `Klausus` con el correo *noreply* de GitHub, para no publicar un correo personal cuando el repositorio sea público.
 - **Estructura:** `crates/` (librerías), `apps/` (`zumby-app`, `zumby-web`), `modules/` (un binario por servicio), `assets/` (sonidos e imágenes propios), `docs/mockup/`.
 - **Idioma del código:** comentarios y documentación en español. Identificadores en español en el core y la app (`es_zumbido`, `Modulo::saludar`), **salvo el protocolo**, cuyos nombres viajan por el cable y están en inglés (`hello`, `send_text`, `ChatSummary`).
 - **Antes de cada commit:** `cargo fmt --all`, `cargo clippy --workspace --all-targets` sin avisos y `cargo test --workspace`.
 - **Secretos:** nunca en el repositorio (`api_id`/`api_hash` de Telegram, sesiones, bases de datos). El `.gitignore` ya excluye `.env*`, `*.session`, `*.sqlite`, `*.db` y `datos-dev/`.
+- **Credenciales de desarrollo:** en **`~/.config/zumby/dev.env`**, fuera del repositorio (carpeta con permisos `700` y fichero con `600`, solo legible por el usuario). Variables:
+  - `ZUMBY_TG_API_ID`
+  - `ZUMBY_TG_API_HASH`
+
+  Los módulos las leen de las variables de entorno; para desarrollo se cargan desde ese fichero. Claude no debe mostrar sus valores en la conversación ni copiarlos a ningún fichero del repositorio.
+  - Para las versiones publicadas, el `api_id` y el `api_hash` irán dentro del binario (es lo normal en los clientes de Telegram open source; Telegram pide que cada fork use los suyos). Se meterán al compilar, desde variables de entorno, nunca escritos en el código.
 - **Herramientas instaladas a nivel de sistema** en el Mac de desarrollo (sirven para otros proyectos): Rust con `rustup` (`clippy`, `rustfmt`, `rust-analyzer`), `cmake` y `pkg-config` con Homebrew, `ffmpeg`, `gh`.
 
 ---
