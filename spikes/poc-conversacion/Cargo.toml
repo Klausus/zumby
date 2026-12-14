@@ -1,0 +1,22 @@
+[package]
+name = "poc-conversacion"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Fase 0.1: prueba de concepto de la ventana de conversación en Slint"
+
+[features]
+# Renderizador alternativo para comparar con femtovg (el de por defecto).
+skia = ["slint/renderer-skia"]
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["webp", "png"] }
+ogg = "0.9.2"
+opus-decoder = "0.1.1"
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav"] }
+slint = { version = "1.19.1", features = ["unstable-fontique-012", "unstable-winit-030"] }
+spellbook = "0.4.2"
+zumby-protocol = { version = "0.0.1", path = "../../crates/zumby-protocol" }
+
+[build-dependencies]
+slint-build = "1.19.1"

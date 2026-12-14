@@ -147,12 +147,13 @@ Si la prueba de la fase 0 (§13) sale mal con Slint y con iced, se vuelve a este
 | Imágenes y WebP animado | `image` |
 | Stickers TGS (Lottie) | bindings de `rlottie` (o convertir a fotogramas en caché) |
 | Stickers WebM | convertir a WebP animado con ffmpeg y guardar en caché |
-| Reproducir audio (notas de voz, MP3) | `rodio` + `symphonia` para MP3, WAV, etc. **Opus: comprobar**; si `symphonia` no lo decodifica, usar `ogg` + bindings de `libopus` |
+| Reproducir audio (notas de voz, MP3) | `rodio` (0.23) + `symphonia` para MP3, WAV, etc. **Opus: `symphonia` 0.6 no lo decodifica**; se usa `ogg` + **`opus-decoder`** (Rust puro, sin libopus; probado en la fase 0) |
 | Grabar notas de voz | `cpal` + codificador Opus + contenedor OGG |
 | Corrector ortográfico | `spellbook` (compatible con Hunspell) + diccionarios de LibreOffice (revisar licencias) |
 | Grafemas y emojis | `unicode-segmentation` + datos de emojis de Unicode |
 | Traducciones | `fluent-rs` |
-| Bandeja del sistema | `tray-icon` |
+| Bandeja del sistema | la de Slint (feature `system-tray`) o `tray-icon` |
+| Renderizado | **renderizador por software de Slint** (fase 0: el único que cumple la memoria con varias ventanas) |
 | Notificaciones del sistema | `notify-rust` o la API nativa de cada sistema |
 | Empaquetado y actualizaciones | `cargo-packager` (tiene actualizador) |
 
@@ -341,7 +342,8 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 ## 10. Paquetes de emojis y emoticonos
 
 - **Objetivo:** el usuario importa los paquetes que quiera (estilo Android, WhatsApp, iOS, MSN…) y elige uno como **principal**.
-- **Paquete por defecto (decidido, se puede cambiar): Noto Color Emoji.** Es el más completo y actualizado, y su licencia (Apache-2.0 para las imágenes) es la más permisiva. Los demás paquetes libres (Twemoji, OpenMoji, Fluent) también se podrán activar y probar.
+- **Cómo se dibujan (fase 0):** cada paquete es una **fuente de emojis en mapa de bits** (CBDT o sbix) que se registra como familia genérica `Emoji` del motor de texto. Así los emojis se colocan, se seleccionan y se copian como texto Unicode. **COLRv1 no se dibuja** en Slint 1.19. Los paquetes de imágenes (PNG) se convertirán a una fuente CBDT o sbix al importarlos.
+- **Paquete por defecto (decidido, se puede cambiar): Noto Color Emoji** (versión CBDT, `NotoColorEmoji.ttf`). Es el más completo y actualizado, y su licencia (Apache-2.0 para las imágenes) es la más permisiva. Los demás paquetes libres (Twemoji, OpenMoji, Fluent) también se podrán activar y probar.
 - **Licencias:**
   - **Se pueden incluir con la app:** Noto Color Emoji (Android; imágenes Apache-2.0, fuente OFL-1.1), Twemoji (CC-BY 4.0, con atribución), OpenMoji (CC BY-SA 4.0), Fluent Emoji de Microsoft (MIT).
   - Fluent Emoji es **la única excepción** a la regla de no usar recursos de Microsoft (§12): se puede porque su licencia MIT lo permite.
@@ -421,6 +423,13 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
         | Corrector ortográfico | Subraya y sugiere palabras |
         | Selección dentro de un mensaje y "Copiar mensaje" | Funcionan |
         | Temblor | Funciona en Windows, macOS y X11; la alternativa funciona en Wayland |
+      - **Resultado (15/12/2026, solo macOS): supera los criterios medibles con el renderizador por software.** Detalle completo en `docs/fase0/poc-conversacion.md`. Resumen:
+        - Memoria: **60 MB con 1 ventana y 111 MB con 5** (software). femtovg (OpenGL) no cumple: 299 MB con 5, unos 50 MB por ventana.
+        - CPU en reposo 0,5 %. Scroll a 60 fps con 1.000 mensajes (41 % de un núcleo mientras se desplaza).
+        - `StyledText` (Slint 1.19) da negrita, cursiva, tachado, subrayado, código, enlaces, selección y copiar. Se genera desde el modelo de entidades.
+        - Emojis del paquete dentro del texto registrando la fuente como familia `Emoji`. **Solo funcionan fuentes en mapa de bits (CBDT, sbix); COLRv1 no se dibuja.**
+        - Pendiente de probar a mano: acentos con tecla muerta, IME, selección, menú contextual, arrastrar la ventana, temblor, audio. Y repetir todo en Windows y Linux.
+        - **Decisiones que salen de la prueba:** renderizador por software por defecto; stickers animados 3 vueltas y se paran (vuelven al pasar el ratón); corrector con retardo y en otro hilo (tarda ~60 ms); notas de voz decodificadas en streaming.
    2. **`zumby-web` (2–3 días).** Abrir un vídeo local y uno de YouTube desde la app nativa en macOS, Windows y Linux con Wayland. Comprobar el error 153 de YouTube y los códecs de WebKitGTK.
    3. **Decisión:**
       - Si la prueba 1 sale bien → plan nativo con Slint.
@@ -455,13 +464,16 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 - ✅ `whatsapp-rust` soporta canales (newsletters) y estados desde la 0.6.0 (ver §11).
 - ✅ Repositorio oficial de `whatsapp-rust`: `oxidezap/whatsapp-rust`, licencia MIT, última versión 0.8.0 (ver §4).
 
+- ✅ Slint 1.19 maqueta texto con entidades y selección (`StyledText`). No admite imágenes en línea, pero los emojis del paquete funcionan como fuente en mapa de bits (fase 0).
+- ✅ `spellbook` + diccionario es_ES funcionan. El cuadro de texto de Slint no puede subrayar: las sugerencias van como fichas debajo.
+- ✅ `symphonia` no decodifica Opus; `opus-decoder` (Rust puro) sí.
+
 **Sigue pendiente:**
-- **Si Slint puede maquetar texto con imágenes en línea** (emojis del paquete) y entidades, y cómo de completa es su selección de texto (fase 0).
-- Si `spellbook` se integra bien con el cuadro de texto de Slint (subrayar palabras y menú de sugerencias).
+- Por qué los emojis de presentación de texto con U+FE0F (✈️, ☺️) salen en blanco y negro (parley).
+- Convertir paquetes de PNG a fuente CBDT/sbix (con `write-fonts` o similar), incluidas las secuencias (ZWJ, tonos de piel, banderas).
 - Si hay bindings de `rlottie` mantenidos o hay que hacerlos (o usar otra librería de Lottie).
 - Si `wry` funciona bien en una ventana propia de `tao` en Wayland, y si WebKitGTK reproduce MP4 H.264 con los plugins habituales de GStreamer (fase 0).
 - Si el reproductor incrustado de YouTube funciona desde `zumby-web` o da el error 153 (§7).
-- Si `symphonia` decodifica Opus o hace falta `libopus` (§4).
 - La licencia exacta de `presage` (su `LICENSE`); sus dependencias son AGPL-3.0.
 - El estado actual de las APIs de `whatsapp-rust` (versión 0.x, cambia a menudo), `presage` y `tdlib-rs`.
 

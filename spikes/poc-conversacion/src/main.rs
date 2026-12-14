@@ -1,0 +1,444 @@
+//! Fase 0.1 (CLAUDE.md §13): prueba de concepto de la ventana de conversación en Slint.
+//!
+//! Uso: `cargo run --release -p poc-conversacion -- [opciones]`
+//!   --ventanas N          abre N ventanas de conversación (por defecto 1)
+//!   --mensajes N          mensajes por ventana (por defecto 1000)
+//!   --emojis PAQUETE      noto (por defecto), colrv1 o sistema
+//!   --temblor-contenido   tiembla el contenido en vez de la ventana (lo de Wayland)
+//!   --inicio              no baja al final de la conversación al abrir
+//!   --captura RUTA.png    guarda una captura de la primera ventana y sale
+//!   --salir-tras S        sale a los S segundos (para medir)
+//!   --sin-animacion       no anima el sticker (para medir su coste)
+//!   --desplazar           desplaza la lista sin parar a 60 pasos/s (para medir el scroll)
+//!   --revisar "TEXTO"     pasa el corrector a TEXTO, muestra el resultado y sale
+//!
+//! Renderizador: software por defecto (el que cumple el límite de memoria). Para comparar:
+//! `SLINT_BACKEND=winit-femtovg`.
+
+slint::include_modules!();
+
+mod corrector;
+mod datos;
+mod markdown;
+mod medios;
+
+use std::cell::{Cell, RefCell};
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use slint::winit_030::WinitWindowAccessor;
+use slint::{ComponentHandle, Model, ModelRc, PhysicalPosition, SharedString, Timer, TimerMode, VecModel};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum PaqueteEmojis {
+    Sistema,
+    Noto,
+    NotoColrv1,
+}
+
+struct Opciones {
+    ventanas: usize,
+    mensajes: usize,
+    paquete: PaqueteEmojis,
+    temblor_contenido: bool,
+    inicio: bool,
+    captura: Option<PathBuf>,
+    salir_tras: Option<u64>,
+    sin_animacion: bool,
+    desplazar: bool,
+}
+
+fn opciones() -> Opciones {
+    let mut o = Opciones {
+        ventanas: 1,
+        mensajes: 1000,
+        paquete: PaqueteEmojis::Noto,
+        // En Wayland no se puede mover la ventana: se usa la alternativa.
+        temblor_contenido: std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        inicio: false,
+        captura: None,
+        salir_tras: None,
+        sin_animacion: false,
+        desplazar: false,
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--ventanas" => o.ventanas = args.next().and_then(|v| v.parse().ok()).unwrap_or(1).max(1),
+            "--mensajes" => o.mensajes = args.next().and_then(|v| v.parse().ok()).unwrap_or(1000),
+            "--emojis" => {
+                o.paquete = match args.next().as_deref() {
+                    Some("sistema") => PaqueteEmojis::Sistema,
+                    Some("colrv1") => PaqueteEmojis::NotoColrv1,
+                    _ => PaqueteEmojis::Noto,
+                }
+            }
+            "--temblor-contenido" => o.temblor_contenido = true,
+            "--inicio" => o.inicio = true,
+            "--sin-animacion" => o.sin_animacion = true,
+            "--desplazar" => o.desplazar = true,
+            "--revisar" => {
+                args.next();
+            }
+            "--captura" => o.captura = args.next().map(PathBuf::from),
+            "--salir-tras" => o.salir_tras = args.next().and_then(|v| v.parse().ok()),
+            otro => eprintln!("[poc] opción desconocida: {otro}"),
+        }
+    }
+    o
+}
+
+/// Recursos de prueba descargados o generados (no van al repositorio).
+fn carpeta_recursos() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../datos-dev/descargas")
+}
+
+/// Registra la fuente del paquete de emojis como familia genérica `Emoji`: parley la usa
+/// para todos los grupos de emojis (CLAUDE.md §10).
+fn registrar_emojis(paquete: PaqueteEmojis, carpeta: &Path) -> Result<(), Box<dyn Error>> {
+    use slint::fontique_012::fontique;
+    let fichero = match paquete {
+        PaqueteEmojis::Sistema => return Ok(()),
+        PaqueteEmojis::Noto => "NotoColorEmoji.ttf",
+        PaqueteEmojis::NotoColrv1 => "Noto-COLRv1.ttf",
+    };
+    let datos = std::fs::read(carpeta.join(fichero))?;
+    let mut coleccion = slint::fontique_012::shared_collection();
+    let fuentes = coleccion.register_fonts(fontique::Blob::new(std::sync::Arc::new(datos)), None);
+    coleccion.set_generic_families(fontique::GenericFamily::Emoji, fuentes.iter().map(|(familia, _)| *familia));
+    Ok(())
+}
+
+/// Lo que comparten todas las ventanas.
+struct Compartido {
+    corrector: corrector::Corrector,
+    audio: medios::Audio,
+    temblor_contenido: bool,
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let op = opciones();
+    let carpeta = carpeta_recursos();
+
+    if let Some(texto) = std::env::args().skip_while(|a| a != "--revisar").nth(1) {
+        let corrector = corrector::Corrector::cargar(&carpeta)?;
+        let t = Instant::now();
+        let dudosas = corrector.revisar(&texto, 4);
+        println!("Revisado en {:?}:", t.elapsed());
+        for d in dudosas {
+            println!("  {} → {}", d.palabra, d.sugerencias.join(", "));
+        }
+        return Ok(());
+    }
+
+    // Renderizador por software salvo que se pida otro con SLINT_BACKEND (fase 0: es el que
+    // cumple el límite de memoria con varias ventanas).
+    if std::env::var_os("SLINT_BACKEND").is_none() {
+        slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into()).select()?;
+    }
+
+    let t = Instant::now();
+    registrar_emojis(op.paquete, &carpeta)?;
+    eprintln!("[poc] emojis: {:?} (registrados en {:?})", op.paquete, t.elapsed());
+
+    let t = Instant::now();
+    let corrector = corrector::Corrector::cargar(&carpeta)?;
+    eprintln!("[poc] diccionario es_ES cargado en {:?}", t.elapsed());
+
+    let sticker = medios::cargar_sticker(&carpeta.join("sticker.webp"))?;
+    let audio = medios::Audio::nuevo(&carpeta.join("nota.ogg"));
+    let compartido = Rc::new(Compartido { corrector, audio, temblor_contenido: op.temblor_contenido });
+
+    let mut ventanas = Vec::new();
+    for i in 0..op.ventanas {
+        ventanas.push(crear_ventana(i, &op, &compartido, &sticker)?);
+    }
+
+    // Animación del sticker: un solo temporizador. Solo se actualiza en ventanas visibles y,
+    // dentro de ellas, solo se redibuja si el sticker está en pantalla (la lista es virtual).
+    let animacion = Timer::default();
+    {
+        let debiles: Vec<_> = ventanas.iter().map(|v| v.as_weak()).collect();
+        let fotogramas = sticker.fotogramas.clone();
+        let indice = Cell::new(0usize);
+        let retardo = if op.sin_animacion { Duration::from_secs(3600) } else { sticker.retardo };
+        animacion.start(TimerMode::Repeated, retardo, move || {
+            let i = (indice.get() + 1) % fotogramas.len();
+            indice.set(i);
+            for v in debiles.iter().filter_map(|d| d.upgrade()) {
+                if v.window().is_visible() && !v.window().is_minimized() {
+                    v.global::<Recursos>().set_sticker(fotogramas[i].clone());
+                }
+            }
+        });
+    }
+
+    let _captura = op.captura.clone().map(|ruta| {
+        let v = ventanas[0].as_weak();
+        let t = Timer::default();
+        t.start(TimerMode::SingleShot, Duration::from_millis(2500), move || {
+            if let Some(v) = v.upgrade() {
+                match guardar_captura(&v, &ruta) {
+                    Ok(()) => eprintln!("[poc] captura guardada en {}", ruta.display()),
+                    Err(e) => eprintln!("[poc] no se pudo guardar la captura: {e}"),
+                }
+            }
+            let _ = slint::quit_event_loop();
+        });
+        t
+    });
+    let _desplazamiento = op.desplazar.then(|| {
+        let debiles: Vec<_> = ventanas.iter().map(|v| v.as_weak()).collect();
+        let t = Timer::default();
+        t.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+            for v in debiles.iter().filter_map(|d| d.upgrade()) {
+                v.invoke_desplazar(12.0);
+            }
+        });
+        t
+    });
+    let _salida = op.salir_tras.map(|s| {
+        let t = Timer::default();
+        t.start(TimerMode::SingleShot, Duration::from_secs(s), || {
+            let _ = slint::quit_event_loop();
+        });
+        t
+    });
+
+    slint::run_event_loop()?;
+    Ok(())
+}
+
+fn crear_ventana(
+    numero: usize,
+    op: &Opciones,
+    compartido: &Rc<Compartido>,
+    sticker: &medios::Sticker,
+) -> Result<VentanaConversacion, Box<dyn Error>> {
+    let v = VentanaConversacion::new()?;
+
+    let t = Instant::now();
+    let mensajes = Rc::new(VecModel::from(datos::generar(op.mensajes)));
+    if numero == 0 {
+        eprintln!("[poc] {} mensajes preparados (entidades → markdown → StyledText) en {:?}", op.mensajes, t.elapsed());
+    }
+    v.set_mensajes(ModelRc::from(mensajes.clone()));
+    v.set_escribiendo("Ana García está escribiendo un mensaje...".into());
+    v.global::<Recursos>().set_sticker(sticker.fotogramas[0].clone());
+    let desplazamiento = 36.0 * numero as f32;
+    v.window().set_position(slint::LogicalPosition::new(120.0 + desplazamiento, 70.0 + desplazamiento));
+
+    let debil = v.as_weak();
+
+    v.on_arrastrar({
+        let d = debil.clone();
+        move || {
+            if let Some(v) = d.upgrade() {
+                v.window().with_winit_window(|w| {
+                    let _ = w.drag_window();
+                });
+            }
+        }
+    });
+    v.on_minimizar({
+        let d = debil.clone();
+        move || {
+            if let Some(v) = d.upgrade() {
+                v.window().set_minimized(true);
+            }
+        }
+    });
+    v.on_cerrar({
+        let d = debil.clone();
+        move || {
+            if let Some(v) = d.upgrade() {
+                let _ = v.hide();
+            }
+        }
+    });
+    v.on_enlace(|url| eprintln!("[poc] enlace pulsado: {url} (en la app se abrirá en el navegador)"));
+    v.on_reproducir_nota({
+        let c = compartido.clone();
+        move || c.audio.nota_de_voz()
+    });
+
+    // Corrector ortográfico.
+    v.on_texto_cambiado({
+        let d = debil.clone();
+        let c = compartido.clone();
+        move |texto| {
+            if let Some(v) = d.upgrade() {
+                actualizar_corrector(&v, &c, &texto);
+            }
+        }
+    });
+    v.on_reemplazar({
+        let d = debil.clone();
+        let c = compartido.clone();
+        move |palabra, nueva| {
+            if let Some(v) = d.upgrade() {
+                let texto = corrector::reemplazar(&v.get_borrador(), &palabra, &nueva);
+                v.set_borrador(SharedString::from(texto.as_str()));
+                actualizar_corrector(&v, &c, &texto);
+            }
+        }
+    });
+
+    // Enviar.
+    v.on_enviar({
+        let d = debil.clone();
+        let m = mensajes.clone();
+        move |texto| {
+            let texto = texto.trim();
+            let Some(v) = d.upgrade() else { return };
+            if texto.is_empty() {
+                return;
+            }
+            let cabecera = !ultimo_es_propio(&m);
+            m.push(datos::propio(texto, "ahora", cabecera));
+            v.set_borrador(SharedString::new());
+            v.set_dudosas(ModelRc::default());
+            ir_al_final(&v);
+        }
+    });
+
+    // Zumbido: tiembla, suena y, a los 3 s, Ana responde con otro (para probar el recibido).
+    let temblor = Rc::new(Temblor::default());
+    let espera = Rc::new(Timer::default());
+    v.on_zumbido({
+        let d = debil.clone();
+        let m = mensajes.clone();
+        let c = compartido.clone();
+        move || {
+            let Some(v) = d.upgrade() else { return };
+            m.push(datos::sistema("Has enviado un zumbido.", "ahora"));
+            ir_al_final(&v);
+            c.audio.zumbido();
+            temblar(&v, &temblor, c.temblor_contenido);
+            cuenta_atras(&v, &espera, 10);
+
+            let (d, m, c, temblor) = (d.clone(), m.clone(), c.clone(), temblor.clone());
+            Timer::single_shot(Duration::from_secs(3), move || {
+                if let Some(v) = d.upgrade() {
+                    m.push(datos::sistema("Ana García te ha enviado un zumbido.", "ahora"));
+                    ir_al_final(&v);
+                    c.audio.zumbido();
+                    temblar(&v, &temblor, c.temblor_contenido);
+                }
+            });
+        }
+    });
+
+    v.show()?;
+    if !op.inicio {
+        ir_al_final(&v);
+    }
+    Ok(v)
+}
+
+fn ultimo_es_propio(m: &VecModel<Mensaje>) -> bool {
+    m.row_count()
+        .checked_sub(1)
+        .and_then(|i| m.row_data(i))
+        .is_some_and(|ultimo| ultimo.propio && ultimo.tipo != TipoMensaje::Sistema)
+}
+
+fn actualizar_corrector(v: &VentanaConversacion, c: &Compartido, texto: &str) {
+    let t = Instant::now();
+    let dudosas = c.corrector.revisar(texto, 4);
+    let tiempo = t.elapsed();
+    if tiempo > Duration::from_millis(30) {
+        eprintln!("[poc] el corrector ha tardado {tiempo:?}");
+    }
+    let filas: Vec<Dudosa> = dudosas
+        .into_iter()
+        .map(|d| Dudosa {
+            palabra: d.palabra.into(),
+            sugerencias: ModelRc::new(VecModel::from(
+                d.sugerencias.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+            )),
+        })
+        .collect();
+    v.set_dudosas(ModelRc::new(VecModel::from(filas)));
+}
+
+/// Baja al final de la lista. Se repite unas veces porque la lista virtual va ajustando su
+/// altura estimada a medida que crea filas.
+fn ir_al_final(v: &VentanaConversacion) {
+    for retraso in [10u64, 80, 250] {
+        let d = v.as_weak();
+        Timer::single_shot(Duration::from_millis(retraso), move || {
+            if let Some(v) = d.upgrade() {
+                v.invoke_ir_al_final();
+            }
+        });
+    }
+}
+
+/// Cuenta atrás del botón Zumbido (límite de uno cada pocos segundos, CLAUDE.md §8).
+fn cuenta_atras(v: &VentanaConversacion, timer: &Rc<Timer>, segundos: i32) {
+    v.set_segundos_espera(segundos);
+    let d = v.as_weak();
+    let t = Rc::downgrade(timer);
+    timer.start(TimerMode::Repeated, Duration::from_secs(1), move || {
+        let Some(v) = d.upgrade() else { return };
+        let quedan = v.get_segundos_espera() - 1;
+        v.set_segundos_espera(quedan.max(0));
+        if quedan <= 0
+            && let Some(t) = t.upgrade()
+        {
+            t.stop();
+        }
+    });
+}
+
+#[derive(Default)]
+struct Temblor {
+    timer: Timer,
+    inicio: RefCell<Option<(Instant, PhysicalPosition)>>,
+}
+
+/// La ventana tiembla unos 500 ms (CLAUDE.md §8). Con `contenido`, se desplaza el contenido
+/// dentro de la ventana, que es lo que se hará en Wayland.
+fn temblar(v: &VentanaConversacion, temblor: &Rc<Temblor>, contenido: bool) {
+    if temblor.timer.running() {
+        return;
+    }
+    *temblor.inicio.borrow_mut() = Some((Instant::now(), v.window().position()));
+    let d = v.as_weak();
+    let t = Rc::downgrade(temblor);
+    temblor.timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+        let (Some(v), Some(t)) = (d.upgrade(), t.upgrade()) else { return };
+        let Some((inicio, origen)) = *t.inicio.borrow() else { return };
+        let ms = inicio.elapsed().as_secs_f32() * 1000.0;
+        if ms >= 500.0 {
+            if contenido {
+                v.set_sacudida_x(0.0);
+            } else {
+                v.window().set_position(origen);
+            }
+            t.timer.stop();
+            return;
+        }
+        let fuerza = 1.0 - ms / 500.0;
+        let dx = (ms / 18.0).sin() * 9.0 * fuerza;
+        let dy = (ms / 23.0).cos() * 4.0 * fuerza;
+        if contenido {
+            v.set_sacudida_x(dx);
+        } else {
+            let escala = v.window().scale_factor();
+            v.window()
+                .set_position(PhysicalPosition::new(origen.x + (dx * escala) as i32, origen.y + (dy * escala) as i32));
+        }
+    });
+}
+
+fn guardar_captura(v: &VentanaConversacion, ruta: &Path) -> Result<(), Box<dyn Error>> {
+    let captura = v.window().take_snapshot()?;
+    let imagen = image::RgbaImage::from_raw(captura.width(), captura.height(), captura.as_bytes().to_vec())
+        .ok_or("la captura no tiene el tamaño esperado")?;
+    imagen.save(ruta)?;
+    Ok(())
+}
