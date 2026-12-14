@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Conversación con multimedia</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#1f5fb8}a:hover{color:#123f7d}
+button,textarea{font-family:inherit}
+</style>
+</helmet>
+<div style="width:680px;height:720px;box-sizing:border-box;display:flex;flex-direction:column;background:#ffffff;border:1px solid #7f9fc8;border-radius:8px;overflow:hidden;font-family:'Segoe UI',Tahoma,'Noto Sans',sans-serif;color:#1b2633;font-size:13px">
+
+  <div style="height:34px;flex-shrink:0;display:flex;align-items:center;gap:8px;padding:0 4px 0 10px;background:linear-gradient(#f5f9fe,#d6e4f5);border-bottom:1px solid #b5cbe6">
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9a6 6 0 0 1 6-6h2a6 6 0 0 1 0 12H8l-4 3v-4.5A6 6 0 0 1 3 9z" fill="#2b7bd8"></path><path d="M21 14a5 5 0 0 0-5-5h-1a5 5 0 0 0 0 10h2l3 2.5v-3.6A5 5 0 0 0 21 14z" fill="#3fae49" opacity="0.9"></path></svg>
+    <span style="flex:1;font-weight:600;color:#16406f">Marc Puig – Conversación</span>
+    <button aria-label="Minimizar" style="width:32px;height:26px;border:0;background:transparent;border-radius:4px;display:flex;align-items:center;justify-content:center;cursor:pointer"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 8h8" stroke="#2c4a6e" stroke-width="1.5"></path></svg></button>
+    <button aria-label="Maximizar" style="width:32px;height:26px;border:0;background:transparent;border-radius:4px;display:flex;align-items:center;justify-content:center;cursor:pointer"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8" fill="none" stroke="#2c4a6e" stroke-width="1.3"></rect></svg></button>
+    <button aria-label="Cerrar" style="width:40px;height:26px;border:0;background:#c9473f;border-radius:4px;display:flex;align-items:center;justify-content:center;cursor:pointer"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" stroke="#ffffff" stroke-width="1.6"></path></svg></button>
+  </div>
+
+  <div style="flex-shrink:0;display:flex;align-items:center;gap:14px;padding:10px 14px;background:linear-gradient(#e3eefb,#f7fafe);border-bottom:1px solid #d5e1ef">
+    <div style="flex:1;min-width:0">
+      <div style="display:flex;align-items:center;gap:8px"><span style="width:10px;height:10px;border-radius:50%;background:#e0a100;border:1.5px solid #b98500;box-sizing:border-box"></span><span style="font-size:15px;font-weight:600">Marc Puig</span><span style="font-size:12px;color:#8a5a00">(Ausente)</span><span style="font-size:10px;font-weight:700;color:#ffffff;background:#1a6fb5;border-radius:4px;padding:2px 5px">TG</span></div>
+      <div style="margin-top:3px;font-size:12px;color:#4f5f73">Escuchando: Daft Punk</div>
+    </div>
+    <button style="height:30px;padding:0 9px;border:0;background:transparent;border-radius:4px;display:flex;align-items:center;gap:5px;cursor:pointer;font-size:12px;color:#1f4f8a"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 4.5l-5 5a1.6 1.6 0 0 0 2.3 2.3l5.4-5.4a3 3 0 0 0-4.3-4.3L3.5 7.5a4.3 4.3 0 0 0 6.1 6.1" fill="none" stroke="#1f5fb8" stroke-width="1.3"></path></svg>Archivos (14)</button>
+  </div>
+
+  <div style="flex:1;min-height:0;display:flex">
+    <div style="flex:1;min-width:0;display:flex;flex-direction:column">
+      <div style="flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;gap:12px;padding:12px 16px 8px">
+
+        <div>
+          <div style="font-size:12px;color:#5b6b7f">Marc Puig dice: <span style="color:#7a8797">(18:02)</span></div>
+          <div style="padding-left:12px;line-height:1.5">Mira lo del concierto de anoche</div>
+          <div style="margin:6px 0 0 12px;display:flex;gap:10px">
+            <div style="display:flex;flex-direction:column;gap:3px">
+              <div role="img" aria-label="Foto del escenario del concierto" style="position:relative;width:200px;height:120px;border-radius:6px;overflow:hidden;background:linear-gradient(160deg,#3a1d6e,#c2477a 60%,#f2a541)">
+                <svg width="200" height="120" viewBox="0 0 200 130" preserveAspectRatio="none" aria-hidden="true" style="position:absolute;inset:0"><path d="M60 0l-20 130h12zM140 0l20 130h-12z" fill="#ffffff" opacity="0.18"></path><path d="M0 130v-22c10-8 18 2 26-4s14-10 22-2 16-6 24 0 14 4 22-2 16 2 24-2 14 4 22 0 16-6 24 0 10 2 16-2v32z" fill="#140a24"></path></svg>
+              </div>
+              <span style="font-size:11px;color:#5b6b7f">IMG_3310.jpg · 2,1 MB</span>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:3px">
+              <button aria-label="Reproducir vídeo concierto.mp4" style="position:relative;width:200px;height:120px;padding:0;border:0;border-radius:6px;overflow:hidden;cursor:pointer;background:linear-gradient(200deg,#0f2a44,#1e5a7a 55%,#3f8f9a)">
+                <span style="position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M6 3.5v11l9-5.5z" fill="#ffffff"></path></svg></span>
+                <span style="position:absolute;right:6px;bottom:6px;padding:1px 6px;border-radius:3px;background:rgba(0,0,0,0.65);color:#ffffff;font-size:11px">0:42</span>
+              </button>
+              <span style="font-size:11px;color:#5b6b7f">concierto.mp4 · 12 MB</span>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div style="font-size:12px;color:#5b6b7f">Joan dice: <span style="color:#7a8797">(18:04)</span></div>
+          <div style="margin:4px 0 0 12px;display:flex;align-items:center;gap:10px;width:300px;padding:7px 10px;box-sizing:border-box;border:1px solid #c9daef;border-radius:22px;background:#eef5fd">
+            <button aria-label="Reproducir nota de voz" style="width:30px;height:30px;flex-shrink:0;border:0;border-radius:50%;background:#1f6fd1;display:flex;align-items:center;justify-content:center;cursor:pointer"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 2v8l6-4z" fill="#ffffff"></path></svg></button>
+            <div aria-hidden="true" style="flex:1;height:26px;display:flex;align-items:center;gap:2px">
+              <sc-for list="{{wave}}" as="w" hint-placeholder-count="30"><span style="width:3px;border-radius:2px;height:{{w.h}};background:{{w.c}}"></span></sc-for>
+            </div>
+            <span style="font-size:11px;color:#3f5066">0:17</span>
+            <span style="font-size:10px;font-weight:700;color:#1f4f8a;border:1px solid #9fbbe0;border-radius:8px;padding:0 5px">1x</span>
+          </div>
+          <div style="padding:2px 0 0 12px;font-size:11px;color:#5b6b7f">Nota de voz · escuchada 18:05</div>
+        </div>
+
+        <div>
+          <div style="font-size:12px;color:#5b6b7f">Marc Puig dice: <span style="color:#7a8797">(18:06)</span></div>
+          <div style="margin:4px 0 0 12px;display:flex;align-items:center;gap:10px;width:300px;padding:8px 10px;box-sizing:border-box;border:1px solid #d5e1ef;border-radius:6px;background:#f6f9fd">
+            <button aria-label="Reproducir maqueta_v3.mp3" style="width:30px;height:30px;flex-shrink:0;border:1px solid #9fbbe0;border-radius:50%;background:#ffffff;display:flex;align-items:center;justify-content:center;cursor:pointer"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 2v8l6-4z" fill="#1f6fd1"></path></svg></button>
+            <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">
+              <div style="display:flex;align-items:center;gap:6px"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 9V2.5l5-1v6.3" fill="none" stroke="#3d4a59" stroke-width="1.1"></path><circle cx="3.3" cy="9.2" r="1.4" fill="#3d4a59"></circle><circle cx="8.3" cy="8" r="1.4" fill="#3d4a59"></circle></svg><span style="font-size:12px;font-weight:600">maqueta_v3.mp3</span><span style="font-size:11px;color:#5b6b7f;margin-left:auto">3:41</span></div>
+              <div style="height:4px;border-radius:2px;background:#d5e1ef"><div style="width:0%;height:4px"></div></div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div style="font-size:12px;color:#5b6b7f">Marc Puig dice: <span style="color:#7a8797">(18:07)</span></div>
+          <div style="padding-left:12px;line-height:1.5">Y las entradas para el sábado</div>
+          <div style="margin:4px 0 0 12px;display:flex;align-items:center;gap:10px;width:300px;padding:8px 10px;box-sizing:border-box;border:1px solid #d5e1ef;border-radius:6px;background:#f6f9fd">
+            <span style="width:34px;height:40px;flex-shrink:0;border-radius:3px;background:#c0392b;color:#ffffff;font-size:10px;font-weight:700;display:flex;align-items:flex-end;justify-content:center;padding-bottom:5px;box-sizing:border-box">PDF</span>
+            <div style="flex:1;min-width:0"><div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Entradas_festival.pdf</div><div style="font-size:11px;color:#5b6b7f">2 páginas · 340 KB</div></div>
+            <button style="height:26px;padding:0 10px;border:1px solid #b9cbe2;border-radius:4px;background:#ffffff;font-size:12px;color:#1f4f8a;cursor:pointer">Guardar</button>
+          </div>
+        </div>
+      </div>
+
+      <div style="flex-shrink:0;margin:0 12px 12px;border:1px solid #b9cbe2;border-radius:6px;background:#ffffff">
+        <div style="display:flex;align-items:center;gap:2px;padding:3px 6px;border-bottom:1px solid #e1e9f3;background:#f6f9fd;border-radius:6px 6px 0 0">
+          <button aria-label="Emoticonos" style="width:30px;height:26px;border:0;background:transparent;border-radius:4px;display:flex;align-items:center;justify-content:center;cursor:pointer"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="#1f5fb8" stroke-width="1.3"></circle><circle cx="5.8" cy="6.5" r=".9" fill="#1f5fb8"></circle><circle cx="10.2" cy="6.5" r=".9" fill="#1f5fb8"></circle><path d="M5 9.5c.8 1.4 5.2 1.4 6 0" fill="none" stroke="#1f5fb8" stroke-width="1.2"></path></svg></button>
+          <button aria-label="Adjuntar archivo" style="width:30px;height:26px;border:0;background:transparent;border-radius:4px;display:flex;align-items:center;justify-content:center;cursor:pointer"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 4.5l-5 5a1.6 1.6 0 0 0 2.3 2.3l5.4-5.4a3 3 0 0 0-4.3-4.3L3.5 7.5a4.3 4.3 0 0 0 6.1 6.1" fill="none" stroke="#1f5fb8" stroke-width="1.3"></path></svg></button>
+          <button aria-label="Grabar nota de voz" style="width:30px;height:26px;border:0;background:transparent;border-radius:4px;display:flex;align-items:center;justify-content:center;cursor:pointer"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="6" y="2" width="4" height="8" rx="2" fill="none" stroke="#1f5fb8" stroke-width="1.3"></rect><path d="M3.5 8a4.5 4.5 0 0 0 9 0M8 12.5V14" fill="none" stroke="#1f5fb8" stroke-width="1.3"></path></svg></button>
+          <span style="flex:1"></span>
+          <span style="font-size:11px;color:#5b6b7f">Enviando como Joan · Telegram</span>
+        </div>
+        <div style="display:flex;align-items:flex-end;gap:8px;padding:8px">
+          <textarea aria-label="Escribe un mensaje" placeholder="Escribe un mensaje..." style="flex:1;height:44px;resize:none;border:0;outline:none;font-size:13px;color:#1b2633;background:transparent"></textarea>
+          <button style="height:32px;padding:0 16px;border:1px solid #1857a8;border-radius:4px;background:linear-gradient(#3d8be6,#1f6fd1);color:#ffffff;font-size:12px;font-weight:600;cursor:pointer">Enviar</button>
+        </div>
+      </div>
+    </div>
+
+    <div style="width:132px;flex-shrink:0;display:flex;flex-direction:column;justify-content:space-between;align-items:center;padding:14px 0;border-left:1px solid #e1e9f3;background:linear-gradient(#f3f8fe,#e6eef8)">
+      <div style="width:100px;height:100px;box-sizing:border-box;border-radius:12px;padding:4px;background:linear-gradient(#ffd77a,#e0a100);box-shadow:0 1px 4px rgba(90,60,0,0.35)">
+        <div style="width:100%;height:100%;border-radius:9px;background:#cfe2f7;display:flex;align-items:center;justify-content:center;font-size:30px;font-weight:600;color:#1a4a7a">MP</div>
+      </div>
+      <div style="width:72px;height:72px;box-sizing:border-box;border-radius:10px;padding:3px;background:linear-gradient(#8fdc79,#2f9e44);box-shadow:0 1px 3px rgba(20,60,30,0.35)">
+        <div style="width:100%;height:100%;border-radius:7px;background:#f2c48f;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:600;color:#6b3d10">JC</div>
+      </div>
+    </div>
+  </div>
+
+  <div style="flex-shrink:0;display:flex;align-items:center;gap:6px;padding:6px 14px;border-top:1px solid #d5e1ef;background:#f3f7fc;font-size:11px;color:#4f5f73">Vía Telegram · @joanc</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":680,"height":720}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const hs = [6, 10, 14, 9, 18, 22, 16, 11, 20, 24, 17, 12, 8, 14, 19, 23, 15, 10, 7, 12, 18, 21, 13, 9, 6, 11, 16, 12, 8, 5];
+    return {
+      wave: hs.map((h, i) => ({ h: h + 'px', c: i < 11 ? '#1f6fd1' : '#9fbbe0' }))
+    };
+  }
+}
+</script>
+</body>
+</html>

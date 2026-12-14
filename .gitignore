@@ -1,0 +1,17 @@
+/target
+**/*.rs.bk
+.DS_Store
+
+# Secretos y datos locales: nunca al repositorio
+.env
+.env.*
+*.session
+*.sqlite
+*.sqlite3
+*.db
+/datos-dev/
+
+# Editores
+.idea/
+.vscode/
+*.swp

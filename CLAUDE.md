@@ -1,0 +1,550 @@
+# Zumby: Chat con Zumbidos
+
+> Cliente de mensajería multiprotocolo estilo MSN Messenger.
+> Memoria del proyecto: decisiones tomadas en la fase de diseño (diciembre de 2026), revisadas el 14/12/2026.
+> Idioma del proyecto: español (textos de la UI traducibles, ver §9).
+
+## 0. Nombre y marca
+
+- **Nombre de la app y de la marca:** **Zumby**. Eslogan: **"Chat con Zumbidos"**.
+- **Origen:** viene de "zumbido", la función estrella (§8). Así se explica: *Zumby, la app que hace zumbidos*.
+- **Nombre de la función en cada idioma** (en el idioma de la UI, no es la marca):
+
+  | Idioma | Nombre |
+  |---|---|
+  | Español | **Zumbido** |
+  | Inglés | **Nudge** (o *Buzz*) |
+  | Francés | **Wizz**, como en el MSN francés (aquí no choca con la marca Wizz Air porque es solo el nombre de una función) |
+
+- **Identificadores técnicos:**
+  - Crates `zumby-*`.
+  - Bundle id: **pendiente**. Tiene que ser un dominio que controlemos al revés. `zumby.app` está ocupado, así que `app.zumby.desktop` no vale. Si se compra `zumby.chat`, sería `chat.zumby.desktop`.
+  - Esquema propio de URL `zumby://`.
+- **Disponibilidad del nombre (comprobada el 15/12/2026):**
+
+  | Dónde | Resultado |
+  |---|---|
+  | GitHub `zumby` | **Ocupado** (un usuario desde 2017) |
+  | GitHub `zumby-app`, `zumbyapp` | Libres |
+  | crates.io `zumby`, `zumby-core`, `zumby-protocol` | Libres |
+  | Dominios `zumby.com`, `.app`, `.org`, `.es`, `.eu` | **Ocupados** |
+  | Dominios `zumby.chat`, `zumby.dev`, `zumbyapp.com` | Libres |
+
+- **Reservar el nombre:**
+  - **Organización de GitHub `zumby-app`**: gratis, se crea desde la web (la API no permite crear organizaciones). El repositorio se transfiere a ella cuando exista.
+  - **Dominio**: `zumby.chat` encaja con la app (unos 30–40 €/año); `zumby.dev` o `zumbyapp.com` como alternativa.
+  - **crates.io: no reservar con crates vacíos**: sus normas prohíben ocupar nombres sin uso real. Se publica cuando haya código útil (p. ej. `zumby-protocol`).
+  - npm ya no hace falta (no hay frontend en JavaScript).
+  - **EUIPO** (software, clases 9 y 38): antes de la v1.0. No hay apps llamadas "Zumby"; lo más parecido son las apps de fitness de Zumba/Zumbini (otro sector).
+- **Marcas de terceros en la UI:** la app no muestra "MSN" ni "Windows Live" en ningún texto. Las opciones usan nombres neutros (p. ej. "Imágenes a la derecha / a la izquierda"). La referencia a MSN queda para la documentación interna.
+
+## 1. Qué es
+
+Zumby es una app de escritorio para usar **WhatsApp, Telegram y Signal** (y más adelante otros servicios) desde una sola interfaz, con la estética y la experiencia de **MSN Messenger / Windows Live Messenger**: lista de contactos con estados, una ventana por conversación, zumbidos, emoticonos…
+
+- **Prioridad de servicios:** 1) WhatsApp, 2) Telegram, 3) Signal. Discord, Instagram DMs y X/Twitter DMs quedan para el futuro, sin compromiso.
+- **Orden de desarrollo (decidido el 15/12/2026): Telegram primero.** Su API es abierta y no hay riesgo de baneo. WhatsApp va después, cuando haya un número secundario para probar (ahora no lo hay).
+- **Vinculación:** como dispositivo vinculado mediante QR desde el móvil (igual que WhatsApp Web). Telegram también admite QR.
+- **Módulos:** cada servicio se puede **activar o desactivar**. Un módulo desactivado no se ejecuta ni consume memoria.
+- **Varias cuentas por servicio:** por ejemplo, 2 de WhatsApp (Personal y Trabajo) y 1 de Telegram.
+- **Objetivo transversal:** que sea **ligera en CPU y RAM**. Es lo que manda en las decisiones de stack (§2).
+
+## 2. Stack
+
+### Plan actual (provisional, pendiente de la prueba de la fase 0): interfaz nativa en Rust
+
+- **Todo en Rust.** La interfaz se hace con **Slint**, sin webview.
+  - Motivo: con Tauri cada ventana es un proceso de webview (30–60 MB cada una; en macOS, WKWebView crea un proceso WebContent por vista). Con varias conversaciones abiertas en modo clásico, eso pesa. Con Slint la app entera con 5 conversaciones debería quedar en unos **40–80 MB sin contar los módulos**, con la CPU prácticamente a cero en reposo.
+  - Por qué Slint: es la que menos memoria y CPU gasta, su lenguaje declarativo (`.slint`) va bien para copiar el estilo del mockup (degradados, bordes, radios), admite varias ventanas, tiene accesibilidad con AccessKit y su licencia gratuita permite apps de escritorio (ver §12).
+  - **Alternativa: iced** (con cosmic-text su texto es mejor; gasta más GPU y memoria con wgpu y su API cambia en cada versión). Se prueba si el texto de Slint se queda corto.
+- **En nativo:** lista de contactos, ajustes, vincular cuenta, aviso emergente, estados y **conversaciones** (la parte con más riesgo, ver §5).
+- **Webview solo bajo demanda, en un proceso aparte: `zumby-web`** (con `wry` y `tao`, los crates que hay dentro de Tauri). Se abre en su propia ventana para:
+  - Visor de vídeo.
+  - YouTube, TikTok y webs incrustadas.
+  - Juegos web o contenido web en general.
+  - PDF (o se abre con la aplicación del sistema).
+- **Por qué no Tauri "solo para algunas pantallas":** Tauri controla el bucle de eventos (`tao`) y Slint usa otro (`winit`). En macOS solo puede haber un bucle de eventos en el hilo principal, así que no pueden convivir en el mismo proceso. Incrustar `wry` dentro de una ventana de Slint tampoco sirve: en Linux, los webviews hijos de otra ventana solo funcionan en X11, no en Wayland. Un proceso aparte evita los dos problemas, solo gasta memoria mientras está abierto y, si se cuelga, no arrastra a la app.
+- **Rust puro sin webview para todo:** descartado, porque el vídeo y el contenido web no tienen una solución nativa razonable.
+
+### Plan B: Tauri 2 + Svelte 5
+
+Si la prueba de la fase 0 (§13) sale mal con Slint y con iced, se vuelve a este plan, que fue el inicial:
+
+- **Tauri 2 + Rust**, frontend **Svelte 5** (nada de React con muchas dependencias). Electron descartado: lleva un Chromium completo dentro y su consumo base es mucho mayor.
+- Windows usa WebView2 (Chromium); macOS y Linux usan WebKit (WebKitGTK en Linux).
+- Lo específico de este plan está en el **Anexo A**.
+- **Para que el cambio sea barato**, el core es una librería independiente de la interfaz (§3): si se cambia de plan, solo se rehace la interfaz.
+
+## 3. Arquitectura
+
+```
+┌──────────── zumby-app (Rust nativo, Slint) ────────────┐
+│ Lista de contactos · Conversaciones · Ajustes ·        │
+│ Aviso emergente · Estados · Vincular cuenta            │
+│ ───────────────────────────────────────────────────── │
+│ zumby-core (librería): registro de módulos, modelo     │
+│ unificado, SQLite, notificaciones, supervisor, i18n,   │
+│ zumbidos, emojis                                       │
+└──┬──────────┬──────────┬───────────────────┬───────────┘
+   │ JSON-RPC por stdio (mismo protocolo)    │ bajo demanda
+┌──▼────┐  ┌──▼────┐  ┌──▼────┐       ┌──────▼──────────┐
+│ wa #1 │  │ wa #2 │  │ tg #1 │       │ zumby-web (wry) │
+└───────┘  └───────┘  └───────┘       │ vídeo, YouTube, │
+ ← 1 proceso por CUENTA               │ juegos web, PDF │
+                                      └─────────────────┘
+```
+
+- **Un proceso hijo (sidecar) por cuenta.** Esto da:
+  - Desactivar un módulo = matar sus procesos.
+  - Varias cuentas sin compartir estado.
+  - Aislamiento ante fallos: si un proceso cae, el supervisor lo reinicia y el resto sigue.
+  - Posibilidad de escribir módulos en otros lenguajes (Go para los puentes futuros).
+- **`zumby-web`** es otro proceso hijo, pero no es una cuenta: se lanza al abrir contenido web o un vídeo y se cierra al cerrar su última ventana. Habla con la app por el mismo tipo de JSON-RPC por stdio (abrir URL o fichero, cerrar, eventos de ventana cerrada).
+- **Supervisor de procesos:**
+  - Reinicia con **espera exponencial** y un **máximo de intentos**. Al superarlo, la cuenta pasa a "pausada" y se avisa al usuario.
+  - Motivo: un módulo de WhatsApp o Signal que se cae y reconecta en bucle parece actividad sospechosa y puede acabar en baneo.
+- **Workspace de Cargo:**
+  - `zumby-core`: **librería** con el estado, el modelo, SQLite, el supervisor, i18n, zumbidos y emojis. **No depende de ninguna librería de interfaz.**
+  - `zumby-app`: binario con la interfaz en Slint. Usa `zumby-core`.
+  - `zumby-protocol`: crate compartido con los tipos de los mensajes RPC.
+  - `zumby-web`: binario con el webview (`wry` + `tao`).
+  - Un binario por módulo: `zumby-mod-whatsapp`, `zumby-mod-telegram`, `zumby-mod-signal`.
+  - **`zumby-mod-fake`**: módulo de pruebas que genera chats, contactos, presencia, mensajes y zumbidos falsos. Sirve para desarrollar la UI y el supervisor sin arriesgar cuentas reales, y para los tests.
+- **Estado en el core, no en las ventanas.**
+  - Historial, no leídos, presencia y borradores viven en `zumby-core` (SQLite y memoria).
+  - Las ventanas son vistas "tontas" que piden el historial por páginas: `get_history(chat, before, limit)`.
+- **Fuente de verdad del historial (decidido):** el **core** guarda todos los mensajes en su SQLite, con el modelo unificado. Los módulos solo guardan el estado del protocolo (claves, sesión, caché propia de la librería).
+  - **WhatsApp:** el historial se sincroniza **una sola vez, al vincular** (history sync). Si no se guarda en ese momento, se pierde. `get_history` se responde siempre desde el SQLite local.
+  - **Telegram:** TDLib tiene su propia base de mensajes. Para no duplicar, el core guarda lo que se ha visto y pide a TDLib las páginas antiguas bajo demanda (o se desactiva `use_message_database`). Se decide al implementar el módulo, midiendo memoria y disco.
+- **Almacenamiento:**
+  - Una base SQLite por cuenta en el core, más los almacenes propios de cada librería (TDLib, whatsapp-rust y presage guardan su sesión en disco).
+  - **El llavero del sistema (crate `keyring`) guarda solo la clave de cifrado**, no la sesión: el llavero de Windows admite unos 2,5 KB por entrada. Con esa clave se cifran la base del core (SQLCipher) y los almacenes de las librerías (TDLib tiene `database_encryption_key`).
+  - **El fichero de sesión da acceso completo a la cuenta.**
+  - **Búsqueda:** FTS5 en cada base de cuenta; la búsqueda global une los resultados de todas las cuentas.
+
+### Contrato común de los módulos (borrador)
+
+- **Transporte:**
+  - JSON-RPC 2.0, **un mensaje JSON por línea** (separados por `\n`) en stdin y stdout.
+  - **stdout es solo para el protocolo.** Los registros van siempre por stderr; el core los recoge y los guarda.
+  - **Nunca se pasan datos binarios por stdio.** La multimedia se intercambia como rutas de fichero dentro de la carpeta de datos de la cuenta.
+- **Saludo inicial:** `hello` con la versión del protocolo (core → módulo). El módulo responde con su versión y sus capacidades. Si las versiones no son compatibles, el core no arranca el módulo.
+- **Comandos (core → módulo):** `hello`, `login` (devuelve un QR o pide un código), `logout`, `list_chats`, `get_history`, `send_text`, `send_media`, `mark_read`, `set_typing`, `react`, `edit`, `delete`, `get_capabilities`.
+- **Eventos (módulo → core):** `qr_code`, `logged_in`, `message`, `message_edited`, `message_deleted`, `receipt`, `typing`, `presence`, `chat_updated`, `disconnected`.
+- **Capacidades:** cada módulo declara qué soporta (reacciones, edición, presencia, estados, canales…) y la UI oculta lo que no aplica.
+- **Formato de texto:** cada módulo convierte su formato al **modelo común de texto con entidades** (como el de Telegram) y viceversa.
+  - **Los desplazamientos (offset y longitud) de las entidades se cuentan en unidades UTF-16**, igual que Telegram. En Rust hay que convertir, porque `str` trabaja en bytes UTF-8. (Se mantiene UTF-16 aunque la interfaz sea nativa: es lo que usa Telegram y lo que usaría el plan B.)
+
+## 4. Librerías por servicio
+
+| Servicio | Elegida | Alternativa | Notas |
+|---|---|---|---|
+| WhatsApp | `whatsapp-rust` (Rust, versión 0.x; **0.8.0** del 30/11/2026) | `whatsmeow` (Go, MPL-2.0) como sidecar | No oficial: riesgo de baneo (probar con un número secundario). Fijar versiones. Repositorio oficial: **`github.com/oxidezap/whatsapp-rust`** (el antiguo `jlucaso1/whatsapp-rust` redirige ahí; `jlucaso1` sigue siendo el autor principal y es miembro de `oxidezap`). **Licencia MIT** (comprobado). Activo: 3 versiones en 2026 (0.6, 0.7, 0.8). |
+| Telegram | **TDLib** + `tdlib-rs` | `grammers` (MTProto en Rust puro) | API abierta a clientes de terceros; hace falta `api_id` y `api_hash` de my.telegram.org. TDLib ya gestiona caché, sincronización y archivos. Admite login con QR. TDLib es BSL-1.0. |
+| Signal | `presage` (Rust, solo desde git) | `signal-cli` (Java, daemon JSON-RPC, GPL-3.0) | Se vincula como dispositivo secundario con QR. El protocolo cambia a menudo. **Depende de `libsignal-service-rs` y `libsignal`, que son AGPL-3.0** (ver §12). |
+| Futuro | Puentes **mautrix** (Go): mautrix-discord, mautrix-meta (Instagram/Messenger), mautrix-twitter | n/a | **Licencia AGPL**. **Discord prohíbe los "self-bots": riesgo real de baneo.** Ver la nota de abajo. |
+
+- La WhatsApp Business Cloud API **no sirve** (no permite usar la cuenta personal).
+- **Puentes mautrix:** son puentes **de Matrix**. Necesitan un servidor Matrix y no hablan JSON-RPC, así que no se pueden usar tal cual como módulo. Hay dos caminos, los dos con bastante trabajo:
+  - Escribir un conector propio sobre la interfaz de red de `bridgev2` que hable el protocolo de Zumby en lugar de Matrix.
+  - Usar directamente las librerías Go que hay debajo de cada puente.
+
+### Librerías de la app (plan nativo)
+
+| Necesidad | Crate |
+|---|---|
+| Interfaz | `slint` (alternativa: `iced`) |
+| Webview bajo demanda | `wry` + `tao` (en `zumby-web`) |
+| Imágenes y WebP animado | `image` |
+| Stickers TGS (Lottie) | bindings de `rlottie` (o convertir a fotogramas en caché) |
+| Stickers WebM | convertir a WebP animado con ffmpeg y guardar en caché |
+| Reproducir audio (notas de voz, MP3) | `rodio` + `symphonia` para MP3, WAV, etc. **Opus: comprobar**; si `symphonia` no lo decodifica, usar `ogg` + bindings de `libopus` |
+| Grabar notas de voz | `cpal` + codificador Opus + contenedor OGG |
+| Corrector ortográfico | `spellbook` (compatible con Hunspell) + diccionarios de LibreOffice (revisar licencias) |
+| Grafemas y emojis | `unicode-segmentation` + datos de emojis de Unicode |
+| Traducciones | `fluent-rs` |
+| Bandeja del sistema | `tray-icon` |
+| Notificaciones del sistema | `notify-rust` o la API nativa de cada sistema |
+| Empaquetado y actualizaciones | `cargo-packager` (tiene actualizador) |
+
+## 5. Interfaz
+
+### Dos modos de ventana (se puede cambiar en caliente)
+
+- **Clásico:** una ventana por conversación, como MSN.
+  - La ventana se **crea al abrir** el chat y se **destruye al cerrarlo** (no se oculta).
+  - Con interfaz nativa, una ventana más cuesta poco (no es un proceso nuevo), así que la ventana oculta precargada probablemente no haga falta. Se decide midiendo.
+- **Lite:** una sola ventana con la lista de chats a la izquierda y pestañas arriba.
+  - Solo se monta la pestaña activa; las demás guardan únicamente el borrador y la posición del scroll.
+  - La pestaña con mensajes nuevos parpadea en naranja.
+- Las dos usan **el mismo componente** de conversación (`Conversation`, con el id del chat), que no sabe en qué modo está.
+- Cambiar de modo = cerrar las ventanas y abrir las mismas conversaciones como pestañas, o al revés.
+
+### Imágenes de los participantes en la conversación (opción)
+
+- **Derecha** (como el MSN clásico) o **izquierda** (como Windows Live). Por defecto, a la derecha. En la UI se llaman "a la derecha" y "a la izquierda", sin nombres de Microsoft (ver §0).
+- La columna mide 132 px: arriba la imagen del contacto (o del grupo y sus participantes), abajo la tuya.
+
+### La ventana de conversación en nativo (la parte con más riesgo)
+
+Lo que el webview daba hecho y aquí hay que resolver:
+
+- **Texto con emojis del paquete dentro de la línea:** repartir en líneas texto mezclado con imágenes. Con un motor de maquetación de texto que admita elementos en línea o, si no, a mano. **Es lo primero que se valida en la fase 0.**
+- **Entidades:** negrita, cursiva, subrayado, tachado, spoiler, código y enlaces que se pueden pulsar.
+- **Selección de texto (decidido):** se puede seleccionar dentro de un mensaje. Para varios mensajes, **"Copiar mensaje"** en el menú contextual (y quizá "Copiar selección de mensajes" más adelante). No se intenta seleccionar varios mensajes arrastrando.
+- **Corrector ortográfico** en el cuadro de escribir, con `spellbook`.
+- **Acentos con tecla muerta e IME** (chino, japonés…): `winit` los soporta, pero hay que probarlos en cada sistema.
+- **Lista virtual con alturas variables**, anclada abajo (los mensajes nuevos entran por abajo y cargar historial no debe mover el scroll), con imágenes que cargan tarde sin hacer saltar la lista.
+- **Vídeo (decidido):** en el mensaje se ve la **miniatura** (WhatsApp y Telegram la mandan) con la duración. Al pulsar, se abre el **visor en `zumby-web`**. Igual que hacen WhatsApp Desktop y Telegram Desktop.
+
+### Ventanas sin marco del sistema
+
+- Los mockups usan barra de título propia y radio de 8 px: ventana sin marco (`no-frame` en Slint), zonas de arrastre propias y transparencia para las esquinas redondeadas.
+- Con `winit` la transparencia funciona en macOS sin APIs privadas, así que **ya no hay conflicto con la App Store** (eso era un problema de Tauri, ver Anexo A).
+- En macOS hay que decidir si se mantienen los botones nativos (barra de título transparente con contenido a pantalla completa) o se dibujan los propios (§16).
+
+### Optimizaciones obligatorias
+
+- Cada evento del core se entrega **solo a la ventana que tiene ese chat abierto**. Las demás no se redibujan.
+- Las imágenes se **decodifican al aparecer en pantalla** y se guardan en una caché con límite de memoria. Las miniaturas se generan una vez y se guardan en disco.
+- **Lista virtualizada** de mensajes.
+- Los stickers y GIF animados **solo se animan si están en pantalla y la ventana está visible**. Con la ventana minimizada no se dibuja nada.
+- **La multimedia nunca se pasa por stdio** (§3): siempre rutas de fichero.
+
+### Seguridad de `zumby-web`
+
+- **El contenido web no tiene ningún puente hacia el core**: `zumby-web` no expone comandos al JavaScript de la página. Solo la app le dice qué abrir.
+- Cada página se abre en una ventana aislada, sin acceso a ficheros locales salvo el que se le pasa (vídeo o PDF).
+- Los enlaces que se pulsen dentro de una web externa se abren en el navegador del sistema.
+- Para YouTube, servir el reproductor desde un origen `https` propio de `zumby-web` para que llegue la cabecera Referer (evita el error 153, §7).
+- En la app nativa, el texto de los mensajes se pinta desde el modelo de entidades: no hay HTML que inyectar.
+
+### Estilo visual (sacado del mockup)
+
+- **Fuente:** `'Segoe UI', Tahoma, 'Noto Sans', sans-serif`, 13 px de base. En Slint, lista de familias equivalente; incluir Noto Sans con la app para Linux.
+- **Ventana:**
+  - Borde `#7f9fc8`, radio 8 px.
+  - Barra de título con degradado `#f5f9fe → #d6e4f5` y borde inferior `#b5cbe6`.
+  - Cabecera de la conversación con degradado `#e3eefb → #f7fafe`.
+- **Colores de texto:**
+  - Acento y botón principal: `#1f6fd1` (degradado `#3d8be6 → #1f6fd1`).
+  - Títulos: `#16406f`.
+  - Cabeceras de grupo: `#1d4f91`.
+  - Texto secundario: `#4f5f73` y `#5b6b7f`.
+- **Estados de presencia:**
+  - Disponible: `#2f9e44`.
+  - Ausente: `#e0a100`.
+  - Ocupado: `#d13438`.
+  - Sin presencia: relleno blanco con anillo `#9aa6b3`.
+- **Avatares:** cuadrado redondeado con un marco en degradado del color del estado.
+- **Etiquetas de cuenta:** WA·P `#0f7a6e`, WA·T `#5a46b0`, TG `#1a6fb5`. Contador de no leídos: `#d13438`.
+- **Mensajes:** formato "Ana García dice: (12:41)", con los mensajes sangrados 12 px. El texto propio va en `#23527c`. En los grupos, cada participante tiene un color de nombre.
+- **Indicador de escritura:** "Ana está escribiendo un mensaje...".
+- **Iconos:** SVG de trazo propios. **No usar** logos, mascota, sonidos ni emoticonos originales de Microsoft/MSN.
+
+### Presencia: limitaciones
+
+- Telegram muestra el estado en línea.
+- WhatsApp solo lo da si te suscribes a cada contacto, y muchos lo ocultan.
+  - **Suscribirse solo a los contactos con la conversación abierta**, no a toda la agenda: suscribirse a todos es tráfico poco habitual (riesgo de baneo).
+  - **Cuando el dispositivo vinculado se marca como "disponible", el móvil deja de mostrar notificaciones** (igual que con WhatsApp Web). Marcar "disponible" solo con actividad real del usuario y volver a "no disponible" tras un rato sin actividad.
+  - El "info" de cada contacto se pide de forma perezosa (al mostrarlo), no en bloque.
+- Signal no tiene presencia.
+- La lista de contactos debe funcionar bien con el estado "desconocido".
+- Como "mensaje personal" se puede usar el "info" de WhatsApp o la bio de Telegram.
+
+## 6. Mockup
+
+**URL:** https://claude.ai/artifact/DnoKeUDyvFyPaxD9b9PqZW (privado: hay que abrirlo con la sesión de Claude.ai del propietario).
+
+El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilos en línea que se puede leer como referencia de diseño; no funciona por sí solo, porque depende del runtime del canvas. **Con la interfaz nativa, sirven de referencia visual para escribir los `.slint`** (medidas, colores, degradados, textos).
+
+**Diferencias con lo decidido:**
+- `AjustesApariencia.dc.html` muestra las opciones "A la derecha (MSN clásico)" y "A la izquierda (Windows Live)". En la app real van sin esos nombres (§0).
+- `Multimedia.dc.html` y `EnlacesStickers.dc.html` muestran el vídeo y YouTube dentro del mensaje. En la app nativa se ve la miniatura dentro del mensaje y se reproduce en el visor de `zumby-web` (§5).
+
+| Archivo | Pantalla |
+|---|---|
+| `Main.dc.html` | Lista de contactos (clásico), con "Zumby · Chat con Zumbidos" en la barra de título: perfil con estado y mensaje personal; pestañas Contactos / Estados / Canales; buscador; filtros por cuenta; grupos Favoritos, Grupos, WhatsApp · Trabajo, Telegram, Sin conexión; barra inferior con el estado de los módulos |
+| `Conversacion.dc.html` / `ConversacionIzq.dc.html` | Conversación individual con imágenes a la derecha o a la izquierda (opción `imagenes`) |
+| `ConversacionGrupo.dc.html` / `ConversacionGrupoIzq.dc.html` | Grupo: colores por participante, línea de sistema, "Leído por 4 de 5", varios escribiendo, mencionar, lista de participantes |
+| `Aviso.dc.html` | Aviso emergente de mensaje nuevo (esquina, estilo MSN) |
+| `ModoLite.dc.html` | Modo lite: lista de chats de todas las cuentas, pestañas (una en naranja), chat de grupo |
+| `Ajustes.dc.html` | Módulos y cuentas: interruptor por servicio, memoria por cuenta, pausar o desvincular, añadir cuenta, "Próximamente" |
+| `VincularCuenta.dc.html` | Añadir cuenta: elegir servicio, nombre de la cuenta, QR, pasos a seguir, renovación del código, "Usar número" |
+| `Multimedia.dc.html` | Foto, vídeo, nota de voz (onda, duración, 1x), MP3, PDF |
+| `EnlacesStickers.dc.html` | Texto enriquecido, sticker animado, mensaje de solo emojis en grande, enlace con vista previa, tarjetas de YouTube (se carga al pulsar) y TikTok (abrir en el navegador), barra de formato |
+| `Zumbido.dc.html` | Zumbido recibido: ventana temblando, líneas de sistema, botón con tiempo de espera, lo que se ve en la app oficial y notificación |
+| `AjustesApariencia.dc.html` | Modo de ventanas, lado de las imágenes, paquetes de emojis (principal y alternativos, importar, emoticonos de texto), ajustes de zumbidos |
+| `Canales.dc.html` | Canales de WhatsApp y Telegram: lista, publicaciones con reacciones y visualizaciones, solo lectura |
+| `Bot.dc.html` | Bot de Telegram: botones bajo el mensaje, lista de comandos con `/`, botón Menú, mensaje editado con progreso |
+| `Estados.dc.html` | Estados: anillos segmentados (recientes en verde, vistos en gris), visor con barras de progreso, responder y reaccionar |
+
+## 7. Contenido soportado (WhatsApp y Telegram)
+
+| Contenido | WhatsApp | Telegram | Cómo se muestra en Zumby |
+|---|---|---|---|
+| Texto enriquecido | Marcas en el texto: `*negrita*` `_cursiva_` `~tachado~`, monoespaciado, citas, listas | Entidades: negrita, cursiva, subrayado, tachado, spoiler, código, enlace con texto, cita | Nativo, desde el modelo de entidades |
+| Emojis | Unicode | Unicode + emojis personalizados de Premium (TGS o WebM) | Nativo, con el paquete de emojis (§10) |
+| Stickers | WebP estático o animado | WebP, **TGS (Lottie comprimido)**, **WebM VP9 con transparencia** | WebP: `image`. TGS: `rlottie`. WebM: convertido a WebP animado en caché |
+| Stickers con sonido | No existen | No existen (los stickers de vídeo no llevan audio) | n/a |
+| Imagen y documento | Sí | Sí | Imagen nativa; documento como tarjeta, se abre con la aplicación del sistema |
+| Vídeo | MP4 H.264/AAC (convertir si hace falta) | Sí | Miniatura nativa; se reproduce en `zumby-web` |
+| Audio y notas de voz | OGG Opus | OGG Opus | Nativo con `rodio` + `symphonia` |
+| Videomensajes circulares | Sí | Sí | Miniatura redonda; se reproduce en `zumby-web` |
+| Vista previa de enlaces | **La genera quien envía**: la app tiene que descargar la web y leer sus metadatos Open Graph. Opción de privacidad para desactivarla. | La genera el servidor (TDLib) | Tarjeta nativa |
+| YouTube / TikTok | Tarjeta con miniatura (oEmbed). YouTube se reproduce **solo al pulsar**. TikTok se abre en el navegador. | Igual | Tarjeta nativa; YouTube en `zumby-web` (`youtube-nocookie.com`) |
+
+- **Vistas previas de enlaces (WhatsApp):** descargar con tiempo de espera corto, tamaño máximo y solo `http`/`https`. Desactivable por privacidad (descargar la web revela tu IP).
+- **YouTube incrustado:** YouTube exige ahora la cabecera Referer al reproductor incrustado (error 153). En `zumby-web` se sirve desde un origen `https` propio para que llegue (§5). **Por comprobar**; si falla, el clic en la tarjeta abre el vídeo en el navegador.
+- **Grabar notas de voz (decidido): se graba en Rust**: `cpal` para capturar el micrófono, se codifica a Opus y se empaqueta en OGG. En macOS hace falta `NSMicrophoneUsageDescription` en el `Info.plist`.
+- **Visor de vídeo en `zumby-web`:** los vídeos de WhatsApp y Telegram son MP4 H.264/AAC, que reproducen los tres webviews. Comprobar en WebKitGTK (depende de los plugins de GStreamer instalados). Si fallan, convertir en el backend.
+- **Respuestas, reacciones, ediciones, borrados, encuestas y ubicación:** se pueden hacer en los dos.
+
+## 8. Zumbidos
+
+- **Convención:** el zumbido es un **mensaje cuyo texto es solo el emoji 📳 (U+1F4F3)**.
+  - En las apps oficiales se ve el emoji y nada más.
+  - En Zumby se muestra una línea traducida ("{nombre} te ha enviado un zumbido."), la ventana tiembla y suena un sonido.
+- **Detección en el core** (no en los módulos), para que valga para cualquier servicio:
+  ```rust
+  fn es_zumbido(texto: &str) -> bool {
+      let limpio: String = texto.chars()
+          .filter(|c| !c.is_whitespace() && *c != '\u{FE0F}')
+          .collect();
+      limpio == "\u{1F4F3}"
+  }
+  ```
+  - **Telegram (comprobado):** TDLib entrega los emojis sueltos que tienen animación como **`messageAnimatedEmoji`**, con el emoji como texto en su campo `emoji`. El módulo de Telegram convierte tanto `messageText` como `messageAnimatedEmoji` en un mensaje de texto del modelo común, para que la detección del core funcione igual.
+  - **WhatsApp:** el texto puede venir en `conversation` o en `extendedTextMessage.text`.
+- **Reglas:**
+  - Solo tiembla con mensajes **en directo** (por el canal de eventos y con menos de unos 30 s). Los que llegan al sincronizar el historial o al reconectar se muestran solo como línea de texto.
+  - Si el 📳 lo enviaste tú desde el móvil, se muestra "Has enviado un zumbido." sin temblor.
+  - Los mensajes reenviados o editados no cuentan.
+  - En grupos, por defecto solo la línea de texto, sin temblor (configurable).
+  - Límite de uno cada pocos segundos por contacto, al enviar y al recibir. Si llegan varios seguidos se agrupan: "Ana te ha enviado 3 zumbidos".
+- **Al recibir uno:**
+  - La ventana tiembla unos 500 ms moviendo su posición.
+    - **En Linux con Wayland no se puede mover una ventana** (Wayland no lo permite a ninguna app). Alternativa: hacer temblar el contenido desplazándolo dentro de la ventana. Usar esa alternativa también si mover la ventana falla en cualquier plataforma.
+  - Suena un **sonido propio** (no el de MSN): `assets/sonidos/zumbido.wav`, provisional. Es un zumbido sintetizado con ffmpeg (3 pulsos, 0,8 s), así que es nuestro y no tiene problemas de licencia. Se puede cambiar por otro propio o uno CC0.
+  - Parpadea el botón en la barra de tareas (petición de atención de `winit`; en Wayland puede no hacer nada).
+  - En modo clásico, si la conversación está cerrada, se abre (configurable).
+  - En modo lite, tiembla la ventana entera y la pestaña cambia de color.
+- **Al enviar:** el botón "Zumbido" manda 📳 con el mismo límite de tiempo, y tu propia ventana también tiembla.
+- **Ajustes:**
+  - Aceptar zumbidos de todos, solo de favoritos o de nadie.
+  - Sonido sí o no.
+  - Abrir la conversación si está cerrada.
+  - Temblar también en grupos.
+
+## 9. Traducciones
+
+- **Nombre de la función:** se traduce según la tabla de §0; el nombre de la app (Zumby) no se traduce nunca.
+- **Herramienta:** Fluent con `fluent-rs`. Con la interfaz nativa todo se traduce en Rust; no hace falta una segunda librería para el frontend.
+- **Textos de ejemplo:**
+  ```
+  zumbido-recibido = { $nombre } te ha enviado un zumbido.
+  zumbido-enviado = Has enviado un zumbido.
+  zumbido-varios = { $nombre } te ha enviado { $n } zumbidos.
+  ```
+- **Dónde se usan:** en el historial y en las notificaciones del sistema se muestra la línea traducida, no el emoji.
+
+## 10. Paquetes de emojis y emoticonos
+
+- **Objetivo:** el usuario importa los paquetes que quiera (estilo Android, WhatsApp, iOS, MSN…) y elige uno como **principal**.
+- **Paquete por defecto (decidido, se puede cambiar): Noto Color Emoji.** Es el más completo y actualizado, y su licencia (Apache-2.0 para las imágenes) es la más permisiva. Los demás paquetes libres (Twemoji, OpenMoji, Fluent) también se podrán activar y probar.
+- **Licencias:**
+  - **Se pueden incluir con la app:** Noto Color Emoji (Android; imágenes Apache-2.0, fuente OFL-1.1), Twemoji (CC-BY 4.0, con atribución), OpenMoji (CC BY-SA 4.0), Fluent Emoji de Microsoft (MIT).
+  - Fluent Emoji es **la única excepción** a la regla de no usar recursos de Microsoft (§12): se puede porque su licencia MIT lo permite.
+  - **No se pueden incluir:** los de **iOS, WhatsApp y los emoticonos de MSN** tienen derechos de autor. Solo el usuario los importa, bajo su responsabilidad.
+- **Dos conceptos distintos:**
+  - **Emojis:** caracteres Unicode. El paquete solo cambia cómo se dibujan; siempre se envía el carácter Unicode.
+  - **Emoticonos:** atajos de texto estilo MSN (`:)`, `(L)`, `(H)`) que se cambian por una imagen, a menudo un GIF animado. Se envía el texto; opcionalmente se puede enviar el emoji Unicode equivalente.
+- **Formato del paquete:** carpeta o zip con `manifest.json`:
+  ```json
+  {
+    "id": "msn-clasico", "nombre": "MSN Messenger", "version": "1.0", "autor": "…",
+    "emoji": { "1f600": "img/1f600.png", "1f44d-1f3fd": "img/1f44d-1f3fd.png" },
+    "emoticonos": [
+      { "codigos": [":)", ":-)"], "imagen": "img/sonrisa.gif", "unicode": "🙂" }
+    ]
+  }
+  ```
+  - Las claves son los códigos Unicode en hexadecimal, en minúsculas, unidos con `-` y **sin `fe0f`**.
+  - **Importar desde Noto o Twemoji necesita normalizar los nombres:** Noto llama a sus ficheros `emoji_u1f600.png` y separa con `_`; Twemoji quita el `fe0f`. El importador genera el `manifest.json` a partir de los nombres de fichero, y al buscar un emoji también se quita el `fe0f`.
+  - Formatos admitidos: PNG, WebP, GIF animado y SVG (el SVG se rasteriza al importar, con `resvg`, a los tamaños que se usan).
+  - Se permiten paquetes **incompletos**. Si falta un emoji se busca en este orden: principal → paquete incluido por defecto → fuente del sistema.
+- **Cómo se muestran:**
+  - Separación en grafemas con `unicode-segmentation`, y detección de emojis con los datos de Unicode (`emoji-test.txt` o un crate que los incluya), para que los emojis compuestos (familias, tonos de piel, banderas) se traten como una sola imagen.
+  - Las imágenes se cargan solo al aparecer en pantalla y se guardan en una caché en memoria con límite.
+  - Unos 20 px dentro del texto; unos 48 px si el mensaje es solo de 1 a 3 emojis.
+- **Seguridad al importar:**
+  - Comprobar que ninguna ruta del zip salga de la carpeta ("zip slip").
+  - Límites de tamaño.
+  - Los SVG se rasterizan con `resvg`, que no ejecuta scripts ni carga referencias externas.
+  - Copiarlos a `packs/<id>/` dentro de los datos de la app.
+- **Ajustes:** paquete principal; lista con activar, desactivar y ordenar; importar; convertir los atajos de texto en emoticonos sí o no.
+
+## 11. Canales, bots y estados
+
+- **Canales:** de WhatsApp y de Telegram (TDLib). Son de solo lectura y se puede reaccionar. Tienen su propia pestaña en la lista de contactos.
+  - **whatsapp-rust soporta canales (newsletters) desde la 0.6.0** (comprobado): crear, unirse, enviar y reaccionar. whatsmeow también.
+- **Bots de Telegram:** botones bajo el mensaje, botones con enlace, lista de comandos con `/`, botón Menú y mensajes editados (TDLib lo da todo). Las Mini Apps de Telegram (webs dentro del bot), si se soportan algún día, se abren en `zumby-web`.
+- **Bots de WhatsApp:** son cuentas de empresa. Sus mensajes con botones o listas pueden no llegar bien a los dispositivos vinculados no oficiales, así que hay que mostrar una versión de texto cuando no se puedan dibujar.
+- **Estados de WhatsApp:** llegan por `status@broadcast`. Al verlos se envía la confirmación de visto. **whatsapp-rust 0.6.0 soporta estados** de texto, imagen y vídeo, con privacidad (comprobado).
+- **Historias de Telegram:** TDLib las soporta. Se muestran juntas en la pestaña Estados.
+- **Visor de estados:** nativo para texto e imagen. Los estados e historias en vídeo se reproducen en `zumby-web`.
+
+## 12. Riesgos y avisos legales
+
+- Las librerías de WhatsApp y Signal **no son oficiales**: riesgo de baneo. No hacer nada que parezca spam, ni meter campos inventados en los mensajes del protocolo. Ni reconexiones en bucle (§3, supervisor) ni suscripciones masivas de presencia (§5).
+- Cuando WhatsApp o Signal cambian el protocolo, las librerías se rompen hasta que sale un parche: fijar versiones y actualizar con cuidado.
+- No usar ningún recurso de Microsoft (logos, mascota, sonidos, emoticonos) ni diseños propietarios. La estética es solo "inspirada en". Única excepción: Fluent Emoji (MIT, §10). Tampoco nombres de Microsoft en la UI (§0).
+- **Licencias de las dependencias:**
+  - **presage → libsignal-service-rs y libsignal: AGPL-3.0.** Afecta al módulo de Signal y, según cómo se distribuya, puede condicionar la licencia de Zumby entera. Que el módulo sea un proceso aparte comunicado por stdio ayuda a separarlo, pero no es una garantía legal.
+  - **Slint:** triple licencia: GPL-3.0, licencia gratuita para apps de escritorio (exige atribución: mostrar que la app está hecha con Slint, por ejemplo en "Acerca de") o licencia comercial. Elegir según la licencia de Zumby.
+  - mautrix: AGPL. whatsmeow: MPL-2.0. signal-cli: GPL-3.0. TDLib: BSL-1.0. whatsapp-rust: MIT según las crates `wacore` (confirmar el repositorio principal). `wry`/`tao`: MIT/Apache-2.0.
+  - Diccionarios del corrector: revisar la licencia de cada uno (los de LibreOffice varían: GPL, LGPL, MPL).
+  - Paquetes de emojis según §10.
+- **Licencia de Zumby: será libre/open source** (decidido). La licencia concreta se elige antes de la v1.0, cuando el repositorio pase a público, según las dependencias que haya entonces (AGPL de Signal, licencia de Slint…). Hasta entonces el repositorio es **privado**.
+
+## 13. Plan de fases
+
+0. **Pruebas de concepto (deciden el stack, §2).** Antes de construir encima:
+   1. **Conversación en Slint (3–5 días).** Pintar `Conversacion.dc.html` con:
+      - 1.000 mensajes en una lista virtual con alturas variables.
+      - Emojis del paquete dentro del texto, negrita, cursiva y enlaces.
+      - Selección de texto dentro de un mensaje y "Copiar mensaje".
+      - Escribir con acentos (tecla muerta) e IME, y el corrector ortográfico.
+      - Un sticker WebP animado y una nota de voz.
+      - Temblor de ventana (también en Wayland, con la alternativa).
+      - Ventana sin marco con esquinas redondeadas.
+      - **Medir** memoria y CPU con 1 y con 5 ventanas abiertas, en Windows, macOS y Linux, siempre con compilación `--release`.
+      - **Criterios para darla por buena (decididos):**
+
+        | Criterio | Umbral |
+        |---|---|
+        | Memoria con la lista de contactos y 5 conversaciones abiertas, sin módulos | ≤ 120 MB |
+        | CPU en reposo | < 1 % |
+        | Scroll en 1.000 mensajes | Fluido (~60 fps), sin saltos al cargar imágenes |
+        | Emojis del paquete dentro del texto | Se ven bien, alineados con la línea |
+        | Acentos con tecla muerta e IME | Funcionan en los 3 sistemas |
+        | Corrector ortográfico | Subraya y sugiere palabras |
+        | Selección dentro de un mensaje y "Copiar mensaje" | Funcionan |
+        | Temblor | Funciona en Windows, macOS y X11; la alternativa funciona en Wayland |
+   2. **`zumby-web` (2–3 días).** Abrir un vídeo local y uno de YouTube desde la app nativa en macOS, Windows y Linux con Wayland. Comprobar el error 153 de YouTube y los códecs de WebKitGTK.
+   3. **Decisión:**
+      - Si la prueba 1 sale bien → plan nativo con Slint.
+      - Si el texto de Slint se queda corto → repetir la prueba 1 con iced.
+      - Si las dos fallan → plan B con Tauri (Anexo A).
+1. **Core:** workspace de Cargo, `zumby-core` como librería, `zumby-app` con la ventana principal, crate `zumby-protocol` (JSON-RPC, `hello` con versión), supervisor de procesos con espera exponencial, modelo de datos en SQLite y **`zumby-mod-fake`**.
+   - **Hecho (15/12/2026), el esqueleto:** workspace con los 5 crates; protocolo con tipos y tests; `zumby-core` con `es_zumbido` y la conexión con un módulo (`modulo.rs`: arrancar, `hello`, peticiones y eventos); `zumby-mod-fake` con datos de los mockups y test de punta a punta; `zumby-app` con la lista de contactos en Slint rellenada desde el módulo de pruebas; `zumby-web` que abre una URL. Falta: supervisor con reinicios, SQLite y el resto.
+2. **Módulo Telegram** con TDLib: QR, lista de chats, enviar y recibir texto. Hace falta `api_id` y `api_hash` de my.telegram.org (**nunca en el repositorio**: variables de entorno o un fichero local ignorado por git).
+3. **UI estilo MSN:** lista de contactos, componente de conversación en los dos modos, notificaciones y avisos emergentes.
+4. **Módulo WhatsApp** (cuando haya un número secundario): QR, guardar el history sync inicial, lista de chats, enviar y recibir texto.
+5. **Contenido:** multimedia (con `zumby-web` para el vídeo), grupos, confirmaciones de lectura, "escribiendo…", texto enriquecido y vistas previas de enlaces.
+6. **Zumbidos y paquetes de emojis.**
+7. **Canales, bots y estados.**
+8. **Módulo Signal.**
+9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.
+
+**Siguiente tarea:** la prueba de concepto de la conversación en Slint (fase 0.1), sobre el esqueleto ya creado. Después, el módulo de Telegram. La UI se desarrolla contra `zumby-mod-fake`.
+
+### Sistemas soportados (decidido)
+
+| Sistema | Mínimo |
+|---|---|
+| Windows | 10 o posterior |
+| macOS | 13 (Ventura) o posterior |
+| Linux | Ubuntu 22.04 / Fedora 39 o posteriores, con X11 o Wayland |
+
+## 14. Pendiente de verificar
+
+**Comprobado el 14 y 15/12/2026:**
+- ✅ TDLib entrega los emojis sueltos con animación como `messageAnimatedEmoji` (ver §8).
+- ✅ `whatsapp-rust` soporta canales (newsletters) y estados desde la 0.6.0 (ver §11).
+- ✅ Repositorio oficial de `whatsapp-rust`: `oxidezap/whatsapp-rust`, licencia MIT, última versión 0.8.0 (ver §4).
+
+**Sigue pendiente:**
+- **Si Slint puede maquetar texto con imágenes en línea** (emojis del paquete) y entidades, y cómo de completa es su selección de texto (fase 0).
+- Si `spellbook` se integra bien con el cuadro de texto de Slint (subrayar palabras y menú de sugerencias).
+- Si hay bindings de `rlottie` mantenidos o hay que hacerlos (o usar otra librería de Lottie).
+- Si `wry` funciona bien en una ventana propia de `tao` en Wayland, y si WebKitGTK reproduce MP4 H.264 con los plugins habituales de GStreamer (fase 0).
+- Si el reproductor incrustado de YouTube funciona desde `zumby-web` o da el error 153 (§7).
+- Si `symphonia` decodifica Opus o hace falta `libopus` (§4).
+- La licencia exacta de `presage` (su `LICENSE`); sus dependencias son AGPL-3.0.
+- El estado actual de las APIs de `whatsapp-rust` (versión 0.x, cambia a menudo), `presage` y `tdlib-rs`.
+
+## 15. Diferencias entre plataformas que afectan al diseño
+
+| Tema | Windows | macOS | Linux |
+|---|---|---|---|
+| Mover la ventana (temblor, aviso en la esquina) | Sí | Sí | Sí en X11; **no en Wayland** |
+| Petición de atención | Parpadeo en la barra de tareas | Rebote en el Dock | Depende del escritorio; en Wayland puede no hacer nada |
+| Ventana transparente (nativa, `winit`) | Sí | Sí, sin APIs privadas | Depende del compositor |
+| Webview de `zumby-web` | WebView2 (Chromium) | WKWebView | WebKitGTK (necesita GTK; códecs según GStreamer) |
+| Grabación de audio | Rust (`cpal`) | Rust (`cpal`), con permiso de micrófono | Rust (`cpal`) |
+
+- **Aviso emergente de la esquina (`Aviso.dc.html`):** es una ventana propia siempre encima y sin marco. No debe robar el foco. En Wayland no se puede colocar en la esquina; allí se usa la notificación del sistema.
+
+## 16. Distribución y decisiones pendientes
+
+### Distribución (decidido: sin certificados de pago ni tiendas, de momento)
+
+No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Windows. **No impide distribuir**; solo añade un paso la primera vez que el usuario abre la app.
+
+| Sistema | Formato | Qué pasa sin certificado |
+|---|---|---|
+| macOS | `.dmg` (y `.app` dentro) | Firma *ad hoc* (gratis, la hace el enlazador; Apple Silicon la exige). Gatekeeper bloquea la primera apertura: el usuario va a Ajustes del Sistema › Privacidad y seguridad › "Abrir igualmente". Documentarlo con capturas en la web de descarga. |
+| Windows | `.msi` o `.exe` (instalador NSIS) | SmartScreen muestra "Windows protegió su PC": "Más información" › "Ejecutar de todas formas". El aviso se reduce a medida que el fichero gana descargas. |
+| Linux | AppImage, `.deb`, `.rpm`; Flatpak en Flathub más adelante | No hay firma obligatoria. Flathub es gratis. |
+
+- Empaquetado y actualizaciones con `cargo-packager`. Las actualizaciones se firman con una clave propia (minisign), gratis e independiente de Apple y Microsoft.
+- Se distribuyen juntos `zumby-app`, `zumby-web` y los binarios de los módulos.
+- **Efecto en macOS de no notarizar:** con firma *ad hoc*, macOS puede volver a pedir los permisos (micrófono) y el acceso al llavero **después de cada actualización**, porque la firma cambia. Es una molestia, no un bloqueo.
+- **Alternativas gratis para más adelante:**
+  - **SignPath Foundation** firma gratis el código de proyectos open source en Windows (cuando el repositorio sea público).
+  - **Microsoft Store**: la cuenta de desarrollador individual es gratis desde 2025 y la tienda firma el paquete (sin aviso de SmartScreen). Comprobar las condiciones cuando toque.
+  - Homebrew ya no acepta apps sin notarizar, así que en macOS no es una opción sin pagar a Apple.
+- WebView2 viene con Windows 10/11; el instalador comprueba que esté.
+- Linux: `zumby-web` depende de WebKitGTK; si no está instalado, la app funciona igual y el vídeo y las webs se abren en el navegador del sistema.
+- Icono en la bandeja del sistema (`tray-icon`), arranque automático opcional y registro del esquema `zumby://`.
+
+### Decisiones pendientes (las toma el propietario del proyecto)
+
+- **Stack definitivo:** Slint, iced o Tauri, según la fase 0 (§13).
+- **Licencia libre concreta**, antes de la v1.0 (§12).
+- **Dominio y organización de GitHub** (§0), y con ellos el bundle id.
+- **Botones de ventana en macOS:** los nativos (semáforo) o los dibujados en la app.
+- **Telegram y la base de mensajes de TDLib:** duplicar en el core o pedir a TDLib bajo demanda (§3).
+
+## 17. Repositorio y convenciones
+
+- **Repositorio:** git, rama `main`, en GitHub como **privado** (`Klausus/zumby`) hasta la v1.0. Se transferirá a la organización cuando exista (§0).
+- **Identidad de git del repositorio:** `Klausus` con el correo *noreply* de GitHub, para no publicar un correo personal cuando el repositorio sea público.
+- **Estructura:** `crates/` (librerías), `apps/` (`zumby-app`, `zumby-web`), `modules/` (un binario por servicio), `assets/` (sonidos e imágenes propios), `docs/mockup/`.
+- **Idioma del código:** comentarios y documentación en español. Identificadores en español en el core y la app (`es_zumbido`, `Modulo::saludar`), **salvo el protocolo**, cuyos nombres viajan por el cable y están en inglés (`hello`, `send_text`, `ChatSummary`).
+- **Antes de cada commit:** `cargo fmt --all`, `cargo clippy --workspace --all-targets` sin avisos y `cargo test --workspace`.
+- **Secretos:** nunca en el repositorio (`api_id`/`api_hash` de Telegram, sesiones, bases de datos). El `.gitignore` ya excluye `.env*`, `*.session`, `*.sqlite`, `*.db` y `datos-dev/`.
+- **Herramientas instaladas a nivel de sistema** en el Mac de desarrollo (sirven para otros proyectos): Rust con `rustup` (`clippy`, `rustfmt`, `rust-analyzer`), `cmake` y `pkg-config` con Homebrew, `ffmpeg`, `gh`.
+
+---
+
+## Anexo A. Plan B: Tauri 2 + Svelte 5
+
+Solo aplica si la fase 0 descarta la interfaz nativa. Lo que cambia respecto al plan nativo:
+
+- **Interfaz:** frontend Svelte 5 en el webview. `zumby-core` sigue siendo la misma librería; `zumby-app` pasa a ser una app Tauri. `zumby-web` deja de hacer falta (el vídeo y las webs van en el propio webview).
+- **Coste:** cada ventana de conversación del modo clásico es un proceso de webview (30–60 MB). El modo lite sería la opción recomendada para quien quiera gastar poco, y se puede usar una ventana oculta precargada para abrir conversaciones al instante.
+- **Eventos:** `emit_to` para mandar cada evento **solo a la ventana** que tiene ese chat abierto.
+- **Multimedia:** protocolo propio (`register_asynchronous_uri_scheme_protocol` o el asset protocol). **Nunca base64 por IPC.**
+  - La URL cambia según la plataforma: `media://localhost/...` en macOS y Linux, `http://media.localhost/...` en Windows. Usar un helper (como `convertFileSrc`).
+  - El manejador tiene que soportar peticiones con **Range (206)**; si no, `<video>` y `<audio>` fallan en WebKit.
+- **Seguridad:** el texto de los mensajes nunca se inserta como HTML; CSP estricta (`self`, el protocolo `media` y `youtube-nocookie.com`); permisos de Tauri (capabilities) mínimos por ventana; enlaces al navegador del sistema.
+- **Ventanas sin marco:** `decorations: false`, `transparent: true`. **En macOS, la transparencia del webview exige `macos-private-api`, que impide publicar en la App Store.**
+- **Temblor:** `set_position`; en Wayland, temblor del contenido con CSS (`transform`).
+- **Emojis:** `Intl.Segmenter` + `\p{RGI_Emoji}` (necesita la bandera `v` de las expresiones regulares: Safari 17+ y WebKitGTK reciente); imágenes servidas por `media://emoji/<paquete>/<código>.png`; los SVG limpios de scripts y siempre en `<img>`.
+- **Stickers TGS:** dotLottie con WASM (ThorVG) mejor que lottie-web, que es pesado.
+- **Traducciones:** `fluent-rs` en Rust y `@fluent/bundle` en el frontend.
+- **Diferencias de webview:** WebM VP9 con transparencia y OGG Opus por comprobar en WebKit (macOS y Linux); si fallan, convertir en el backend.
+- **Distribución:** módulos como `externalBin` de Tauri; actualizaciones con `tauri-plugin-updater`.

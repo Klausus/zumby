@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Canales</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#1f5fb8}a:hover{color:#123f7d}
+button,input{font-family:inherit}
+</style>
+</helmet>
+<div style="width:900px;height:700px;box-sizing:border-box;display:flex;flex-direction:column;background:#ffffff;border:1px solid #7f9fc8;border-radius:8px;overflow:hidden;font-family:'Segoe UI',Tahoma,'Noto Sans',sans-serif;color:#1b2633;font-size:13px">
+
+  <div style="height:34px;flex-shrink:0;display:flex;align-items:center;gap:8px;padding:0 4px 0 10px;background:linear-gradient(#f5f9fe,#d6e4f5);border-bottom:1px solid #b5cbe6">
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9a6 6 0 0 1 6-6h2a6 6 0 0 1 0 12H8l-4 3v-4.5A6 6 0 0 1 3 9z" fill="#2b7bd8"></path><path d="M21 14a5 5 0 0 0-5-5h-1a5 5 0 0 0 0 10h2l3 2.5v-3.6A5 5 0 0 0 21 14z" fill="#3fae49" opacity="0.9"></path></svg>
+    <span style="flex:1;font-weight:600;color:#16406f">Canales</span>
+    <button aria-label="Minimizar" style="width:32px;height:26px;border:0;background:transparent;border-radius:4px;display:flex;align-items:center;justify-content:center;cursor:pointer"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 8h8" stroke="#2c4a6e" stroke-width="1.5"></path></svg></button>
+    <button aria-label="Cerrar" style="width:40px;height:26px;border:0;background:#c9473f;border-radius:4px;display:flex;align-items:center;justify-content:center;cursor:pointer"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" stroke="#ffffff" stroke-width="1.6"></path></svg></button>
+  </div>
+
+  <div style="flex:1;min-height:0;display:flex">
+    <div style="width:300px;flex-shrink:0;display:flex;flex-direction:column;border-right:1px solid #d5e1ef;background:#fbfdff">
+      <div style="flex-shrink:0;display:flex;flex-direction:column;gap:8px;padding:12px 12px 10px;background:linear-gradient(#e3eefb,#fbfdff)">
+        <label style="display:flex;align-items:center;gap:6px;height:30px;padding:0 8px;border:1px solid #b9cbe2;border-radius:4px;background:#ffffff">
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="#5b6b7f" stroke-width="1.5"></circle><path d="M10.5 10.5L14 14" stroke="#5b6b7f" stroke-width="1.5"></path></svg>
+          <input aria-label="Buscar canales" placeholder="Buscar canales..." style="flex:1;min-width:0;border:0;outline:none;font-size:12px;background:transparent">
+        </label>
+        <div style="display:flex;gap:6px">
+          <button style="height:24px;padding:0 10px;border-radius:12px;border:1px solid #1f6fd1;background:#1f6fd1;color:#ffffff;font-size:11px;font-weight:600;cursor:pointer">Todos</button>
+          <button style="height:24px;padding:0 10px;border-radius:12px;border:1px solid #b9cbe2;background:#ffffff;color:#2c4a6e;font-size:11px;cursor:pointer">WhatsApp</button>
+          <button style="height:24px;padding:0 10px;border-radius:12px;border:1px solid #b9cbe2;background:#ffffff;color:#2c4a6e;font-size:11px;cursor:pointer">Telegram</button>
+        </div>
+      </div>
+      <div style="padding:6px 12px 4px;font-size:12px;font-weight:600;color:#1d4f91">Siguiendo <span style="font-weight:400;color:#5b6b7f">(6)</span></div>
+      <div style="flex:1;min-height:0;overflow:hidden">
+        <sc-for list="{{channels}}" as="c" hint-placeholder-count="6">
+          <button style="width:100%;height:56px;display:flex;align-items:center;gap:10px;padding:0 12px;border:0;border-bottom:1px solid #eef3f9;background:{{c.bg}};cursor:pointer;text-align:left;color:#1b2633">
+            <span style="width:36px;height:36px;flex-shrink:0;border-radius:50%;background:{{c.avBg}};color:{{c.avFg}};display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:600">{{c.ini}}</span>
+            <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px">
+              <span style="display:flex;align-items:center;gap:6px"><span style="flex:1;min-width:0;font-weight:{{c.weight}};white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{c.name}}</span><span style="font-size:11px;color:#5b6b7f">{{c.time}}</span></span>
+              <span style="display:flex;align-items:center;gap:6px"><span style="flex:1;min-width:0;font-size:12px;color:#4f5f73;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{c.preview}}</span><sc-if value="{{c.unread}}" hint-placeholder-val="{{false}}"><span style="min-width:18px;height:18px;padding:0 5px;box-sizing:border-box;border-radius:9px;background:#1f6fd1;color:#ffffff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center">{{c.unread}}</span></sc-if><span style="font-size:9px;font-weight:700;color:#ffffff;background:{{c.svcBg}};border-radius:3px;padding:1px 4px">{{c.svc}}</span></span>
+            </span>
+          </button>
+        </sc-for>
+        <div style="padding:12px"><button style="width:100%;height:32px;border:1px dashed #9fbbe0;border-radius:4px;background:#ffffff;color:#1f4f8a;font-size:12px;font-weight:600;cursor:pointer">Descubrir canales</button></div>
+      </div>
+    </div>
+
+    <div style="flex:1;min-width:0;display:flex;flex-direction:column;background:#f3f7fc">
+      <div style="flex-shrink:0;display:flex;align-items:center;gap:12px;padding:10px 16px;background:#ffffff;border-bottom:1px solid #d5e1ef">
+        <span style="width:40px;height:40px;flex-shrink:0;border-radius:50%;background:#1d3557;color:#ffffff;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700">NT</span>
+        <div style="flex:1;min-width:0">
+          <div style="display:flex;align-items:center;gap:8px"><span style="font-size:15px;font-weight:600">Noticias Tech</span><span style="font-size:10px;font-weight:700;color:#ffffff;background:#0f7a6e;border-radius:4px;padding:2px 5px">WA·P</span></div>
+          <div style="font-size:12px;color:#4f5f73">Canal · 48,2 mil seguidores</div>
+        </div>
+        <button aria-label="Silenciar canal" style="width:32px;height:30px;border:0;background:transparent;border-radius:4px;display:flex;align-items:center;justify-content:center;cursor:pointer"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 14V9a5 5 0 0 1 10 0v5l1.5 1.5h-13zM8.5 17.5a1.6 1.6 0 0 0 3 0" fill="none" stroke="#1f5fb8" stroke-width="1.4" stroke-linejoin="round"></path></svg></button>
+        <button style="height:30px;padding:0 12px;border:1px solid #9fbbe0;border-radius:4px;background:#eef5fd;font-size:12px;font-weight:600;color:#1f4f8a;cursor:pointer">Siguiendo</button>
+      </div>
+
+      <div style="flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:14px;padding:16px">
+        <div style="display:flex;align-items:center;gap:10px;width:440px;font-size:11px;color:#5b6b7f"><span style="flex:1;height:1px;background:#d5e1ef"></span>Hoy<span style="flex:1;height:1px;background:#d5e1ef"></span></div>
+
+        <article style="width:440px;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #d5e1ef;border-radius:8px;background:#ffffff">
+          <div role="img" aria-label="Imagen de la publicación: circuitos de un procesador" style="height:150px;border-radius:6px;background:linear-gradient(135deg,#0b2545,#13315c 50%,#1f6fd1);display:flex;align-items:center;justify-content:center">
+            <svg width="120" height="120" viewBox="0 0 60 60" aria-hidden="true"><rect x="18" y="18" width="24" height="24" rx="3" fill="none" stroke="#8ec5ff" stroke-width="2"></rect><rect x="25" y="25" width="10" height="10" fill="#8ec5ff" opacity="0.6"></rect><path d="M24 18V8M30 18V4M36 18V8M24 42v10M30 42v14M36 42v10M18 24H8M18 30H4M18 36H8M42 24h10M42 30h14M42 36h10" stroke="#8ec5ff" stroke-width="1.6" stroke-linecap="round"></path></svg>
+          </div>
+          <p style="margin:0;line-height:1.45">Resumen de la semana: nuevos portátiles con más batería, una actualización importante de seguridad y la feria de videojuegos de este fin de semana.</p>
+          <div style="display:flex;align-items:center;gap:6px;font-size:11px;color:#4f5f73">
+            <button style="height:24px;padding:0 8px;border:1px solid #d5e1ef;border-radius:12px;background:#f6f9fd;display:flex;align-items:center;gap:4px;font-size:11px;color:#3f5066;cursor:pointer"><svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-8.5-5.2-8.5-11A4.8 4.8 0 0 1 12 7a4.8 4.8 0 0 1 8.5 3c0 5.8-8.5 11-8.5 11z" fill="#e5383b"></path></svg>1,2 mil</button>
+            <button style="height:24px;padding:0 8px;border:1px solid #d5e1ef;border-radius:12px;background:#f6f9fd;display:flex;align-items:center;gap:4px;font-size:11px;color:#3f5066;cursor:pointer"><svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 21V10l5-7c1.4 0 2.3 1.2 2 2.5L13 10h6a2 2 0 0 1 2 2.3l-1.3 7A2 2 0 0 1 17.7 21z M3 10h4v11H3z" fill="#f2b233"></path></svg>356</button>
+            <span style="flex:1"></span>
+            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8s2.6-5 7-5 7 5 7 5-2.6 5-7 5-7-5-7-5z" fill="none" stroke="#5b6b7f" stroke-width="1.2"></path><circle cx="8" cy="8" r="2" fill="#5b6b7f"></circle></svg>
+            <span>8.312</span><span>· 12:30</span>
+          </div>
+        </article>
+
+        <article style="width:440px;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #d5e1ef;border-radius:8px;background:#ffffff">
+          <p style="margin:0;line-height:1.45"><b>Consejo del día:</b> activa la verificación en dos pasos en todas tus cuentas de mensajería. Te explicamos cómo hacerlo en dos minutos.</p>
+          <div style="display:flex;gap:10px;padding:8px;border:1px solid #d5e1ef;border-radius:6px;background:#f6f9fd">
+            <div style="width:48px;height:48px;flex-shrink:0;border-radius:4px;background:linear-gradient(135deg,#2f9e44,#1f6fd1)"></div>
+            <div style="min-width:0;display:flex;flex-direction:column;gap:2px"><span style="font-size:11px;color:#5b6b7f">noticiastech.ejemplo.com</span><span style="font-size:12px;font-weight:600">Verificación en dos pasos, paso a paso</span></div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;font-size:11px;color:#4f5f73">
+            <button style="height:24px;padding:0 8px;border:1px solid #d5e1ef;border-radius:12px;background:#f6f9fd;display:flex;align-items:center;gap:4px;font-size:11px;color:#3f5066;cursor:pointer"><svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 21V10l5-7c1.4 0 2.3 1.2 2 2.5L13 10h6a2 2 0 0 1 2 2.3l-1.3 7A2 2 0 0 1 17.7 21z M3 10h4v11H3z" fill="#f2b233"></path></svg>89</button>
+            <button aria-label="Reaccionar" style="height:24px;width:30px;border:1px dashed #b9cbe2;border-radius:12px;background:#ffffff;display:flex;align-items:center;justify-content:center;cursor:pointer"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2 6h8" stroke="#5b6b7f" stroke-width="1.4"></path></svg></button>
+            <span style="flex:1"></span>
+            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8s2.6-5 7-5 7 5 7 5-2.6 5-7 5-7-5-7-5z" fill="none" stroke="#5b6b7f" stroke-width="1.2"></path><circle cx="8" cy="8" r="2" fill="#5b6b7f"></circle></svg>
+            <span>2.140</span><span>· 18:05</span>
+          </div>
+        </article>
+      </div>
+
+      <div style="flex-shrink:0;display:flex;align-items:center;gap:10px;padding:8px 16px;border-top:1px solid #d5e1ef;background:#ffffff;font-size:12px;color:#4f5f73">
+        <svg width="14" height="14" viewBox="0 0 12 12" aria-hidden="true"><rect x="2.5" y="5.5" width="7" height="5" rx="1" fill="none" stroke="#4f5f73" stroke-width="1.1"></rect><path d="M4 5.5V4a2 2 0 0 1 4 0v1.5" fill="none" stroke="#4f5f73" stroke-width="1.1"></path></svg>
+        <span style="flex:1">Solo los administradores pueden publicar. Puedes reaccionar.</span>
+        <button style="height:28px;padding:0 12px;border:1px solid #b9cbe2;border-radius:4px;background:#ffffff;font-size:12px;color:#1f4f8a;cursor:pointer">Compartir canal</button>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":900,"height":700}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const svcBg = { 'WA·P': '#0f7a6e', 'TG': '#1a6fb5' };
+    const list = [
+      { ini: 'NT', avBg: '#1d3557', avFg: '#ffffff', name: 'Noticias Tech', preview: 'Consejo del día: activa la verificación…', time: '18:05', svc: 'WA·P', unread: 0, selected: true },
+      { ini: 'RA', avBg: '#e3e7ec', avFg: '#3d4a59', name: 'Rust España · Anuncios', preview: 'Quedada online el jueves a las 19:00', time: '17:40', svc: 'TG', unread: 1 },
+      { ini: 'AC', avBg: '#fbe3c2', avFg: '#7a4a10', name: 'Agenda Cultural', preview: 'Planes gratis para este fin de semana', time: '16:12', svc: 'WA·P', unread: 3 },
+      { ini: 'OV', avBg: '#cfe2f7', avFg: '#1a4a7a', name: 'Ofertas de Vuelos', preview: 'Lisboa desde 39 € ida y vuelta', time: '13:00', svc: 'TG', unread: 0 },
+      { ini: 'CM', avBg: '#dfeccf', avFg: '#3b6a2a', name: 'Club de Montaña', preview: 'Ruta del domingo: confirmad asistencia', time: 'ayer', svc: 'WA·P', unread: 0 },
+      { ini: 'DS', avBg: '#d9d2f3', avFg: '#3f2a78', name: 'Diseño y Desarrollo', preview: 'Nueva guía de accesibilidad publicada', time: 'lun', svc: 'TG', unread: 0 }
+    ];
+    return {
+      channels: list.map((c) => ({
+        ...c,
+        svcBg: svcBg[c.svc],
+        weight: c.unread ? 700 : 400,
+        bg: c.selected ? '#dbe9fb' : 'transparent'
+      }))
+    };
+  }
+}
+</script>
+</body>
+</html>

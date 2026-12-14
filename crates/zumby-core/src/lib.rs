@@ -1,0 +1,9 @@
+//! Core de Zumby: estado, modelo unificado, supervisor de módulos, zumbidos…
+//!
+//! Es una **librería independiente de la interfaz** (CLAUDE.md §3): la usa `zumby-app`
+//! y, si algún día se cambia de interfaz, se reutiliza tal cual.
+
+pub mod modulo;
+pub mod zumbido;
+
+pub use zumby_protocol as protocolo;

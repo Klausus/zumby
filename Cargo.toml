@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/zumby-protocol",
+    "crates/zumby-core",
+    "apps/zumby-app",
+    "apps/zumby-web",
+    "modules/zumby-mod-fake",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+publish = false
+# Licencia pendiente de decidir antes de la v1.0 (será libre/open source). Ver CLAUDE.md §16.
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
