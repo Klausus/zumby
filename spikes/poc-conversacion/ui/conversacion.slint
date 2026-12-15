@@ -25,6 +25,9 @@ export struct Dudosa {
 
 // Recursos compartidos que cambian con el tiempo (fotograma actual del sticker animado).
 export global Recursos {
+    // Estado de la nota de voz: sonando (icono de pausa) y progreso de 0 a 1 (avanza la onda).
+    in property <bool> nota-sonando;
+    in property <float> nota-progreso;
     in property <image> sticker;
 }
 
@@ -127,6 +130,8 @@ component Avatar inherits Rectangle {
 
 component NotaVoz inherits Rectangle {
     callback clicked();
+    in property <bool> sonando;
+    in property <float> progreso;
     in property <[int]> onda: [6, 10, 14, 9, 18, 22, 16, 11, 20, 24, 17, 12, 8, 14, 19, 23, 15, 10, 7, 12, 18, 21, 13, 9];
     width: 250px;
     height: 40px;
@@ -145,12 +150,23 @@ component NotaVoz inherits Rectangle {
             y: (parent.height - self.height) / 2;
             border-radius: 14px;
             background: zona.has-hover ? #1a5fb5 : #1f6fd1;
-            Text {
-                text: "▶";
-                color: #ffffff;
-                font-size: 11px;
+            // Iconos vectoriales: reproducir (triángulo) o pausa (dos barras).
+            if !root.sonando: Path {
+                width: 10px;
+                height: 12px;
+                x: 10px;
+                y: 8px;
+                fill: #ffffff;
+                commands: "M 0 0 L 10 6 L 0 12 Z";
             }
-
+            if root.sonando: Path {
+                width: 10px;
+                height: 12px;
+                x: 9px;
+                y: 8px;
+                fill: #ffffff;
+                commands: "M 0 0 L 3.5 0 L 3.5 12 L 0 12 Z M 6.5 0 L 10 0 L 10 12 L 6.5 12 Z";
+            }
             zona := TouchArea {
                 mouse-cursor: pointer;
                 clicked => {
@@ -168,7 +184,7 @@ component NotaVoz inherits Rectangle {
                     width: 3px;
                     height: h * 1px;
                     border-radius: 1px;
-                    background: i < 9 ? #1f6fd1 : #9fbbe0;
+                    background: i < root.progreso * root.onda.length ? #1f6fd1 : #9fbbe0;
                 }
             }
         }
@@ -285,6 +301,8 @@ component FilaMensaje inherits VerticalLayout {
         padding-left: 12px;
         alignment: start;
         NotaVoz {
+            sonando: Recursos.nota-sonando;
+            progreso: Recursos.nota-progreso;
             clicked => {
                 root.reproducir-nota();
             }

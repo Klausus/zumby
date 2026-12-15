@@ -106,7 +106,7 @@ En macOS el renderizador por software presenta la ventana entera en cada fotogra
 | Enlaces | Pulsar el enlace (sale en la consola) |
 | Arrastrar, minimizar, cerrar | Desde la barra de título propia |
 | Zumbido | Botón Zumbido: tiembla y suena; a los 3 s tiembla otra vez (zumbido de Ana); cuenta atrás de 10 s |
-| Nota de voz | Botón ▶ |
+| Nota de voz | Botón ▶: reproduce; otra vez: pausa; otra vez: continúa. Al terminar vuelve a empezar. Una sola a la vez |
 | Redimensionar | El texto se reparte de nuevo |
 | Windows y Linux (X11 y Wayland) | Repetir todo, con medidas |
 

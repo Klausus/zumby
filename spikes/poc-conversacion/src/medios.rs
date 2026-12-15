@@ -1,5 +1,6 @@
 //! Sticker animado (WebP) y audio (zumbido en WAV, nota de voz en OGG Opus).
 
+use std::cell::RefCell;
 use std::fs::File;
 use std::io::{BufReader, Cursor};
 use std::num::NonZero;
@@ -44,13 +45,29 @@ const SONIDO_ZUMBIDO: &[u8] = include_bytes!("../../../assets/sonidos/zumbido.wa
 pub struct Audio {
     salida: Option<rodio::MixerDeviceSink>,
     ruta_nota: PathBuf,
+    duracion_nota: Option<Duration>,
+    /// Una sola nota de voz suena a la vez, como en WhatsApp.
+    nota: RefCell<Option<rodio::Player>>,
+}
+
+/// Estado de la nota de voz, para pintar el botón y la onda.
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub struct EstadoNota {
+    pub sonando: bool,
+    pub progreso: f32,
 }
 
 impl Audio {
     pub fn nuevo(ruta_nota: &Path) -> Self {
-        let salida =
-            rodio::DeviceSinkBuilder::open_default_sink().map_err(|e| eprintln!("[poc] sin salida de audio: {e}")).ok();
-        Self { salida, ruta_nota: ruta_nota.to_path_buf() }
+        let salida = rodio::DeviceSinkBuilder::open_default_sink()
+            .map(|mut s| {
+                s.log_on_drop(false);
+                s
+            })
+            .map_err(|e| eprintln!("[poc] sin salida de audio: {e}"))
+            .ok();
+        let duracion_nota = duracion_opus(ruta_nota);
+        Self { salida, ruta_nota: ruta_nota.to_path_buf(), duracion_nota, nota: RefCell::new(None) }
     }
 
     pub fn zumbido(&self) {
@@ -61,18 +78,57 @@ impl Audio {
         }
     }
 
-    /// Reproduce la nota de voz decodificándola mientras suena (no entera de golpe).
-    pub fn nota_de_voz(&self) {
+    /// Botón de la nota de voz: reproducir, pausar o continuar. Si ya había terminado, vuelve
+    /// a empezar. La nota se decodifica mientras suena (no entera de golpe).
+    pub fn alternar_nota(&self) {
         let Some(salida) = &self.salida else { return };
-        let t = std::time::Instant::now();
-        match NotaOpus::abrir(&self.ruta_nota) {
-            Ok(nota) => {
-                salida.mixer().add(nota);
-                eprintln!("[poc] nota de voz en marcha en {:?} (se decodifica en streaming)", t.elapsed());
+        let mut nota = self.nota.borrow_mut();
+        match nota.as_ref() {
+            Some(reproductor) if !reproductor.empty() => {
+                if reproductor.is_paused() {
+                    reproductor.play();
+                    eprintln!("[poc] nota de voz: continúa en {:?}", reproductor.get_pos());
+                } else {
+                    reproductor.pause();
+                    eprintln!("[poc] nota de voz: en pausa en {:?}", reproductor.get_pos());
+                }
             }
-            Err(e) => eprintln!("[poc] no se pudo abrir la nota de voz: {e}"),
+            _ => match NotaOpus::abrir(&self.ruta_nota) {
+                Ok(fuente) => {
+                    let reproductor = rodio::Player::connect_new(salida.mixer());
+                    reproductor.append(fuente);
+                    *nota = Some(reproductor);
+                    eprintln!("[poc] nota de voz: desde el principio (decodificada en streaming)");
+                }
+                Err(e) => eprintln!("[poc] no se pudo abrir la nota de voz: {e}"),
+            },
         }
     }
+
+    pub fn estado_nota(&self) -> EstadoNota {
+        let mut nota = self.nota.borrow_mut();
+        let Some(reproductor) = nota.as_ref() else { return EstadoNota::default() };
+        if reproductor.empty() {
+            // Ha terminado: se suelta y el botón vuelve a "reproducir" desde el principio.
+            *nota = None;
+            return EstadoNota::default();
+        }
+        let progreso = self
+            .duracion_nota
+            .map_or(0.0, |total| (reproductor.get_pos().as_secs_f32() / total.as_secs_f32()).clamp(0.0, 1.0));
+        EstadoNota { sonando: !reproductor.is_paused(), progreso }
+    }
+}
+
+/// Duración de un OGG Opus sin decodificarlo: posición (granule) de la última página menos
+/// el pre-skip de la cabecera OpusHead, a 48 kHz.
+fn duracion_opus(ruta: &Path) -> Option<Duration> {
+    let datos = std::fs::read(ruta).ok()?;
+    let cabecera = datos.windows(8).position(|w| w == b"OpusHead")?;
+    let pre_skip = u16::from_le_bytes(datos.get(cabecera + 10..cabecera + 12)?.try_into().ok()?);
+    let ultima = datos.windows(4).rposition(|w| w == b"OggS")?;
+    let granule = u64::from_le_bytes(datos.get(ultima + 6..ultima + 14)?.try_into().ok()?);
+    Some(Duration::from_secs_f64(granule.saturating_sub(pre_skip.into()) as f64 / 48_000.0))
 }
 
 /// Fuente de audio que lee un OGG Opus paquete a paquete y lo decodifica al vuelo con
@@ -170,7 +226,7 @@ impl rodio::Source for NotaOpus {
 
 #[cfg(test)]
 mod tests {
-    use super::NotaOpus;
+    use super::{NotaOpus, duracion_opus};
     use std::path::Path;
 
     /// Usa la nota de prueba de `datos-dev/` si está (no va al repositorio).
@@ -184,5 +240,8 @@ mod tests {
         let muestras = NotaOpus::abrir(&ruta).unwrap().count();
         let segundos = muestras as f32 / 48_000.0;
         assert!((3.0..4.0).contains(&segundos), "duración inesperada: {segundos} s");
+        // La duración leída de la cabecera coincide con lo decodificado (±0,1 s).
+        let cabecera = duracion_opus(&ruta).unwrap().as_secs_f32();
+        assert!((cabecera - segundos).abs() < 0.1, "cabecera {cabecera} s, decodificado {segundos} s");
     }
 }

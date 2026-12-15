@@ -250,6 +250,27 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let ventanas: Vec<VentanaConversacion> = ventanas.into_iter().map(|(v, _)| v).collect();
 
+    // Estado de la nota de voz (icono y progreso). Solo toca las ventanas si algo cambia,
+    // para no redibujar en reposo.
+    let estado_nota = Timer::default();
+    {
+        let debiles: Vec<_> = ventanas.iter().map(|v| v.as_weak()).collect();
+        let c = compartido.clone();
+        let anterior = Cell::new(medios::EstadoNota::default());
+        estado_nota.start(TimerMode::Repeated, Duration::from_millis(100), move || {
+            let estado = c.audio.estado_nota();
+            if estado == anterior.get() {
+                return;
+            }
+            anterior.set(estado);
+            for v in debiles.iter().filter_map(|d| d.upgrade()) {
+                let r = v.global::<Recursos>();
+                r.set_nota_sonando(estado.sonando);
+                r.set_nota_progreso(estado.progreso);
+            }
+        });
+    }
+
     let _captura = op.captura.clone().map(|ruta| {
         let v = ventanas[0].as_weak();
         let t = Timer::default();
@@ -356,7 +377,7 @@ fn crear_ventana(
     });
     v.on_reproducir_nota({
         let c = compartido.clone();
-        move || c.audio.nota_de_voz()
+        move || c.audio.alternar_nota()
     });
 
     // Corrector ortográfico: se lanza RETARDO_CORRECTOR después de la última tecla.
