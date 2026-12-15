@@ -42,6 +42,38 @@ const CHATS: &[Chat] = &[
     ("7", "Noticias Tech", ChatKind::Channel, 0, &[("canal", "Noticias Tech")], 30),
 ];
 
+/// Chats de más (`--chats-extra N` o ZUMBY_FAKE_CHATS_EXTRA): "Contacto 1"…, más antiguos que
+/// los de los mockups. Sirven para probar listas largas y chats sin historial guardado (el núcleo
+/// solo baja al principio el de los 30 más recientes).
+pub static CHATS_EXTRA: OnceLock<Vec<Chat>> = OnceLock::new();
+
+/// Todos los chats: los de los mockups y los de más.
+fn todos() -> impl Iterator<Item = &'static Chat> {
+    CHATS.iter().chain(CHATS_EXTRA.get().into_iter().flatten())
+}
+
+fn buscar(chat: &str) -> Option<&'static Chat> {
+    todos().find(|c| c.0 == chat)
+}
+
+/// Los chats de más acaban antes: "extra-i", i días antes que los de los mockups.
+fn desfase(chat: &str) -> i64 {
+    chat.strip_prefix("extra-").and_then(|n| n.parse::<i64>().ok()).map_or(0, |n| n * 86_400)
+}
+
+/// Prepara `n` chats de más.
+pub fn crear_chats_extra(n: u32) {
+    let chats = (1..=n)
+        .map(|i| {
+            let nombre: &'static str = Box::leak(format!("Contacto {i}").into_boxed_str());
+            let id: &'static str = Box::leak(format!("extra-{i}").into_boxed_str());
+            let participantes: &'static [(&'static str, &'static str)] = Box::leak(Box::new([(id, nombre)]));
+            (id, nombre, ChatKind::Direct, 0, participantes, 30)
+        })
+        .collect();
+    let _ = CHATS_EXTRA.set(chats);
+}
+
 /// Carpeta con multimedia de prueba (`--medios`): `foto.png`, `sticker.webp`, `nota.ogg`,
 /// `video.mp4` y `video-miniatura.png`. Sin ella, el historial es solo de texto.
 pub static MEDIOS: OnceLock<PathBuf> = OnceLock::new();
@@ -102,8 +134,7 @@ fn base() -> i64 {
 }
 
 pub fn chats() -> Vec<ChatSummary> {
-    CHATS
-        .iter()
+    todos()
         .map(|&(id, titulo, tipo, no_leidos, _, total)| {
             let ultimo = mensaje(id, total);
             ChatSummary {
@@ -120,7 +151,7 @@ pub fn chats() -> Vec<ChatSummary> {
 
 /// Los `limite` mensajes anteriores a `antes` (o los últimos), en orden cronológico.
 pub fn historial(chat: &str, antes: Option<&str>, limite: u32) -> Vec<ChatMessage> {
-    let Some(&(.., total)) = CHATS.iter().find(|c| c.0 == chat) else { return Vec::new() };
+    let Some(&(.., total)) = buscar(chat) else { return Vec::new() };
     let fin = match antes {
         // Los ids del historial son números del 1 al total; uno nuevo (mayor) pide desde el final.
         Some(id) => id.parse::<u32>().map_or(total, |n| n.saturating_sub(1).min(total)),
@@ -132,7 +163,7 @@ pub fn historial(chat: &str, antes: Option<&str>, limite: u32) -> Vec<ChatMessag
 
 /// Quién contesta cuando escribes en un chat (en los canales y bots, nadie).
 pub fn quien_contesta(chat: &str) -> Option<(&'static str, &'static str)> {
-    let (_, _, tipo, _, participantes, _) = CHATS.iter().find(|c| c.0 == chat)?;
+    let (_, _, tipo, _, participantes, _) = buscar(chat)?;
     match tipo {
         ChatKind::Direct | ChatKind::Group => participantes.first().copied(),
         ChatKind::Bot | ChatKind::Channel => None,
@@ -262,7 +293,7 @@ fn plantilla(n: usize) -> (bool, FormattedText) {
 
 /// El mensaje número `n` (de 1 a total) del chat.
 fn mensaje(chat: &str, n: u32) -> ChatMessage {
-    let &(_, _, tipo, _, participantes, total) = CHATS.iter().find(|c| c.0 == chat).expect("chat conocido");
+    let &(_, _, tipo, _, participantes, total) = buscar(chat).expect("chat conocido");
     let (mut propio, texto) = plantilla(n as usize + chat.len());
     if matches!(tipo, ChatKind::Channel | ChatKind::Bot) {
         propio = false;
@@ -281,7 +312,7 @@ fn mensaje(chat: &str, n: u32) -> ChatMessage {
         sender_id: autor_id.into(),
         sender_name: Some(autor.into()),
         outgoing: propio,
-        date: base() - (todo - separacion),
+        date: base() - (todo - separacion) - desfase(chat),
         edit_date: None,
         reply_to: None,
         forwarded: false,

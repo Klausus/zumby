@@ -63,6 +63,11 @@ fn main() {
             std::process::exit(1);
         });
     }
+    let extra =
+        opcion("--chats-extra").or_else(|| std::env::var("ZUMBY_FAKE_CHATS_EXTRA").ok().and_then(|n| n.parse().ok()));
+    if let Some(n) = extra {
+        datos::crear_chats_extra(n as u32);
+    }
     // Multimedia de prueba: `--medios CARPETA` o la variable ZUMBY_FAKE_MEDIOS (la app la pasa
     // tal cual a sus módulos).
     let medios = args.iter().position(|a| a == "--medios").and_then(|i| args.get(i + 1)).map(PathBuf::from);

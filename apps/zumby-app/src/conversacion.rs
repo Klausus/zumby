@@ -506,9 +506,33 @@ impl Conversacion {
     /// Han llegado (y se han guardado) `cuantos` mensajes antiguos del módulo.
     pub fn anteriores_recibidos(&self, app: &App, cuantos: usize) {
         self.cargando.set(false);
+        // Si la ventana se abrió vacía (el chat no tenía nada guardado), no hay un primer mensaje
+        // desde el que leer: se lee la última página, y se baja al final.
+        let vacia = self.filas.borrow().is_empty();
+        let leidos = if vacia { self.leer_ultimos(app) } else { self.leer_anteriores(app) };
         // Sin mensajes nuevos delante, el chat no tiene más.
-        if cuantos == 0 || self.leer_anteriores(app) == 0 {
+        if cuantos == 0 || leidos == 0 {
             self.ventana.set_hay_anteriores(false);
+        }
+        if vacia && leidos > 0 {
+            self.bajar_al_final();
+            if self.enfocada.get() {
+                app.nucleo.marcar_leido(&self.cuenta, &self.chat);
+            }
+        }
+    }
+
+    /// Lee de la base la última página del chat (en una ventana vacía).
+    fn leer_ultimos(&self, app: &App) -> usize {
+        match app.nucleo.historial(&self.cuenta, &self.chat, None, PAGINA) {
+            Ok(pagina) => {
+                self.anadir_al_principio(&pagina);
+                pagina.len()
+            }
+            Err(e) => {
+                eprintln!("[zumby] no se pudo leer el historial: {e}");
+                0
+            }
         }
     }
 
