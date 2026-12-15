@@ -67,6 +67,22 @@ En macOS el renderizador por software presenta la ventana entera en cada fotogra
 - Ventana sin marco del sistema, con esquinas redondeadas, barra de título propia e iconos vectoriales.
 - Corrector con `spellbook` + diccionario es_ES de LibreOffice: detecta y sugiere bien.
 
+## Renderizador Skia (probado después)
+
+Compilado con `--features skia` (el binario pasa de 11 a 19 MB). En macOS Skia usa Metal. Medido con el mismo binario:
+
+| Renderizador | 1 ventana | 5 ventanas | Sticker animándose | Scroll continuo | Reposo |
+|---|---|---|---|---|---|
+| Software (modo CPU) | 60 MB | 110 MB | 32 % | 41 % | ~0,5 % |
+| femtovg (modo GPU) | 99 MB | 298 MB | 9 % | 7 % | ~0,5 % |
+| **Skia (Metal)** | **63 MB** | **138 MB** | **10 %** | 25 % | ~0,5 % |
+
+Skia mantiene los 60 fps y es el mejor equilibrio, **pero no dibuja los emojis de los paquetes**: con Skia (Metal, OpenGL o software) solo salen los emojis del sistema (Apple Color Emoji). Las fuentes registradas por la app, tanto CBDT como sbix, salen en blanco. Probablemente porque en macOS Skia dibuja el texto con CoreText. Queda descartado como modo GPU mientras no se resuelva; hay que volver a probarlo en Windows y Linux.
+
+### sbix
+
+Se ha convertido Noto Color Emoji de CBDT a **sbix** (el formato de Apple) con `herramientas/cbdt_a_sbix.py` (fontTools; 4.004 glifos, 10 MB). Se prueba con `--emojis noto-sbix`. Se ve igual que la CBDT con software y femtovg, así que sbix es un buen formato de destino para los paquetes importados.
+
 ## Limitaciones encontradas
 
 1. **Las fuentes COLRv1 no se dibujan** (ni con software ni con femtovg). Solo funcionan las fuentes de emojis en **mapa de bits** (CBDT como Noto, sbix como Apple). Consecuencia: los paquetes de emojis tienen que ser fuentes en mapa de bits; los paquetes de imágenes PNG se convertirán a una fuente CBDT o sbix al importarlos.
@@ -115,6 +131,7 @@ En macOS el renderizador por software presenta la ventana entera en cada fotogra
 | Fichero | Origen | Licencia |
 |---|---|---|
 | `NotoColorEmoji.ttf`, `Noto-COLRv1.ttf` | `github.com/googlefonts/noto-emoji` (`2D/fonts/`) | OFL-1.1 |
+| `NotoColorEmoji-sbix.ttf` | Generada con `herramientas/cbdt_a_sbix.py` (requiere `pip install fonttools`) | OFL-1.1 |
 | `es_ES.aff`, `es_ES.dic` | `github.com/LibreOffice/dictionaries` (`es/`) | GPL-3 / LGPL-3 / MPL-1.1 (a elegir) |
 | `sticker.webp` | Generado con ffmpeg + `img2webp` | Propio |
 | `nota.ogg` | Generada con `say` + ffmpeg (Opus) | Propio |

@@ -3,7 +3,7 @@
 //! Uso: `cargo run --release -p poc-conversacion -- [opciones]`
 //!   --ventanas N          abre N ventanas de conversación (por defecto 1)
 //!   --mensajes N          mensajes por ventana (por defecto 1000)
-//!   --emojis PAQUETE      noto (por defecto), colrv1 o sistema
+//!   --emojis PAQUETE      noto (por defecto, CBDT), noto-sbix, colrv1 o sistema
 //!   --temblor-contenido   tiembla el contenido en vez de la ventana (lo de Wayland)
 //!   --inicio              no baja al final de la conversación al abrir
 //!   --captura RUTA.png    guarda una captura de la primera ventana y sale
@@ -53,6 +53,8 @@ enum PaqueteEmojis {
     Sistema,
     Noto,
     NotoColrv1,
+    /// Noto convertida a sbix (el formato de Apple), que también dibuja Skia en macOS.
+    NotoSbix,
 }
 
 struct Opciones {
@@ -93,6 +95,7 @@ fn opciones() -> Opciones {
                 o.paquete = match args.next().as_deref() {
                     Some("sistema") => PaqueteEmojis::Sistema,
                     Some("colrv1") => PaqueteEmojis::NotoColrv1,
+                    Some("noto-sbix") => PaqueteEmojis::NotoSbix,
                     _ => PaqueteEmojis::Noto,
                 }
             }
@@ -131,6 +134,7 @@ fn registrar_emojis(paquete: PaqueteEmojis, carpeta: &Path) -> Result<(), Box<dy
         PaqueteEmojis::Sistema => return Ok(()),
         PaqueteEmojis::Noto => "NotoColorEmoji.ttf",
         PaqueteEmojis::NotoColrv1 => "Noto-COLRv1.ttf",
+        PaqueteEmojis::NotoSbix => "NotoColorEmoji-sbix.ttf",
     };
     let datos = std::fs::read(carpeta.join(fichero))?;
     let mut coleccion = slint::fontique_012::shared_collection();

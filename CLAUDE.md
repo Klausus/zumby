@@ -64,7 +64,8 @@ Zumby es una app de escritorio para usar **WhatsApp, Telegram y Signal** (y más
   - Texto del ajuste: "CPU: usa menos memoria y algo más de procesador" / "GPU: usa menos procesador y más memoria; recomendable si tienes RAM de sobra".
   - **Se aplica al reiniciar Zumby**: el renderizador se elige antes de crear la primera ventana y Slint no permite cambiarlo en marcha.
   - En reposo las dos opciones gastan lo mismo (~0,5 % de CPU).
-  - Pendiente: probar Skia (Metal/Direct3D/Vulkan) como modo GPU; OpenGL está obsoleto en macOS aunque funciona.
+  - **Skia (probado en macOS con Metal):** sería el mejor modo GPU (63 MB con 1 ventana, 138 MB con 5; sticker ~10 %, scroll ~25 %, 60 fps), **pero no dibuja los paquetes de emojis**: con Skia en macOS solo salen los emojis del sistema (Apple); las fuentes registradas por la app (CBDT o sbix) salen en blanco. Además el binario pasa de 11 a 19 MB. **Por ahora el modo GPU es femtovg.** Volver a probar Skia en Windows y Linux (allí no usa CoreText) y con versiones nuevas de Slint.
+  - OpenGL está obsoleto en macOS, aunque funciona.
 
 ### Plan B: Tauri 2 + Svelte 5
 
@@ -359,7 +360,9 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 ## 10. Paquetes de emojis y emoticonos
 
 - **Objetivo:** el usuario importa los paquetes que quiera (estilo Android, WhatsApp, iOS, MSN…) y elige uno como **principal**.
-- **Cómo se dibujan (fase 0):** cada paquete es una **fuente de emojis en mapa de bits** (CBDT o sbix) que se registra como familia genérica `Emoji` del motor de texto. Así los emojis se colocan, se seleccionan y se copian como texto Unicode. **COLRv1 no se dibuja** en Slint 1.19. Los paquetes de imágenes (PNG) se convertirán a una fuente CBDT o sbix al importarlos.
+- **Cómo se dibujan (fase 0):** cada paquete es una **fuente de emojis en mapa de bits** (CBDT o sbix) que se registra como familia genérica `Emoji` del motor de texto. Así los emojis se colocan, se seleccionan y se copian como texto Unicode. **COLRv1 no se dibuja** en Slint 1.19.
+  - **Comprobado en la fase 0:** CBDT y sbix se dibujan con los renderizadores software y femtovg. Con Skia en macOS ninguno de los dos (ver §2).
+  - **sbix es el formato preferido para los paquetes:** se ha convertido Noto de CBDT a sbix con un script de fontTools (`spikes/poc-conversacion/herramientas/cbdt_a_sbix.py`) y se ve igual. Los paquetes de imágenes (PNG) se convertirán a sbix al importarlos (en Rust, con `write-fonts`).
 - **Paquete por defecto (decidido, se puede cambiar): Noto Color Emoji** (versión CBDT, `NotoColorEmoji.ttf`). Es el más completo y actualizado, y su licencia (Apache-2.0 para las imágenes) es la más permisiva. Los demás paquetes libres (Twemoji, OpenMoji, Fluent) también se podrán activar y probar.
 - **Licencias:**
   - **Se pueden incluir con la app:** Noto Color Emoji (Android; imágenes Apache-2.0, fuente OFL-1.1), Twemoji (CC-BY 4.0, con atribución), OpenMoji (CC BY-SA 4.0), Fluent Emoji de Microsoft (MIT).
@@ -487,7 +490,8 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 
 **Sigue pendiente:**
 - Por qué los emojis de presentación de texto con U+FE0F (✈️, ☺️) salen en blanco y negro (parley).
-- Convertir paquetes de PNG a fuente CBDT/sbix (con `write-fonts` o similar), incluidas las secuencias (ZWJ, tonos de piel, banderas).
+- Convertir paquetes de PNG a fuente sbix en Rust (con `write-fonts`), incluidas las secuencias (ZWJ, tonos de piel, banderas). De CBDT a sbix ya funciona (fase 0).
+- Por qué Skia en macOS no dibuja las fuentes de emojis registradas por la app (§2), y si en Windows y Linux sí.
 - Si hay bindings de `rlottie` mantenidos o hay que hacerlos (o usar otra librería de Lottie).
 - Si `wry` funciona bien en una ventana propia de `tao` en Wayland, y si WebKitGTK reproduce MP4 H.264 con los plugins habituales de GStreamer (fase 0).
 - Si el reproductor incrustado de YouTube funciona desde `zumby-web` o da el error 153 (§7).
