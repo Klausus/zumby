@@ -12,7 +12,7 @@
 //!   --desplazar           desplaza la lista sin parar a 60 pasos/s (para medir el scroll)
 //!   --revisar "TEXTO"     pasa el corrector a TEXTO, muestra el resultado y sale
 //!   --simular-escritura T escribe T en el cuadro al arrancar (prueba el corrector sin teclado)
-//!   --abrir-videos MODO   ventana (por defecto), acoplado, vlc o navegador
+//!   --abrir-videos MODO   acoplado (junto al chat, por defecto), ventana, vlc o navegador
 //!   --pulsar-video MODO   al arrancar, abre el vídeo local con ese modo (para probar sin ratón)
 //!   --render cpu|gpu      cpu: renderizador por software (por defecto; menos RAM, más CPU)
 //!                         gpu: aceleración gráfica con OpenGL (más RAM, menos CPU)
@@ -90,7 +90,8 @@ fn opciones() -> Opciones {
         desplazar: false,
         render: Render::Cpu,
         simular_escritura: None,
-        modo_video: video::ModoVideo::Ventana,
+        // Por defecto, junto al chat (decidido el 15/12/2026).
+        modo_video: video::ModoVideo::Acoplado,
         pulsar_video: None,
     };
     let mut args = std::env::args().skip(1);
@@ -117,7 +118,7 @@ fn opciones() -> Opciones {
             "--pulsar-video" => o.pulsar_video = args.next(),
             "--abrir-videos" => {
                 o.modo_video =
-                    args.next().as_deref().and_then(video::ModoVideo::desde).unwrap_or(video::ModoVideo::Ventana)
+                    args.next().as_deref().and_then(video::ModoVideo::desde).unwrap_or(video::ModoVideo::Acoplado)
             }
             "--render" => {
                 o.render = match args.next().as_deref() {
@@ -423,15 +424,6 @@ fn crear_ventana(
             abrir_medio(&d, &a, video::ModoVideo::desde(&modo).unwrap_or(modo_por_defecto), &medio);
         }
     });
-    v.on_cerrar_video({
-        let (d, a) = (debil.clone(), acoplado.clone());
-        move || {
-            a.cerrar();
-            if let Some(v) = d.upgrade() {
-                v.set_video_acoplado(false);
-            }
-        }
-    });
     // El visor acoplado sigue a la ventana de chat: se mueve, cambia de tamaño y se oculta con ella.
     v.window().on_winit_window_event({
         let a = acoplado.clone();
@@ -551,7 +543,7 @@ fn geometria_acoplado(ventana: &slint::Window) -> video::Geometria {
 
 fn abrir_medio(
     ventana: &slint::Weak<VentanaConversacion>,
-    acoplado: &video::Acoplado,
+    acoplado: &Rc<video::Acoplado>,
     modo: video::ModoVideo,
     medio: &video::Medio,
 ) {
@@ -571,6 +563,12 @@ fn abrir_medio(
         Acoplado => {
             acoplado.abrir(medio, geometria_acoplado(v.window()));
             v.set_video_acoplado(true);
+            let ventana = ventana.clone();
+            acoplado.vigilar(move || {
+                if let Some(v) = ventana.upgrade() {
+                    v.set_video_acoplado(false);
+                }
+            });
             None
         }
         Vlc => video::abrir_vlc(medio).err(),

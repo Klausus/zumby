@@ -32,8 +32,8 @@ Lanzado desde una terminal en segundo plano, el visor queda detrás de las demá
 
 ## Formas de abrir los vídeos (ajuste, CLAUDE.md §5)
 
-1. **Ventana aparte** (por defecto).
-2. **Junto al chat**: `zumby-web --acoplado X Y ANCHO ALTO` (píxeles físicos) crea la ventana sin marco y recibe por stdin `mover`, `mostrar`, `ocultar` y `cerrar`. La conversación escucha los eventos de winit (`Moved`, `Resized`, `Occluded`) y se los manda. Al cerrar stdin (la app se cierra) el visor se cierra. En Wayland se usa la ventana aparte.
+1. **Junto al chat** (por defecto): con el mismo estilo que la ventana de chat. `zumby-web --acoplado X Y ANCHO ALTO` (píxeles físicos) crea una ventana transparente sin marco con dos vistas: una página propia que dibuja el borde, la barra de título y la ✕ (mismas medidas y colores que el `.slint`), y encima el contenido como vista hija. El chat cuadra sus esquinas derechas mientras tanto. Recibe por stdin `mover`, `mostrar`, `ocultar` y `cerrar`. La conversación escucha los eventos de winit (`Moved`, `Resized`, `Occluded`) y se los manda. Al cerrar stdin (la app se cierra) el visor se cierra. En Wayland se usa la ventana aparte.
+2. **Ventana aparte**.
 3. **VLC**: `open -a VLC` en macOS; `vlc.exe` de `Program Files` en Windows; `vlc` del `PATH` en Linux. Si no está, la opción del menú sale desactivada.
 4. **Navegador**: YouTube por URL; el vídeo local con el navegador por defecto (en macOS, `NSWorkspace.URLForApplicationToOpenURL`; en la prueba con JXA).
 

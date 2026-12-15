@@ -9,6 +9,8 @@ use std::cell::RefCell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::rc::Rc;
+use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ModoVideo {
@@ -85,9 +87,22 @@ pub fn abrir_ventana(medio: &Medio) {
 #[derive(Default)]
 pub struct Acoplado {
     visor: RefCell<Option<(Child, ChildStdin)>>,
+    vigilancia: slint::Timer,
 }
 
 impl Acoplado {
+    /// Avisa cuando el visor se cierra por su cuenta (con su ✕).
+    pub fn vigilar(self: &Rc<Self>, al_cerrarse: impl Fn() + 'static) {
+        let debil = Rc::downgrade(self);
+        self.vigilancia.start(slint::TimerMode::Repeated, Duration::from_millis(300), move || {
+            let Some(acoplado) = debil.upgrade() else { return };
+            if !acoplado.abierto() {
+                acoplado.vigilancia.stop();
+                al_cerrarse();
+            }
+        });
+    }
+
     pub fn abrir(&self, medio: &Medio, g: Geometria) {
         self.cerrar();
         let Some(binario) = binario_visor() else { return };

@@ -514,9 +514,9 @@ export component VentanaConversacion inherits Window {
     in property <length> sacudida-x;
     in property <int> segundos-espera;
     in-out property <string> borrador;
-    // Hay un vídeo abierto junto al chat (opción "acoplado").
+    // Hay un vídeo abierto junto al chat (opción "acoplado"): las esquinas derechas se
+    // cuadran para que el visor, pegado a la derecha, parezca parte de esta ventana.
     in property <bool> video-acoplado;
-    callback cerrar-video();
 
     callback arrastrar();
     callback minimizar();
@@ -554,6 +554,8 @@ export component VentanaConversacion inherits Window {
         width: root.width;
         height: root.height;
         border-radius: 8px;
+        border-top-right-radius: root.video-acoplado ? 0px : 8px;
+        border-bottom-right-radius: root.video-acoplado ? 0px : 8px;
         border-width: 1px;
         border-color: #7f9fc8;
         background: #ffffff;
@@ -586,27 +588,6 @@ export component VentanaConversacion inherits Window {
                     }
 
                     Rectangle { }
-
-                    if root.video-acoplado: VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            height: 22px;
-                            width: texto-cerrar-video.preferred-width + 16px;
-                            border-radius: 4px;
-                            background: zona-cerrar-video.has-hover ? #c5d9f1 : transparent;
-                            texto-cerrar-video := Text {
-                                text: "Cerrar vídeo";
-                                color: #16406f;
-                                font-size: 12px;
-                            }
-
-                            zona-cerrar-video := TouchArea {
-                                clicked => {
-                                    root.cerrar-video();
-                                }
-                            }
-                        }
-                    }
 
                     VerticalLayout {
                         alignment: center;

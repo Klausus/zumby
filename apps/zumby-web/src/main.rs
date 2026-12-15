@@ -5,8 +5,10 @@
 //!   zumby-web youtube <id> [iframe|directa]    reproductor de YouTube (ver más abajo)
 //!   zumby-web url <url-http(s)>                una web cualquiera
 //! Opciones:
-//!   --acoplado X Y ANCHO ALTO  ventana sin marco en esa posición (píxeles físicos), pegada a la
-//!                              ventana de chat. Lee órdenes por stdin, una por línea:
+//!   --acoplado X Y ANCHO ALTO  ventana sin marco del sistema en esa posición (píxeles físicos),
+//!                              pegada a la ventana de chat y con su mismo estilo: una página
+//!                              propia dibuja el borde y la barra de título (con ✕) y el contenido
+//!                              va encima, en una vista hija. Lee órdenes por stdin, una por línea:
 //!                              `mover X Y ANCHO ALTO`, `mostrar`, `ocultar`, `cerrar`. Se cierra
 //!                              al acabarse stdin (si la app se cierra, el visor también).
 //!   --diagnostico S            imprime cada segundo, durante S s, el estado de la página
@@ -41,7 +43,7 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 use wry::http::{HeaderMap, HeaderValue, Request, Response, StatusCode, header};
-use wry::{NewWindowResponse, WebViewBuilder};
+use wry::{NewWindowResponse, Rect, WebView, WebViewBuilder};
 
 /// Protocolo interno. En macOS y Linux las páginas quedan en `zumbyweb://localhost/...`;
 /// en Windows, wry lo traduce a `http://zumbyweb.localhost/...`.
@@ -98,6 +100,7 @@ fn main() -> wry::Result<()> {
     ventana = match acoplado {
         Some(g) => ventana
             .with_decorations(false)
+            .with_transparent(true)
             .with_position(PhysicalPosition::new(g.x, g.y))
             .with_inner_size(PhysicalSize::new(g.ancho, g.alto)),
         None => ventana.with_inner_size(LogicalSize::new(960.0, 560.0)),
@@ -152,17 +155,23 @@ fn main() -> wry::Result<()> {
             NewWindowResponse::Deny
         });
 
+    let titulo = match &contenido {
+        Contenido::Video(ruta) => format!("Vídeo · {}", ruta.file_name().unwrap_or_default().to_string_lossy()),
+        Contenido::YouTube { .. } => "YouTube".to_string(),
+        Contenido::Url(url) => url.clone(),
+    };
+    window.set_title(&format!("Zumby · {titulo}"));
+
+    // Acoplado: primero el marco (detrás), luego el contenido encima.
+    let marco = match acoplado {
+        Some(_) => Some(crear_marco(&window, &titulo, event_loop.create_proxy())?),
+        None => None,
+    };
+
     builder = match &contenido {
-        Contenido::Video(ruta) => {
-            window.set_title(&format!("Zumby · {}", ruta.file_name().unwrap_or_default().to_string_lossy()));
-            builder.with_url(url_interna("video.html"))
-        }
-        Contenido::YouTube { directa: false, .. } => {
-            window.set_title("Zumby · YouTube");
-            builder.with_url(url_interna("youtube.html"))
-        }
+        Contenido::Video(_) => builder.with_url(url_interna("video.html")),
+        Contenido::YouTube { directa: false, .. } => builder.with_url(url_interna("youtube.html")),
         Contenido::YouTube { id, directa: true } => {
-            window.set_title("Zumby · YouTube");
             let mut cabeceras = HeaderMap::new();
             cabeceras.insert(header::REFERER, HeaderValue::from_static(REFERER));
             builder.with_url_and_headers(
@@ -173,14 +182,11 @@ fn main() -> wry::Result<()> {
         Contenido::Url(url) => builder.with_url(url),
     };
 
-    #[cfg(not(target_os = "linux"))]
-    let webview = builder.build(&window)?;
-
-    #[cfg(target_os = "linux")]
-    let webview = {
-        use tao::platform::unix::WindowExtUnix;
-        use wry::WebViewBuilderExtUnix;
-        builder.build_gtk(window.default_vbox().expect("tao crea una caja GTK por defecto"))?
+    let webview = if marco.is_some() {
+        // Vista hija: en Linux solo funciona en X11, pero en Wayland no se usa el modo acoplado.
+        builder.with_bounds(hueco_contenido(&window)).build_as_child(&window)?
+    } else {
+        construir(builder, &window)?
     };
 
     // En ventana aparte, el visor se abre porque el usuario lo ha pedido: al frente. Acoplado,
@@ -242,10 +248,83 @@ fn main() -> wry::Result<()> {
                 window.set_outer_position(PhysicalPosition::new(g.x, g.y));
                 window.set_inner_size(PhysicalSize::new(g.ancho, g.alto));
             }
+            Event::WindowEvent { event: WindowEvent::Resized(_), .. } => {
+                if let Some(marco) = &marco {
+                    let _ = marco.set_bounds(rectangulo(&window, 0.0, 0.0, 0.0, 0.0));
+                    let _ = webview.set_bounds(hueco_contenido(&window));
+                }
+            }
             Event::UserEvent(Orden::Mostrar(visible)) => window.set_visible(visible),
             _ => {}
         }
     })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn construir(builder: WebViewBuilder, window: &tao::window::Window) -> wry::Result<WebView> {
+    builder.build(window)
+}
+
+#[cfg(target_os = "linux")]
+fn construir(builder: WebViewBuilder, window: &tao::window::Window) -> wry::Result<WebView> {
+    use tao::platform::unix::WindowExtUnix;
+    use wry::WebViewBuilderExtUnix;
+    builder.build_gtk(window.default_vbox().expect("tao crea una caja GTK por defecto"))
+}
+
+/// Medidas del marco, en píxeles lógicos (iguales que en la ventana de chat de Slint):
+/// borde de 1 px, barra de título de 30 px, línea de 1 px y margen de 8 px alrededor del vídeo.
+/// El borde izquierdo no se dibuja: es el borde derecho del chat.
+const MARGEN_SUPERIOR: f64 = 1.0 + 30.0 + 1.0 + 8.0;
+const MARGEN_LADOS: f64 = 8.0;
+const MARGEN_DERECHO: f64 = 8.0 + 1.0;
+const MARGEN_INFERIOR: f64 = 8.0 + 1.0;
+
+/// Rectángulo de la ventana menos los márgenes (arriba, derecha, abajo, izquierda), en lógicos.
+fn rectangulo(window: &tao::window::Window, arriba: f64, derecha: f64, abajo: f64, izquierda: f64) -> Rect {
+    let tamano = window.inner_size().to_logical::<f64>(window.scale_factor());
+    Rect {
+        position: wry::dpi::LogicalPosition::new(izquierda, arriba).into(),
+        size: wry::dpi::LogicalSize::new(
+            (tamano.width - izquierda - derecha).max(1.0),
+            (tamano.height - arriba - abajo).max(1.0),
+        )
+        .into(),
+    }
+}
+
+fn hueco_contenido(window: &tao::window::Window) -> Rect {
+    rectangulo(window, MARGEN_SUPERIOR, MARGEN_DERECHO, MARGEN_INFERIOR, MARGEN_LADOS)
+}
+
+/// Página propia que dibuja el marco del visor acoplado. El ✕ es un enlace a `cerrar`, que se
+/// intercepta aquí: no hay IPC, y esta página no tiene contenido de terceros.
+fn crear_marco(
+    window: &tao::window::Window,
+    titulo: &str,
+    proxy: tao::event_loop::EventLoopProxy<Orden>,
+) -> wry::Result<WebView> {
+    let html = PAGINA_MARCO.replace("{TITULO}", &escapar_html(titulo));
+    WebViewBuilder::new()
+        .with_transparent(true)
+        .with_bounds(rectangulo(window, 0.0, 0.0, 0.0, 0.0))
+        .with_custom_protocol(PROTOCOLO.into(), move |_, peticion| match peticion.uri().path() {
+            "/marco.html" => pagina(html.clone()),
+            _ => estado(StatusCode::NOT_FOUND),
+        })
+        .with_navigation_handler(move |url| {
+            if url.ends_with("/cerrar") {
+                let _ = proxy.send_event(Orden::Cerrar);
+                return false;
+            }
+            url.ends_with("/marco.html")
+        })
+        .with_url(url_interna("marco.html"))
+        .build_as_child(window)
+}
+
+fn escapar_html(texto: &str) -> String {
+    texto.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 fn interpretar_orden(linea: &str) -> Option<Orden> {
@@ -446,6 +525,28 @@ const PAGINA_VIDEO: &str = r#"<!doctype html>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self'; style-src 'unsafe-inline'">
 <style>html,body{margin:0;height:100%;background:#000}video{width:100%;height:100%;outline:none}</style>
 </head><body><video id="v" controls playsinline src="medio"></video></body></html>"#;
+
+/// Marco del visor acoplado: mismo borde, barra de título y colores que la ventana de chat.
+const PAGINA_MARCO: &str = r##"<!doctype html>
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<style>
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
+  font: 13px "Segoe UI", -apple-system, "Noto Sans", sans-serif; -webkit-user-select: none; cursor: default; }
+.marco { box-sizing: border-box; height: 100%; display: flex; flex-direction: column; overflow: hidden;
+  border: 1px solid #7f9fc8; border-left: none; border-radius: 0 8px 8px 0;
+  background: linear-gradient(180deg, #e3eefb 0, #f7fafe 86px, #f7fafe 100%); }
+.barra { height: 30px; flex: none; display: flex; align-items: center; padding: 0 4px 0 10px;
+  background: linear-gradient(180deg, #f5f9fe 0%, #d6e4f5 100%); border-bottom: 1px solid #b5cbe6; }
+.titulo { flex: 1; color: #16406f; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.boton { width: 30px; height: 22px; border-radius: 4px; display: flex; align-items: center; justify-content: center; }
+.boton:hover { background: #c7d9ef; }
+.hueco { margin: 8px; flex: 1; background: #000; }
+</style></head><body><div class="marco">
+<div class="barra"><span class="titulo">{TITULO}</span>
+<a class="boton" href="cerrar" title="Cerrar"><svg width="10" height="10" viewBox="0 0 10 10">
+<path d="M 1.5 1.5 L 8.5 8.5 M 8.5 1.5 L 1.5 8.5" stroke="#2c4a6e" stroke-width="1.4" fill="none"/></svg></a></div>
+<div class="hueco"></div></div></body></html>"##;
 
 /// Arranca el vídeo de la página (el local o el de YouTube). Lo lanza la app, no la página.
 const SCRIPT_ARRANCAR: &str = r#"(() => {

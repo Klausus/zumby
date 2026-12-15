@@ -205,8 +205,8 @@ Lo que el webview daba hecho y aquí hay que resolver:
 
   | Opción | Qué hace |
   |---|---|
-  | **En una ventana aparte** (por defecto) | Visor de `zumby-web` en su propia ventana |
-  | **Junto al chat** | Visor de `zumby-web` sin marco, pegado al borde derecho de la ventana de chat y con su altura. Se mueve, cambia de tamaño y se oculta con ella; botón "Cerrar vídeo" en la barra de título del chat. No puede ir *dentro* de la ventana de Slint porque es otro proceso (§2). En Wayland no se pueden colocar ventanas: se usa la ventana aparte |
+  | **Junto al chat** (por defecto) | Visor de `zumby-web` pegado al borde derecho de la ventana de chat, con su altura y **su mismo estilo**: borde `#7f9fc8`, barra de título en degradado con ✕ y fondo de la cabecera; el chat cuadra sus esquinas derechas y los dos comparten la línea del borde, así que parecen una sola ventana más ancha. Se mueve, cambia de tamaño y se oculta con el chat. No puede ir *dentro* de la ventana de Slint porque es otro proceso (§2). En Wayland no se pueden colocar ventanas: se usa la ventana aparte |
+  | **En una ventana aparte** | Visor de `zumby-web` en su propia ventana |
   | **Con VLC** | Solo si está instalado (se busca en `/Applications`, `Program Files\VideoLAN` o el `PATH`); si no, la opción sale desactivada. Con YouTube depende del extractor de VLC, que a veces falla |
   | **En el navegador** | YouTube por su URL; un vídeo local se abre con el navegador por defecto (no con la app asociada a `.mp4`) |
 
@@ -235,6 +235,7 @@ Lo que el webview daba hecho y aquí hay que resolver:
 - Los enlaces que se pulsen dentro de una web externa se abren en el navegador del sistema.
 - **YouTube (probado en la fase 0):** el reproductor (`youtube-nocookie.com/embed/<id>`) se abre directamente en la ventana con la cabecera **Referer `https://zumby.klausus.dev/`**. Metido en un iframe de una página propia (`zumbyweb://`) da el error 153 (§7).
 - La navegación solo se permite a las páginas propias y a YouTube; las ventanas nuevas (enlaces con `target=_blank`) se abren en el navegador del sistema.
+- **Visor acoplado:** ventana transparente sin marco con dos vistas: detrás, una página propia que dibuja el marco (el ✕ es un enlace a `cerrar` que se intercepta en la navegación, sin IPC; esa página no tiene contenido de terceros); delante, el contenido (vídeo o YouTube) como vista hija.
 - **El vídeo lo arranca la app** (`evaluate_script`): WebKit rechaza el `play()` de la propia página aunque esté sin sonido (`NotAllowedError`), pero acepta el que lanza la app, que cuenta como acción del usuario (y lo es: acaba de pulsar el vídeo).
 - En la app nativa, el texto de los mensajes se pinta desde el modelo de entidades: no hay HTML que inyectar.
 
