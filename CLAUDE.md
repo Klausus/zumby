@@ -64,7 +64,8 @@ Zumby es una app de escritorio para usar **WhatsApp, Telegram y Signal** (y más
   - Texto del ajuste: "CPU: usa menos memoria y algo más de procesador" / "GPU: usa menos procesador y más memoria; recomendable si tienes RAM de sobra".
   - **Se aplica al reiniciar Zumby**: el renderizador se elige antes de crear la primera ventana y Slint no permite cambiarlo en marcha.
   - En reposo las dos opciones gastan lo mismo (~0,5 % de CPU).
-  - **Skia (probado en macOS con Metal):** sería el mejor modo GPU (63 MB con 1 ventana, 138 MB con 5; sticker ~10 %, scroll ~25 %, 60 fps), **pero no dibuja los paquetes de emojis**: con Skia en macOS solo salen los emojis del sistema (Apple); las fuentes registradas por la app (CBDT o sbix) salen en blanco. Además el binario pasa de 11 a 19 MB. **Por ahora el modo GPU es femtovg.** Volver a probar Skia en Windows y Linux (allí no usa CoreText) y con versiones nuevas de Slint.
+  - **Skia (probado en macOS con Metal):** sería el mejor modo GPU (63 MB con 1 ventana, 138 MB con 5; sticker ~10 %, scroll ~25 %, 60 fps), **pero no dibuja los paquetes de emojis**: con Skia en macOS solo salen los emojis del sistema (Apple); las fuentes registradas por la app (CBDT o sbix) salen en blanco. Además el binario pasa de 11 a 19 MB.
+  - **Decidido (15/12/2026): Skia queda como prueba, no como opción oficial.** En macOS se perderían los paquetes de emojis y falta probarlo en Windows y Linux. El modo GPU oficial es femtovg. Skia solo se compila en la prueba de concepto (`--features skia`); se volverá a valorar en Windows y Linux (allí no usa CoreText) y con versiones nuevas de Slint.
   - OpenGL está obsoleto en macOS, aunque funciona.
 
 ### Plan B: Tauri 2 + Svelte 5
