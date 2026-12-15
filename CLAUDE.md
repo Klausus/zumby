@@ -54,6 +54,17 @@ Zumby es una app de escritorio para usar **WhatsApp, Telegram y Signal** (y más
   - PDF (o se abre con la aplicación del sistema).
 - **Por qué no Tauri "solo para algunas pantallas":** Tauri controla el bucle de eventos (`tao`) y Slint usa otro (`winit`). En macOS solo puede haber un bucle de eventos en el hilo principal, así que no pueden convivir en el mismo proceso. Incrustar `wry` dentro de una ventana de Slint tampoco sirve: en Linux, los webviews hijos de otra ventana solo funcionan en X11, no en Wayland. Un proceso aparte evita los dos problemas, solo gasta memoria mientras está abierto y, si se cuelga, no arrastra a la app.
 - **Rust puro sin webview para todo:** descartado, porque el vídeo y el contenido web no tienen una solución nativa razonable.
+- **Renderizado: lo elige el usuario (decidido el 15/12/2026).** En Ajustes › Rendimiento:
+
+  | Opción | Qué es | Medido en la fase 0 (macOS) |
+  |---|---|---|
+  | **CPU** (por defecto) | Renderizador por software de Slint | 59 MB con 1 ventana, 111 MB con 5. Más CPU al animar (~30 % con un sticker) o al desplazar (~41 %) |
+  | **GPU / aceleración gráfica** | OpenGL (femtovg) | 92 MB con 1 ventana, ~300 MB con 5 (~50 MB por ventana). Menos CPU al animar (~9 %) o al desplazar (~7 %) |
+
+  - Texto del ajuste: "CPU: usa menos memoria y algo más de procesador" / "GPU: usa menos procesador y más memoria; recomendable si tienes RAM de sobra".
+  - **Se aplica al reiniciar Zumby**: el renderizador se elige antes de crear la primera ventana y Slint no permite cambiarlo en marcha.
+  - En reposo las dos opciones gastan lo mismo (~0,5 % de CPU).
+  - Pendiente: probar Skia (Metal/Direct3D/Vulkan) como modo GPU; OpenGL está obsoleto en macOS aunque funciona.
 
 ### Plan B: Tauri 2 + Svelte 5
 
@@ -153,7 +164,7 @@ Si la prueba de la fase 0 (§13) sale mal con Slint y con iced, se vuelve a este
 | Grafemas y emojis | `unicode-segmentation` + datos de emojis de Unicode |
 | Traducciones | `fluent-rs` |
 | Bandeja del sistema | la de Slint (feature `system-tray`) o `tray-icon` |
-| Renderizado | **renderizador por software de Slint** (fase 0: el único que cumple la memoria con varias ventanas) |
+| Renderizado | Slint: **software** (modo CPU, por defecto) o **femtovg/OpenGL** (modo GPU), a elección del usuario (§2) |
 | Notificaciones del sistema | `notify-rust` o la API nativa de cada sistema |
 | Empaquetado y actualizaciones | `cargo-packager` (tiene actualizador) |
 
@@ -182,7 +193,10 @@ Lo que el webview daba hecho y aquí hay que resolver:
 - **Texto con emojis del paquete dentro de la línea:** repartir en líneas texto mezclado con imágenes. Con un motor de maquetación de texto que admita elementos en línea o, si no, a mano. **Es lo primero que se valida en la fase 0.**
 - **Entidades:** negrita, cursiva, subrayado, tachado, spoiler, código y enlaces que se pueden pulsar.
 - **Selección de texto (decidido):** se puede seleccionar dentro de un mensaje. Para varios mensajes, **"Copiar mensaje"** en el menú contextual (y quizá "Copiar selección de mensajes" más adelante). No se intenta seleccionar varios mensajes arrastrando.
-- **Corrector ortográfico** en el cuadro de escribir, con `spellbook`.
+- **Corrector ortográfico** en el cuadro de escribir, con `spellbook` (decidido, probado en la fase 0):
+  - Se lanza **400 ms después de la última tecla** y **en un hilo aparte**, porque sugerir tarda ~60–75 ms. Si el texto ha cambiado mientras tanto, el resultado se descarta.
+  - La última palabra no se revisa mientras se está escribiendo.
+  - El cuadro de texto de Slint no puede subrayar, así que las palabras dudosas y sus sugerencias salen como fichas debajo del cuadro. Con muchas dudas la fila no cabe: limitar sugerencias o hacerla desplazable.
 - **Acentos con tecla muerta e IME** (chino, japonés…): `winit` los soporta, pero hay que probarlos en cada sistema.
 - **Lista virtual con alturas variables**, anclada abajo (los mensajes nuevos entran por abajo y cargar historial no debe mover el scroll), con imágenes que cargan tarde sin hacer saltar la lista.
 - **Vídeo (decidido):** en el mensaje se ve la **miniatura** (WhatsApp y Telegram la mandan) con la duración. Al pulsar, se abre el **visor en `zumby-web`**. Igual que hacen WhatsApp Desktop y Telegram Desktop.
@@ -199,6 +213,7 @@ Lo que el webview daba hecho y aquí hay que resolver:
 - Las imágenes se **decodifican al aparecer en pantalla** y se guardan en una caché con límite de memoria. Las miniaturas se generan una vez y se guardan en disco.
 - **Lista virtualizada** de mensajes.
 - Los stickers y GIF animados **solo se animan si están en pantalla y la ventana está visible**. Con la ventana minimizada no se dibuja nada.
+- **Stickers animados: 3 vueltas y se paran, como WhatsApp** (decidido). Vuelven a animarse al pasar el ratón por encima o al pulsarlos. Medido en la fase 0: ~30 % de CPU mientras anima (renderizado por CPU) y 0,5 % al pararse. Opción en ajustes para animarlos siempre.
 - **La multimedia nunca se pasa por stdio** (§3): siempre rutas de fichero.
 
 ### Seguridad de `zumby-web`
@@ -252,6 +267,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 **Diferencias con lo decidido:**
 - `AjustesApariencia.dc.html` muestra las opciones "A la derecha (MSN clásico)" y "A la izquierda (Windows Live)". En la app real van sin esos nombres (§0).
 - `Multimedia.dc.html` y `EnlacesStickers.dc.html` muestran el vídeo y YouTube dentro del mensaje. En la app nativa se ve la miniatura dentro del mensaje y se reproduce en el visor de `zumby-web` (§5).
+- Los ajustes necesitan una sección **Rendimiento** que no está en los mockups: renderizado CPU/GPU (§2) y "Animar stickers siempre" (§5).
 
 | Archivo | Pantalla |
 |---|---|
@@ -287,6 +303,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 
 - **Vistas previas de enlaces (WhatsApp):** descargar con tiempo de espera corto, tamaño máximo y solo `http`/`https`. Desactivable por privacidad (descargar la web revela tu IP).
 - **YouTube incrustado:** YouTube exige ahora la cabecera Referer al reproductor incrustado (error 153). En `zumby-web` se sirve desde un origen `https` propio para que llegue (§5). **Por comprobar**; si falla, el clic en la tarjeta abre el vídeo en el navegador.
+- **Reproducir notas de voz (decidido): se decodifican mientras suenan** (streaming), paquete a paquete, con `ogg` + `opus-decoder`. Decodificarlas enteras de golpe tarda ~4 % de su duración (una nota de 2 minutos serían ~5 s de espera). Probado en la fase 0.
 - **Grabar notas de voz (decidido): se graba en Rust**: `cpal` para capturar el micrófono, se codifica a Opus y se empaqueta en OGG. En macOS hace falta `NSMicrophoneUsageDescription` en el `Info.plist`.
 - **Visor de vídeo en `zumby-web`:** los vídeos de WhatsApp y Telegram son MP4 H.264/AAC, que reproducen los tres webviews. Comprobar en WebKitGTK (depende de los plugins de GStreamer instalados). Si fallan, convertir en el backend.
 - **Respuestas, reacciones, ediciones, borrados, encuestas y ubicación:** se pueden hacer en los dos.
@@ -429,7 +446,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
         - `StyledText` (Slint 1.19) da negrita, cursiva, tachado, subrayado, código, enlaces, selección y copiar. Se genera desde el modelo de entidades.
         - Emojis del paquete dentro del texto registrando la fuente como familia `Emoji`. **Solo funcionan fuentes en mapa de bits (CBDT, sbix); COLRv1 no se dibuja.**
         - Pendiente de probar a mano: acentos con tecla muerta, IME, selección, menú contextual, arrastrar la ventana, temblor, audio. Y repetir todo en Windows y Linux.
-        - **Decisiones que salen de la prueba:** renderizador por software por defecto; stickers animados 3 vueltas y se paran (vuelven al pasar el ratón); corrector con retardo y en otro hilo (tarda ~60 ms); notas de voz decodificadas en streaming.
+        - **Decisiones que salen de la prueba (aprobadas el 15/12/2026 y ya aplicadas en la prueba):** renderizado CPU o GPU a elección del usuario, CPU por defecto (§2); stickers animados 3 vueltas y se paran (§5); corrector con retardo y en otro hilo (§5); notas de voz decodificadas en streaming (§7).
    2. **`zumby-web` (2–3 días).** Abrir un vídeo local y uno de YouTube desde la app nativa en macOS, Windows y Linux con Wayland. Comprobar el error 153 de YouTube y los códecs de WebKitGTK.
    3. **Decisión:**
       - Si la prueba 1 sale bien → plan nativo con Slint.

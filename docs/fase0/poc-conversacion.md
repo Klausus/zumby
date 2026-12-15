@@ -11,7 +11,8 @@ cargo run --release -p poc-conversacion                    # 1 ventana, 1.000 me
 cargo run --release -p poc-conversacion -- --ventanas 5
 cargo run --release -p poc-conversacion -- --temblor-contenido   # temblor como en Wayland
 cargo run --release -p poc-conversacion -- --revisar "una prueva"  # corrector desde la terminal
-SLINT_BACKEND=winit-femtovg cargo run --release -p poc-conversacion   # comparar con OpenGL
+cargo run --release -p poc-conversacion -- --render gpu    # aceleración gráfica (OpenGL)
+SLINT_BACKEND=winit-skia ...   # SLINT_BACKEND tiene prioridad sobre --render
 ```
 
 Más opciones en la cabecera de `src/main.rs`.
@@ -77,13 +78,22 @@ En macOS el renderizador por software presenta la ventana entera en cada fotogra
 7. **Decodificar una nota de voz entera de golpe** tarda ~4 % de su duración: una nota de 2 minutos serían ~5 s. Hay que decodificar en streaming mientras suena.
 8. Los widgets estándar siguen el modo oscuro del sistema: se fuerza el esquema claro.
 
-## Propuestas que salen de la prueba
+## Decisiones (aprobadas el 15/12/2026 y aplicadas en la prueba)
 
-- **Renderizador por software** por defecto (único que cumple la memoria).
-- **Stickers animados: 3 vueltas y se paran**; vuelven a animarse al pasar el ratón o al pulsar. Opción en ajustes para animarlos siempre.
-- **Corrector con retardo** (al dejar de escribir) y en un hilo aparte.
-- **Notas de voz en streaming**: un `Source` de rodio que decodifica paquete a paquete.
+- **Renderizado a elección del usuario** (`--render cpu|gpu`): CPU (software, por defecto) o GPU (OpenGL). Se aplica al reiniciar.
+- **Stickers animados: 3 vueltas y se paran**; vuelven a animarse al pasar el ratón por encima.
+- **Corrector con retardo** (400 ms tras la última tecla) y en un hilo aparte; descarta resultados si el texto ha cambiado.
+- **Notas de voz en streaming**: `NotaOpus` es un `Source` de rodio que decodifica paquete a paquete.
 - **Paquetes de emojis como fuentes en mapa de bits**: Noto Color Emoji (CBDT) por defecto; los paquetes de PNG se convierten a fuente al importar.
+
+### Medidas tras aplicar las decisiones
+
+| Caso | `--render cpu` | `--render gpu` |
+|---|---|---|
+| Sticker en pantalla, mientras da sus 3 vueltas | 30 % CPU | 9 % CPU |
+| Sticker en pantalla, ya parado | **0,6 % CPU** | 0,5 % CPU |
+| Memoria con 1 ventana | 59 MB | 92 MB |
+| Corrector (4 dudosas con sugerencias), en su hilo | 75 ms sin bloquear la interfaz | igual |
 
 ## Pendiente de probar a mano (no se puede comprobar con capturas)
 

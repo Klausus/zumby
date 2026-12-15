@@ -230,6 +230,8 @@ component FilaMensaje inherits VerticalLayout {
     in property <image> sticker;
     callback enlace(string);
     callback reproducir-nota();
+    // El ratón pasa por encima del sticker: vuelve a animarse (3 vueltas).
+    callback sticker-encima();
 
     padding-left: 10px;
     padding-right: 10px;
@@ -269,6 +271,13 @@ component FilaMensaje inherits VerticalLayout {
             source: root.sticker;
             width: 120px;
             height: 120px;
+            TouchArea {
+                changed has-hover => {
+                    if (self.has-hover) {
+                        root.sticker-encima();
+                    }
+                }
+            }
         }
     }
 
@@ -322,6 +331,7 @@ export component VentanaConversacion inherits Window {
     callback reemplazar(string, string);
     callback reproducir-nota();
     callback enlace(string);
+    callback animar-sticker();
 
     // La app tiene su propio aspecto claro: no sigue el modo oscuro del sistema (de momento).
     init => {
@@ -468,6 +478,9 @@ export component VentanaConversacion inherits Window {
                             }
                             reproducir-nota => {
                                 root.reproducir-nota();
+                            }
+                            sticker-encima => {
+                                root.animar-sticker();
                             }
                         }
                     }

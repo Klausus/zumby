@@ -11,9 +11,11 @@
 //!   --sin-animacion       no anima el sticker (para medir su coste)
 //!   --desplazar           desplaza la lista sin parar a 60 pasos/s (para medir el scroll)
 //!   --revisar "TEXTO"     pasa el corrector a TEXTO, muestra el resultado y sale
+//!   --simular-escritura T escribe T en el cuadro al arrancar (prueba el corrector sin teclado)
+//!   --render cpu|gpu      cpu: renderizador por software (por defecto; menos RAM, más CPU)
+//!                         gpu: aceleración gráfica con OpenGL (más RAM, menos CPU)
 //!
-//! Renderizador: software por defecto (el que cumple el límite de memoria). Para comparar:
-//! `SLINT_BACKEND=winit-femtovg`.
+//! `SLINT_BACKEND` tiene prioridad sobre `--render` (p. ej. `SLINT_BACKEND=winit-skia`).
 
 slint::include_modules!();
 
@@ -26,10 +28,25 @@ use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Model, ModelRc, PhysicalPosition, SharedString, Timer, TimerMode, VecModel};
+
+/// Renderizado elegido por el usuario (CLAUDE.md §2). Se aplica al arrancar.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Render {
+    /// Renderizador por software: menos RAM, más CPU al animar o desplazar.
+    Cpu,
+    /// Aceleración gráfica (OpenGL, femtovg): menos CPU, unos 50 MB más por ventana.
+    Gpu,
+}
+
+/// Vueltas que da un sticker animado antes de pararse (como WhatsApp).
+const VUELTAS_STICKER: u32 = 3;
+/// Espera desde la última tecla antes de pasar el corrector.
+const RETARDO_CORRECTOR: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum PaqueteEmojis {
@@ -48,6 +65,8 @@ struct Opciones {
     salir_tras: Option<u64>,
     sin_animacion: bool,
     desplazar: bool,
+    render: Render,
+    simular_escritura: Option<String>,
 }
 
 fn opciones() -> Opciones {
@@ -62,6 +81,8 @@ fn opciones() -> Opciones {
         salir_tras: None,
         sin_animacion: false,
         desplazar: false,
+        render: Render::Cpu,
+        simular_escritura: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -81,6 +102,13 @@ fn opciones() -> Opciones {
             "--desplazar" => o.desplazar = true,
             "--revisar" => {
                 args.next();
+            }
+            "--simular-escritura" => o.simular_escritura = args.next(),
+            "--render" => {
+                o.render = match args.next().as_deref() {
+                    Some("gpu") => Render::Gpu,
+                    _ => Render::Cpu,
+                }
             }
             "--captura" => o.captura = args.next().map(PathBuf::from),
             "--salir-tras" => o.salir_tras = args.next().and_then(|v| v.parse().ok()),
@@ -113,9 +141,45 @@ fn registrar_emojis(paquete: PaqueteEmojis, carpeta: &Path) -> Result<(), Box<dy
 
 /// Lo que comparten todas las ventanas.
 struct Compartido {
-    corrector: corrector::Corrector,
+    /// Cola del hilo del corrector.
+    corrector: mpsc::Sender<PeticionCorrector>,
     audio: medios::Audio,
     temblor_contenido: bool,
+}
+
+struct PeticionCorrector {
+    texto: String,
+    ventana: slint::Weak<VentanaConversacion>,
+}
+
+/// El corrector tarda ~60 ms en sugerir: corre en su propio hilo para no frenar la interfaz.
+fn hilo_corrector(corrector: corrector::Corrector) -> mpsc::Sender<PeticionCorrector> {
+    let (tx, rx) = mpsc::channel::<PeticionCorrector>();
+    std::thread::Builder::new()
+        .name("corrector".into())
+        .spawn(move || {
+            while let Ok(peticion) = rx.recv() {
+                let t = Instant::now();
+                let dudosas = corrector.revisar(&peticion.texto, 4);
+                eprintln!("[poc] corrector: {} dudosas en {:?} (en su hilo)", dudosas.len(), t.elapsed());
+                let texto = peticion.texto;
+                let _ = peticion.ventana.upgrade_in_event_loop(move |v| {
+                    // Si el usuario ha seguido escribiendo, el resultado ya no vale.
+                    if v.get_borrador().as_str() == texto {
+                        poner_dudosas(&v, dudosas);
+                    }
+                });
+            }
+        })
+        .expect("no se pudo crear el hilo del corrector");
+    tx
+}
+
+/// Estado de la animación del sticker en una ventana.
+#[derive(Default)]
+struct AnimacionSticker {
+    fotograma: Cell<usize>,
+    vueltas_pendientes: Cell<u32>,
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -133,10 +197,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
-    // Renderizador por software salvo que se pida otro con SLINT_BACKEND (fase 0: es el que
-    // cumple el límite de memoria con varias ventanas).
+    // Renderizado elegido por el usuario. Se decide antes de crear ninguna ventana, así que
+    // cambiarlo exige reiniciar la app. SLINT_BACKEND tiene prioridad (para pruebas).
     if std::env::var_os("SLINT_BACKEND").is_none() {
-        slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into()).select()?;
+        let renderizador = match op.render {
+            Render::Cpu => "software",
+            Render::Gpu => "femtovg",
+        };
+        slint::BackendSelector::new().backend_name("winit".into()).renderer_name(renderizador.into()).select()?;
+        eprintln!("[poc] render: {:?} ({renderizador})", op.render);
     }
 
     let t = Instant::now();
@@ -149,31 +218,37 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let sticker = medios::cargar_sticker(&carpeta.join("sticker.webp"))?;
     let audio = medios::Audio::nuevo(&carpeta.join("nota.ogg"));
-    let compartido = Rc::new(Compartido { corrector, audio, temblor_contenido: op.temblor_contenido });
+    let compartido =
+        Rc::new(Compartido { corrector: hilo_corrector(corrector), audio, temblor_contenido: op.temblor_contenido });
 
     let mut ventanas = Vec::new();
     for i in 0..op.ventanas {
         ventanas.push(crear_ventana(i, &op, &compartido, &sticker)?);
     }
 
-    // Animación del sticker: un solo temporizador. Solo se actualiza en ventanas visibles y,
-    // dentro de ellas, solo se redibuja si el sticker está en pantalla (la lista es virtual).
+    // Animación del sticker: un solo temporizador. Cada ventana da VUELTAS_STICKER vueltas y
+    // se para; vuelve a empezar al pasar el ratón por encima. Solo avanza en ventanas visibles
+    // y, dentro de ellas, solo se redibuja si el sticker está en pantalla (la lista es virtual).
     let animacion = Timer::default();
     {
-        let debiles: Vec<_> = ventanas.iter().map(|v| v.as_weak()).collect();
+        let ventanas: Vec<_> = ventanas.iter().map(|(v, a)| (v.as_weak(), a.clone())).collect();
         let fotogramas = sticker.fotogramas.clone();
-        let indice = Cell::new(0usize);
-        let retardo = if op.sin_animacion { Duration::from_secs(3600) } else { sticker.retardo };
-        animacion.start(TimerMode::Repeated, retardo, move || {
-            let i = (indice.get() + 1) % fotogramas.len();
-            indice.set(i);
-            for v in debiles.iter().filter_map(|d| d.upgrade()) {
-                if v.window().is_visible() && !v.window().is_minimized() {
-                    v.global::<Recursos>().set_sticker(fotogramas[i].clone());
+        animacion.start(TimerMode::Repeated, sticker.retardo, move || {
+            for (v, anim) in &ventanas {
+                let Some(v) = v.upgrade() else { continue };
+                if anim.vueltas_pendientes.get() == 0 || !v.window().is_visible() || v.window().is_minimized() {
+                    continue;
                 }
+                let siguiente = (anim.fotograma.get() + 1) % fotogramas.len();
+                if siguiente == 0 {
+                    anim.vueltas_pendientes.set(anim.vueltas_pendientes.get() - 1);
+                }
+                anim.fotograma.set(siguiente);
+                v.global::<Recursos>().set_sticker(fotogramas[siguiente].clone());
             }
         });
     }
+    let ventanas: Vec<VentanaConversacion> = ventanas.into_iter().map(|(v, _)| v).collect();
 
     let _captura = op.captura.clone().map(|ruta| {
         let v = ventanas[0].as_weak();
@@ -199,6 +274,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         });
         t
     });
+    if let Some(texto) = op.simular_escritura.clone() {
+        let v = ventanas[0].as_weak();
+        Timer::single_shot(Duration::from_millis(800), move || {
+            if let Some(v) = v.upgrade() {
+                v.set_borrador(texto.as_str().into());
+                v.invoke_texto_cambiado(texto.as_str().into());
+            }
+        });
+    }
     let _salida = op.salir_tras.map(|s| {
         let t = Timer::default();
         t.start(TimerMode::SingleShot, Duration::from_secs(s), || {
@@ -216,7 +300,7 @@ fn crear_ventana(
     op: &Opciones,
     compartido: &Rc<Compartido>,
     sticker: &medios::Sticker,
-) -> Result<VentanaConversacion, Box<dyn Error>> {
+) -> Result<(VentanaConversacion, Rc<AnimacionSticker>), Box<dyn Error>> {
     let v = VentanaConversacion::new()?;
 
     let t = Instant::now();
@@ -259,19 +343,35 @@ fn crear_ventana(
         }
     });
     v.on_enlace(|url| eprintln!("[poc] enlace pulsado: {url} (en la app se abrirá en el navegador)"));
+
+    let animacion = Rc::new(AnimacionSticker::default());
+    animacion.vueltas_pendientes.set(if op.sin_animacion { 0 } else { VUELTAS_STICKER });
+    v.on_animar_sticker({
+        let a = animacion.clone();
+        move || {
+            if a.vueltas_pendientes.get() == 0 {
+                a.vueltas_pendientes.set(VUELTAS_STICKER);
+            }
+        }
+    });
     v.on_reproducir_nota({
         let c = compartido.clone();
         move || c.audio.nota_de_voz()
     });
 
-    // Corrector ortográfico.
+    // Corrector ortográfico: se lanza RETARDO_CORRECTOR después de la última tecla.
+    let espera_corrector = Rc::new(Timer::default());
     v.on_texto_cambiado({
         let d = debil.clone();
         let c = compartido.clone();
-        move |texto| {
-            if let Some(v) = d.upgrade() {
-                actualizar_corrector(&v, &c, &texto);
-            }
+        let espera = espera_corrector.clone();
+        move |_| {
+            let (d, c) = (d.clone(), c.clone());
+            espera.start(TimerMode::SingleShot, RETARDO_CORRECTOR, move || {
+                if let Some(v) = d.upgrade() {
+                    pedir_correccion(&v, &c);
+                }
+            });
         }
     });
     v.on_reemplazar({
@@ -281,7 +381,7 @@ fn crear_ventana(
             if let Some(v) = d.upgrade() {
                 let texto = corrector::reemplazar(&v.get_borrador(), &palabra, &nueva);
                 v.set_borrador(SharedString::from(texto.as_str()));
-                actualizar_corrector(&v, &c, &texto);
+                pedir_correccion(&v, &c);
             }
         }
     });
@@ -335,7 +435,7 @@ fn crear_ventana(
     if !op.inicio {
         ir_al_final(&v);
     }
-    Ok(v)
+    Ok((v, animacion))
 }
 
 fn ultimo_es_propio(m: &VecModel<Mensaje>) -> bool {
@@ -345,13 +445,12 @@ fn ultimo_es_propio(m: &VecModel<Mensaje>) -> bool {
         .is_some_and(|ultimo| ultimo.propio && ultimo.tipo != TipoMensaje::Sistema)
 }
 
-fn actualizar_corrector(v: &VentanaConversacion, c: &Compartido, texto: &str) {
-    let t = Instant::now();
-    let dudosas = c.corrector.revisar(texto, 4);
-    let tiempo = t.elapsed();
-    if tiempo > Duration::from_millis(30) {
-        eprintln!("[poc] el corrector ha tardado {tiempo:?}");
-    }
+fn pedir_correccion(v: &VentanaConversacion, c: &Compartido) {
+    let peticion = PeticionCorrector { texto: v.get_borrador().to_string(), ventana: v.as_weak() };
+    let _ = c.corrector.send(peticion);
+}
+
+fn poner_dudosas(v: &VentanaConversacion, dudosas: Vec<corrector::Dudosa>) {
     let filas: Vec<Dudosa> = dudosas
         .into_iter()
         .map(|d| Dudosa {

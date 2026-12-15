@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::io::{BufReader, Cursor};
 use std::num::NonZero;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use image::AnimationDecoder;
@@ -43,24 +43,14 @@ const SONIDO_ZUMBIDO: &[u8] = include_bytes!("../../../assets/sonidos/zumbido.wa
 /// Salida de audio. Si no hay dispositivo, la prueba sigue sin sonido.
 pub struct Audio {
     salida: Option<rodio::MixerDeviceSink>,
-    nota: Option<rodio::buffer::SamplesBuffer>,
+    ruta_nota: PathBuf,
 }
 
 impl Audio {
     pub fn nuevo(ruta_nota: &Path) -> Self {
         let salida =
             rodio::DeviceSinkBuilder::open_default_sink().map_err(|e| eprintln!("[poc] sin salida de audio: {e}")).ok();
-        let t = std::time::Instant::now();
-        let nota = decodificar_opus(ruta_nota).map_err(|e| eprintln!("[poc] no se pudo leer la nota de voz: {e}")).ok();
-        if let Some(nota) = &nota {
-            use rodio::Source;
-            eprintln!(
-                "[poc] nota de voz OGG Opus decodificada en Rust puro: {:?} de audio en {:?}",
-                nota.total_duration().unwrap_or_default(),
-                t.elapsed()
-            );
-        }
-        Self { salida, nota }
+        Self { salida, ruta_nota: ruta_nota.to_path_buf() }
     }
 
     pub fn zumbido(&self) {
@@ -71,33 +61,128 @@ impl Audio {
         }
     }
 
+    /// Reproduce la nota de voz decodificándola mientras suena (no entera de golpe).
     pub fn nota_de_voz(&self) {
-        if let (Some(salida), Some(nota)) = (&self.salida, &self.nota) {
-            salida.mixer().add(nota.clone());
+        let Some(salida) = &self.salida else { return };
+        let t = std::time::Instant::now();
+        match NotaOpus::abrir(&self.ruta_nota) {
+            Ok(nota) => {
+                salida.mixer().add(nota);
+                eprintln!("[poc] nota de voz en marcha en {:?} (se decodifica en streaming)", t.elapsed());
+            }
+            Err(e) => eprintln!("[poc] no se pudo abrir la nota de voz: {e}"),
         }
     }
 }
 
-/// Decodifica un OGG Opus completo a PCM con `ogg` + `opus-decoder` (Rust puro, sin libopus).
-fn decodificar_opus(ruta: &Path) -> Resultado<rodio::buffer::SamplesBuffer> {
+/// Fuente de audio que lee un OGG Opus paquete a paquete y lo decodifica al vuelo con
+/// `ogg` + `opus-decoder` (Rust puro, sin libopus).
+pub struct NotaOpus {
+    lector: ogg::PacketReader<BufReader<File>>,
+    decodificador: opus_decoder::OpusDecoder,
+    bloque: Vec<f32>,
+    listas: usize,
+    posicion: usize,
+    paquetes: u32,
+    terminada: bool,
+}
+
+impl NotaOpus {
     const FRECUENCIA: u32 = 48_000;
-    let mut lector = ogg::PacketReader::new(BufReader::new(File::open(ruta)?));
-    let mut decodificador = opus_decoder::OpusDecoder::new(FRECUENCIA, 1).map_err(|e| format!("{e:?}"))?;
-    let mut pcm: Vec<f32> = Vec::new();
-    let mut bloque = vec![0f32; 5760];
-    let mut paquetes = 0;
-    while let Some(paquete) = lector.read_packet()? {
-        paquetes += 1;
-        // Los dos primeros paquetes son cabeceras (OpusHead y OpusTags).
-        if paquetes <= 2 {
-            continue;
-        }
-        let muestras = decodificador.decode_float(&paquete.data, &mut bloque, false).map_err(|e| format!("{e:?}"))?;
-        pcm.extend_from_slice(&bloque[..muestras]);
+
+    pub fn abrir(ruta: &Path) -> Resultado<Self> {
+        Ok(Self {
+            lector: ogg::PacketReader::new(BufReader::new(File::open(ruta)?)),
+            decodificador: opus_decoder::OpusDecoder::new(Self::FRECUENCIA, 1).map_err(|e| format!("{e:?}"))?,
+            // Máximo de un paquete Opus: 120 ms a 48 kHz.
+            bloque: vec![0.0; 5760],
+            listas: 0,
+            posicion: 0,
+            paquetes: 0,
+            terminada: false,
+        })
     }
-    Ok(rodio::buffer::SamplesBuffer::new(
-        NonZero::new(1).expect("1 no es cero"),
-        NonZero::new(FRECUENCIA).expect("48000 no es cero"),
-        pcm,
-    ))
+
+    /// Decodifica el siguiente paquete. Devuelve `false` al acabar o si hay un error.
+    fn siguiente_paquete(&mut self) -> bool {
+        loop {
+            let paquete = match self.lector.read_packet() {
+                Ok(Some(paquete)) => paquete,
+                Ok(None) => return false,
+                Err(e) => {
+                    eprintln!("[poc] error leyendo el OGG: {e}");
+                    return false;
+                }
+            };
+            self.paquetes += 1;
+            // Los dos primeros paquetes son cabeceras (OpusHead y OpusTags).
+            if self.paquetes <= 2 {
+                continue;
+            }
+            match self.decodificador.decode_float(&paquete.data, &mut self.bloque, false) {
+                Ok(muestras) => {
+                    self.listas = muestras;
+                    self.posicion = 0;
+                    return true;
+                }
+                Err(e) => {
+                    eprintln!("[poc] error decodificando Opus: {e:?}");
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+impl Iterator for NotaOpus {
+    type Item = rodio::Sample;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.posicion >= self.listas {
+            if self.terminada || !self.siguiente_paquete() {
+                self.terminada = true;
+                return None;
+            }
+        }
+        let muestra = self.bloque[self.posicion];
+        self.posicion += 1;
+        Some(muestra as rodio::Sample)
+    }
+}
+
+impl rodio::Source for NotaOpus {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> rodio::ChannelCount {
+        NonZero::new(1).expect("1 no es cero")
+    }
+
+    fn sample_rate(&self) -> rodio::SampleRate {
+        NonZero::new(Self::FRECUENCIA).expect("48000 no es cero")
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NotaOpus;
+    use std::path::Path;
+
+    /// Usa la nota de prueba de `datos-dev/` si está (no va al repositorio).
+    #[test]
+    fn la_nota_se_decodifica_entera_en_streaming() {
+        let ruta = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../datos-dev/descargas/nota.ogg");
+        if !ruta.exists() {
+            eprintln!("sin nota de prueba, se omite");
+            return;
+        }
+        let muestras = NotaOpus::abrir(&ruta).unwrap().count();
+        let segundos = muestras as f32 / 48_000.0;
+        assert!((3.0..4.0).contains(&segundos), "duración inesperada: {segundos} s");
+    }
 }
