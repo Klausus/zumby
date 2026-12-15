@@ -200,6 +200,122 @@ pub struct ChatSummary {
     pub last_activity: Option<i64>,
 }
 
+// ───────────────────────────── Mensajes ─────────────────────────────
+
+/// Un mensaje en el modelo común. Es el parámetro del evento `message` y lo que devuelve
+/// `get_history`. El core lo guarda tal cual en su SQLite (CLAUDE.md §3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatMessage {
+    /// Id del mensaje dentro del chat (Telegram: número; WhatsApp: cadena aleatoria).
+    pub id: String,
+    pub chat_id: String,
+    pub sender_id: String,
+    /// Nombre que se muestra (en grupos, el del participante).
+    #[serde(default)]
+    pub sender_name: Option<String>,
+    /// Enviado desde esta cuenta (aquí o desde otro dispositivo).
+    #[serde(default)]
+    pub outgoing: bool,
+    /// Segundos desde la época Unix.
+    pub date: i64,
+    /// Si se ha editado, cuándo (segundos desde la época Unix).
+    #[serde(default)]
+    pub edit_date: Option<i64>,
+    /// Id del mensaje al que responde.
+    #[serde(default)]
+    pub reply_to: Option<String>,
+    #[serde(default)]
+    pub forwarded: bool,
+    pub content: MessageContent,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MessageContent {
+    Text {
+        text: FormattedText,
+    },
+    Photo {
+        file: MediaFile,
+        #[serde(default)]
+        caption: FormattedText,
+    },
+    Video {
+        file: MediaFile,
+        #[serde(default)]
+        caption: FormattedText,
+        #[serde(default)]
+        duration: u32,
+    },
+    /// Nota de voz (OGG Opus).
+    Voice {
+        file: MediaFile,
+        #[serde(default)]
+        duration: u32,
+    },
+    Audio {
+        file: MediaFile,
+        #[serde(default)]
+        duration: u32,
+        #[serde(default)]
+        title: Option<String>,
+    },
+    Document {
+        file: MediaFile,
+        #[serde(default)]
+        caption: FormattedText,
+    },
+    Sticker {
+        file: MediaFile,
+        #[serde(default)]
+        emoji: Option<String>,
+    },
+    /// Algo que el módulo no sabe convertir. `description` es un texto para mostrar.
+    Unsupported {
+        description: String,
+    },
+}
+
+impl MessageContent {
+    /// El texto del mensaje o el pie de la multimedia (lo que se busca y se previsualiza).
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Text { text } => &text.text,
+            Self::Photo { caption, .. } | Self::Video { caption, .. } | Self::Document { caption, .. } => &caption.text,
+            Self::Sticker { emoji, .. } => emoji.as_deref().unwrap_or(""),
+            Self::Audio { title, .. } => title.as_deref().unwrap_or(""),
+            Self::Voice { .. } => "",
+            Self::Unsupported { description } => description,
+        }
+    }
+}
+
+/// Un fichero multimedia. **Nunca se pasan los bytes por stdio** (CLAUDE.md §3): si ya está
+/// descargado, `path` es su ruta dentro de la carpeta de datos de la cuenta.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MediaFile {
+    /// Id con el que el módulo lo descarga más tarde.
+    pub id: String,
+    pub path: Option<String>,
+    pub mime: Option<String>,
+    pub size: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// Miniatura ya descargada (WhatsApp y Telegram la mandan con el mensaje).
+    pub thumbnail: Option<String>,
+    pub file_name: Option<String>,
+}
+
+/// Parámetros de `get_history`: los `limit` mensajes anteriores a `before` (o los últimos).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetHistoryParams {
+    pub chat_id: String,
+    #[serde(default)]
+    pub before: Option<String>,
+    pub limit: u32,
+}
+
 // ───────────────────────────── Texto con entidades ─────────────────────────────
 
 /// Modelo común de texto con entidades (como el de Telegram).
@@ -267,6 +383,19 @@ mod tests {
         assert!(line.ends_with('\n'));
         assert_eq!(line.matches('\n').count(), 1, "el salto de línea del texto debe ir escapado");
         assert_eq!(decode(&line).unwrap(), msg);
+    }
+
+    #[test]
+    fn mensaje_con_contenido_etiquetado() {
+        let valor = json!({
+            "id": "42", "chat_id": "1", "sender_id": "ana", "date": 1_765_800_000,
+            "content": {"type": "voice", "file": {"id": "f1", "path": "media/nota.ogg"}, "duration": 7}
+        });
+        let mensaje: ChatMessage = serde_json::from_value(valor).unwrap();
+        assert!(!mensaje.outgoing);
+        assert!(matches!(&mensaje.content, MessageContent::Voice { file, duration: 7 }
+            if file.path.as_deref() == Some("media/nota.ogg")));
+        assert_eq!(serde_json::from_value::<ChatMessage>(serde_json::to_value(&mensaje).unwrap()).unwrap(), mensaje);
     }
 
     #[test]

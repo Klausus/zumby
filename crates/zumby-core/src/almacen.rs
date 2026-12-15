@@ -1,0 +1,611 @@
+//! Almacén SQLite de una cuenta (CLAUDE.md §3): **la fuente de verdad del historial**.
+//!
+//! - Una base por cuenta. Los módulos solo guardan el estado de su protocolo.
+//! - Los mensajes se guardan en el modelo común; el contenido va como JSON (`MessageContent`).
+//! - Orden de un chat: por fecha y, a igual fecha, por orden de llegada.
+//! - Las ventanas piden el historial por páginas: `historial(chat, antes, limite)`.
+//! - Búsqueda con FTS5, sin distinguir mayúsculas ni acentos.
+//!
+//! Pendiente: cifrar la base con SQLCipher y la clave del llavero del sistema (§3).
+//!
+//! `rusqlite::Connection` no se puede compartir entre hilos a la vez: el core lo usará desde
+//! una sola tarea (o tras un `Mutex`).
+
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use zumby_protocol::{ChatKind, ChatMessage, ChatSummary, MessageContent};
+
+#[derive(Debug, thiserror::Error)]
+pub enum AlmacenError {
+    #[error("error de SQLite: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("JSON no válido en la base: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("la base es de una versión más nueva de Zumby ({0})")]
+    VersionFutura(i64),
+}
+
+/// Migraciones, en orden. La versión de la base es `PRAGMA user_version` (= cuántas se han aplicado).
+const MIGRACIONES: &[&str] = &[r"
+    CREATE TABLE chats (
+        id              TEXT PRIMARY KEY,
+        titulo          TEXT NOT NULL,
+        tipo            TEXT NOT NULL,
+        no_leidos       INTEGER NOT NULL DEFAULT 0,
+        ultimo_mensaje  TEXT,
+        ultima_actividad INTEGER,
+        borrador        TEXT
+    );
+
+    -- `orden` (el rowid) es el orden de llegada; desempata mensajes con la misma fecha.
+    CREATE TABLE mensajes (
+        orden       INTEGER PRIMARY KEY,
+        chat        TEXT NOT NULL,
+        id          TEXT NOT NULL,
+        autor       TEXT NOT NULL,
+        nombre_autor TEXT,
+        propio      INTEGER NOT NULL,
+        fecha       INTEGER NOT NULL,
+        editado     INTEGER,
+        respuesta_a TEXT,
+        reenviado   INTEGER NOT NULL DEFAULT 0,
+        borrado     INTEGER NOT NULL DEFAULT 0,
+        contenido   TEXT NOT NULL,
+        -- Texto plano para buscar (vacío si está borrado).
+        texto       TEXT NOT NULL DEFAULT '',
+        UNIQUE (chat, id)
+    );
+    CREATE INDEX mensajes_por_fecha ON mensajes (chat, fecha, orden);
+
+    CREATE VIRTUAL TABLE mensajes_fts USING fts5 (
+        texto, content = 'mensajes', content_rowid = 'orden',
+        tokenize = 'unicode61 remove_diacritics 2'
+    );
+    CREATE TRIGGER mensajes_ai AFTER INSERT ON mensajes BEGIN
+        INSERT INTO mensajes_fts (rowid, texto) VALUES (new.orden, new.texto);
+    END;
+    CREATE TRIGGER mensajes_ad AFTER DELETE ON mensajes BEGIN
+        INSERT INTO mensajes_fts (mensajes_fts, rowid, texto) VALUES ('delete', old.orden, old.texto);
+    END;
+    CREATE TRIGGER mensajes_au AFTER UPDATE OF texto ON mensajes BEGIN
+        INSERT INTO mensajes_fts (mensajes_fts, rowid, texto) VALUES ('delete', old.orden, old.texto);
+        INSERT INTO mensajes_fts (rowid, texto) VALUES (new.orden, new.texto);
+    END;
+"];
+
+/// Un mensaje guardado, con lo que añade el core.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MensajeGuardado {
+    pub mensaje: ChatMessage,
+    pub borrado: bool,
+}
+
+/// Qué ha pasado al guardar un mensaje.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guardado {
+    Nuevo,
+    /// Ya estaba (p. ej. al volver a sincronizar): se ha actualizado.
+    Actualizado,
+}
+
+/// Un resultado de búsqueda.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Encontrado {
+    pub chat: String,
+    pub id: String,
+    pub fecha: i64,
+    /// Trozo del texto con la coincidencia entre `[` y `]`.
+    pub fragmento: String,
+}
+
+pub struct Almacen {
+    db: Connection,
+}
+
+impl Almacen {
+    /// Abre (o crea) la base de una cuenta y aplica las migraciones pendientes.
+    pub fn abrir(ruta: &Path) -> Result<Self, AlmacenError> {
+        Self::preparar(Connection::open(ruta)?)
+    }
+
+    /// Base en memoria, para tests.
+    pub fn en_memoria() -> Result<Self, AlmacenError> {
+        Self::preparar(Connection::open_in_memory()?)
+    }
+
+    fn preparar(db: Connection) -> Result<Self, AlmacenError> {
+        // WAL: las lecturas no esperan a las escrituras. `synchronous=NORMAL` es seguro con WAL.
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "synchronous", "NORMAL")?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        let mut almacen = Self { db };
+        almacen.migrar()?;
+        Ok(almacen)
+    }
+
+    fn migrar(&mut self) -> Result<(), AlmacenError> {
+        let version: i64 = self.db.pragma_query_value(None, "user_version", |f| f.get(0))?;
+        let total = MIGRACIONES.len() as i64;
+        if version > total {
+            return Err(AlmacenError::VersionFutura(version));
+        }
+        for (i, sql) in MIGRACIONES.iter().enumerate().skip(version as usize) {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", i as i64 + 1)?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    // ───────────────────────────── Chats ─────────────────────────────
+
+    /// Guarda o actualiza chats (lo que da `list_chats` o `chat_updated`). No toca el borrador.
+    pub fn guardar_chats(&mut self, chats: &[ChatSummary]) -> Result<(), AlmacenError> {
+        let tx = self.db.transaction()?;
+        {
+            let mut sentencia = tx.prepare_cached(
+                "INSERT INTO chats (id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (id) DO UPDATE SET titulo = ?2, tipo = ?3, no_leidos = ?4,
+                     ultimo_mensaje = coalesce(?5, ultimo_mensaje),
+                     ultima_actividad = max(coalesce(?6, 0), coalesce(ultima_actividad, 0))",
+            )?;
+            for c in chats {
+                sentencia.execute(params![
+                    c.id,
+                    c.title,
+                    tipo_a_texto(c.kind),
+                    c.unread,
+                    c.last_message,
+                    c.last_activity
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Los chats, del más reciente al más antiguo.
+    pub fn chats(&self) -> Result<Vec<ChatSummary>, AlmacenError> {
+        let mut sentencia = self.db.prepare_cached(
+            "SELECT id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad FROM chats
+             ORDER BY ultima_actividad IS NULL, ultima_actividad DESC, titulo",
+        )?;
+        let filas = sentencia.query_map([], |f| {
+            Ok(ChatSummary {
+                id: f.get(0)?,
+                title: f.get(1)?,
+                kind: texto_a_tipo(&f.get::<_, String>(2)?),
+                unread: f.get(3)?,
+                last_message: f.get(4)?,
+                last_activity: f.get(5)?,
+            })
+        })?;
+        Ok(filas.collect::<Result<_, _>>()?)
+    }
+
+    pub fn marcar_leido(&self, chat: &str) -> Result<(), AlmacenError> {
+        self.db.execute("UPDATE chats SET no_leidos = 0 WHERE id = ?1", [chat])?;
+        Ok(())
+    }
+
+    /// Guarda el borrador de un chat (`None` o vacío lo borra).
+    pub fn guardar_borrador(&self, chat: &str, texto: Option<&str>) -> Result<(), AlmacenError> {
+        let texto = texto.filter(|t| !t.is_empty());
+        self.db.execute("UPDATE chats SET borrador = ?2 WHERE id = ?1", params![chat, texto])?;
+        Ok(())
+    }
+
+    pub fn borrador(&self, chat: &str) -> Result<Option<String>, AlmacenError> {
+        let borrador =
+            self.db.query_row("SELECT borrador FROM chats WHERE id = ?1", [chat], |f| f.get(0)).optional()?;
+        Ok(borrador.flatten())
+    }
+
+    // ───────────────────────────── Mensajes ─────────────────────────────
+
+    /// Guarda un mensaje. Si ya estaba (mismo chat e id), lo actualiza sin cambiar su orden.
+    /// Si es el más reciente del chat, actualiza la vista previa y la fecha del chat.
+    pub fn guardar_mensaje(&mut self, m: &ChatMessage) -> Result<Guardado, AlmacenError> {
+        let tx = self.db.transaction()?;
+        let guardado = guardar_en(&tx, m)?;
+        tx.commit()?;
+        Ok(guardado)
+    }
+
+    /// Guarda muchos mensajes en una sola transacción (sincronización del historial). Devuelve
+    /// cuántos eran nuevos.
+    pub fn guardar_mensajes(&mut self, mensajes: &[ChatMessage]) -> Result<usize, AlmacenError> {
+        let tx = self.db.transaction()?;
+        let mut nuevos = 0;
+        for m in mensajes {
+            if guardar_en(&tx, m)? == Guardado::Nuevo {
+                nuevos += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(nuevos)
+    }
+
+    /// Cambia el contenido de un mensaje editado. Devuelve `false` si no estaba guardado.
+    pub fn editar_mensaje(
+        &self,
+        chat: &str,
+        id: &str,
+        contenido: &MessageContent,
+        fecha_edicion: i64,
+    ) -> Result<bool, AlmacenError> {
+        let cambiados = self.db.execute(
+            "UPDATE mensajes SET contenido = ?3, texto = ?4, editado = ?5
+             WHERE chat = ?1 AND id = ?2 AND NOT borrado",
+            params![chat, id, serde_json::to_string(contenido)?, contenido.text(), fecha_edicion],
+        )?;
+        Ok(cambiados > 0)
+    }
+
+    /// Marca un mensaje como borrado: se queda en su sitio ("Se eliminó este mensaje"), pero se
+    /// olvida su contenido y deja de salir en las búsquedas.
+    pub fn borrar_mensaje(&self, chat: &str, id: &str) -> Result<bool, AlmacenError> {
+        let vacio = serde_json::to_string(&MessageContent::Unsupported { description: String::new() })?;
+        let cambiados = self.db.execute(
+            "UPDATE mensajes SET borrado = 1, texto = '', contenido = ?3 WHERE chat = ?1 AND id = ?2",
+            params![chat, id, vacio],
+        )?;
+        Ok(cambiados > 0)
+    }
+
+    /// Una página del historial: los `limite` mensajes anteriores a `antes` (o los últimos si es
+    /// `None`), **en orden cronológico** (el más antiguo primero). Si `antes` no está guardado,
+    /// la página sale vacía.
+    pub fn historial(
+        &self,
+        chat: &str,
+        antes: Option<&str>,
+        limite: u32,
+    ) -> Result<Vec<MensajeGuardado>, AlmacenError> {
+        const COLUMNAS: &str = "id, chat, autor, nombre_autor, propio, fecha, editado, respuesta_a, reenviado,
+                                borrado, contenido";
+        let mut filas = match antes {
+            None => {
+                let mut s = self.db.prepare_cached(&format!(
+                    "SELECT {COLUMNAS} FROM mensajes WHERE chat = ?1 ORDER BY fecha DESC, orden DESC LIMIT ?2"
+                ))?;
+                s.query_map(params![chat, limite], leer_mensaje)?.collect::<Result<Vec<_>, _>>()?
+            }
+            Some(antes) => {
+                let mut s = self.db.prepare_cached(&format!(
+                    "SELECT {COLUMNAS} FROM mensajes
+                     WHERE chat = ?1
+                       AND (fecha, orden) < (SELECT fecha, orden FROM mensajes WHERE chat = ?1 AND id = ?2)
+                     ORDER BY fecha DESC, orden DESC LIMIT ?3"
+                ))?;
+                s.query_map(params![chat, antes, limite], leer_mensaje)?.collect::<Result<Vec<_>, _>>()?
+            }
+        };
+        filas.reverse();
+        filas.into_iter().map(|f| f.convertir()).collect()
+    }
+
+    /// Busca en todos los chats de la cuenta. Cada palabra cuenta como prefijo ("caf" encuentra
+    /// "café"); no distingue mayúsculas ni acentos. Los más recientes primero.
+    pub fn buscar(&self, consulta: &str, limite: u32) -> Result<Vec<Encontrado>, AlmacenError> {
+        let Some(expresion) = expresion_fts(consulta) else { return Ok(Vec::new()) };
+        let mut s = self.db.prepare_cached(
+            "SELECT m.chat, m.id, m.fecha, snippet(mensajes_fts, 0, '[', ']', '…', 12)
+             FROM mensajes_fts JOIN mensajes m ON m.orden = mensajes_fts.rowid
+             WHERE mensajes_fts MATCH ?1 ORDER BY m.fecha DESC LIMIT ?2",
+        )?;
+        let filas = s.query_map(params![expresion, limite], |f| {
+            Ok(Encontrado { chat: f.get(0)?, id: f.get(1)?, fecha: f.get(2)?, fragmento: f.get(3)? })
+        })?;
+        Ok(filas.collect::<Result<_, _>>()?)
+    }
+}
+
+/// Guarda un mensaje dentro de una transacción ya abierta.
+fn guardar_en(tx: &rusqlite::Transaction, m: &ChatMessage) -> Result<Guardado, AlmacenError> {
+    let existia: bool = tx
+        .query_row("SELECT 1 FROM mensajes WHERE chat = ?1 AND id = ?2", params![m.chat_id, m.id], |_| Ok(()))
+        .optional()?
+        .is_some();
+    tx.prepare_cached(
+        "INSERT INTO mensajes (chat, id, autor, nombre_autor, propio, fecha, editado, respuesta_a,
+                               reenviado, contenido, texto)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+         ON CONFLICT (chat, id) DO UPDATE SET autor = ?3, nombre_autor = ?4, propio = ?5, fecha = ?6,
+             editado = ?7, respuesta_a = ?8, reenviado = ?9, contenido = ?10,
+             texto = CASE WHEN borrado THEN '' ELSE ?11 END",
+    )?
+    .execute(params![
+        m.chat_id,
+        m.id,
+        m.sender_id,
+        m.sender_name,
+        m.outgoing,
+        m.date,
+        m.edit_date,
+        m.reply_to,
+        m.forwarded,
+        serde_json::to_string(&m.content)?,
+        m.content.text(),
+    ])?;
+    tx.prepare_cached(
+        "UPDATE chats SET ultimo_mensaje = ?2, ultima_actividad = ?3
+         WHERE id = ?1 AND coalesce(ultima_actividad, 0) <= ?3",
+    )?
+    .execute(params![m.chat_id, vista_previa(&m.content), m.date])?;
+    Ok(if existia { Guardado::Actualizado } else { Guardado::Nuevo })
+}
+
+/// Fila leída de la base, antes de convertir el JSON (que puede fallar con otro tipo de error).
+struct Fila {
+    mensaje: ChatMessage,
+    borrado: bool,
+    contenido: String,
+}
+
+impl Fila {
+    fn convertir(mut self) -> Result<MensajeGuardado, AlmacenError> {
+        self.mensaje.content = serde_json::from_str(&self.contenido)?;
+        Ok(MensajeGuardado { mensaje: self.mensaje, borrado: self.borrado })
+    }
+}
+
+fn leer_mensaje(f: &rusqlite::Row) -> rusqlite::Result<Fila> {
+    Ok(Fila {
+        mensaje: ChatMessage {
+            id: f.get(0)?,
+            chat_id: f.get(1)?,
+            sender_id: f.get(2)?,
+            sender_name: f.get(3)?,
+            outgoing: f.get(4)?,
+            date: f.get(5)?,
+            edit_date: f.get(6)?,
+            reply_to: f.get(7)?,
+            forwarded: f.get(8)?,
+            content: MessageContent::Unsupported { description: String::new() },
+        },
+        borrado: f.get(9)?,
+        contenido: f.get(10)?,
+    })
+}
+
+/// Convierte lo que escribe el usuario en una expresión de FTS5 segura: cada palabra entre
+/// comillas (así los caracteres especiales no son operadores) y como prefijo.
+fn expresion_fts(consulta: &str) -> Option<String> {
+    let palabras: Vec<String> = consulta
+        .split_whitespace()
+        .map(|p| p.replace('"', ""))
+        .filter(|p| !p.is_empty())
+        .map(|p| format!("\"{p}\"*"))
+        .collect();
+    (!palabras.is_empty()).then(|| palabras.join(" "))
+}
+
+/// Texto corto para la lista de chats.
+fn vista_previa(contenido: &MessageContent) -> String {
+    let texto = contenido.text();
+    let etiqueta = match contenido {
+        MessageContent::Text { .. } | MessageContent::Unsupported { .. } => None,
+        MessageContent::Photo { .. } => Some("📷 Foto"),
+        MessageContent::Video { .. } => Some("🎬 Vídeo"),
+        MessageContent::Voice { .. } => Some("🎤 Nota de voz"),
+        MessageContent::Audio { .. } => Some("🎵 Audio"),
+        MessageContent::Document { .. } => Some("📄 Documento"),
+        MessageContent::Sticker { .. } => Some("Sticker"),
+    };
+    // TODO(i18n): las etiquetas se traducirán con Fluent (CLAUDE.md §9).
+    let completo = match (etiqueta, texto.is_empty()) {
+        (Some(e), true) => e.to_string(),
+        (Some(e), false) => format!("{e}: {texto}"),
+        (None, _) => texto.to_string(),
+    };
+    completo.chars().take(100).collect()
+}
+
+fn tipo_a_texto(tipo: ChatKind) -> &'static str {
+    match tipo {
+        ChatKind::Direct => "direct",
+        ChatKind::Group => "group",
+        ChatKind::Channel => "channel",
+        ChatKind::Bot => "bot",
+    }
+}
+
+fn texto_a_tipo(texto: &str) -> ChatKind {
+    match texto {
+        "group" => ChatKind::Group,
+        "channel" => ChatKind::Channel,
+        "bot" => ChatKind::Bot,
+        _ => ChatKind::Direct,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zumby_protocol::{FormattedText, MediaFile};
+
+    fn texto(chat: &str, id: &str, fecha: i64, t: &str) -> ChatMessage {
+        ChatMessage {
+            id: id.into(),
+            chat_id: chat.into(),
+            sender_id: "ana".into(),
+            sender_name: Some("Ana García".into()),
+            outgoing: false,
+            date: fecha,
+            edit_date: None,
+            reply_to: None,
+            forwarded: false,
+            content: MessageContent::Text { text: FormattedText { text: t.into(), entities: vec![] } },
+        }
+    }
+
+    fn chat(id: &str, titulo: &str) -> ChatSummary {
+        ChatSummary {
+            id: id.into(),
+            title: titulo.into(),
+            kind: ChatKind::Direct,
+            unread: 0,
+            last_message: None,
+            last_activity: None,
+        }
+    }
+
+    fn ids(pagina: &[MensajeGuardado]) -> Vec<&str> {
+        pagina.iter().map(|m| m.mensaje.id.as_str()).collect()
+    }
+
+    #[test]
+    fn historial_por_paginas_en_orden() {
+        let mut a = Almacen::en_memoria().unwrap();
+        for i in 1..=10 {
+            a.guardar_mensaje(&texto("1", &i.to_string(), 1000 + i, "hola")).unwrap();
+        }
+        let ultimos = a.historial("1", None, 4).unwrap();
+        assert_eq!(ids(&ultimos), ["7", "8", "9", "10"]);
+        let anteriores = a.historial("1", Some("7"), 4).unwrap();
+        assert_eq!(ids(&anteriores), ["3", "4", "5", "6"]);
+        assert_eq!(ids(&a.historial("1", Some("3"), 4).unwrap()), ["1", "2"]);
+        assert!(a.historial("1", Some("1"), 4).unwrap().is_empty());
+        assert!(a.historial("1", Some("no-existe"), 4).unwrap().is_empty());
+        assert!(a.historial("otro", None, 4).unwrap().is_empty());
+    }
+
+    #[test]
+    fn mismo_segundo_se_ordena_por_llegada_y_los_antiguos_por_fecha() {
+        let mut a = Almacen::en_memoria().unwrap();
+        a.guardar_mensaje(&texto("1", "b", 500, "segundo")).unwrap();
+        a.guardar_mensaje(&texto("1", "c", 500, "tercero")).unwrap();
+        // Llega después (al cargar historial), pero es más antiguo.
+        a.guardar_mensaje(&texto("1", "a", 100, "primero")).unwrap();
+        assert_eq!(ids(&a.historial("1", None, 10).unwrap()), ["a", "b", "c"]);
+        assert_eq!(ids(&a.historial("1", Some("c"), 10).unwrap()), ["a", "b"]);
+    }
+
+    #[test]
+    fn guardar_dos_veces_actualiza_sin_duplicar() {
+        let mut a = Almacen::en_memoria().unwrap();
+        assert_eq!(a.guardar_mensaje(&texto("1", "x", 10, "uno")).unwrap(), Guardado::Nuevo);
+        assert_eq!(a.guardar_mensaje(&texto("1", "x", 10, "uno bis")).unwrap(), Guardado::Actualizado);
+        let pagina = a.historial("1", None, 10).unwrap();
+        assert_eq!(pagina.len(), 1);
+        assert_eq!(pagina[0].mensaje.content.text(), "uno bis");
+        // El mismo id en otro chat es otro mensaje.
+        assert_eq!(a.guardar_mensaje(&texto("2", "x", 10, "otro")).unwrap(), Guardado::Nuevo);
+    }
+
+    #[test]
+    fn guardar_en_bloque() {
+        let mut a = Almacen::en_memoria().unwrap();
+        a.guardar_mensaje(&texto("1", "3", 30, "ya estaba")).unwrap();
+        let lote: Vec<ChatMessage> = (1..=5).map(|i| texto("1", &i.to_string(), i * 10, "sync")).collect();
+        assert_eq!(a.guardar_mensajes(&lote).unwrap(), 4);
+        assert_eq!(ids(&a.historial("1", None, 10).unwrap()), ["1", "2", "3", "4", "5"]);
+    }
+
+    #[test]
+    fn contenido_multimedia_ida_y_vuelta() {
+        let mut a = Almacen::en_memoria().unwrap();
+        let mut m = texto("1", "v", 10, "");
+        m.content = MessageContent::Voice {
+            file: MediaFile { id: "f1".into(), path: Some("media/nota.ogg".into()), ..Default::default() },
+            duration: 7,
+        };
+        a.guardar_mensaje(&m).unwrap();
+        assert_eq!(a.historial("1", None, 1).unwrap()[0].mensaje, m);
+    }
+
+    #[test]
+    fn editar_y_borrar() {
+        let mut a = Almacen::en_memoria().unwrap();
+        a.guardar_mensaje(&texto("1", "x", 10, "con una errata")).unwrap();
+        let nuevo = MessageContent::Text { text: FormattedText { text: "sin errata".into(), entities: vec![] } };
+        assert!(a.editar_mensaje("1", "x", &nuevo, 20).unwrap());
+        let m = &a.historial("1", None, 1).unwrap()[0];
+        assert_eq!((m.mensaje.content.text(), m.mensaje.edit_date), ("sin errata", Some(20)));
+        assert_eq!(a.buscar("errata", 10).unwrap().len(), 1);
+
+        assert!(a.borrar_mensaje("1", "x").unwrap());
+        let m = &a.historial("1", None, 1).unwrap()[0];
+        assert!(m.borrado);
+        assert_eq!(m.mensaje.content.text(), "");
+        assert!(a.buscar("errata", 10).unwrap().is_empty(), "lo borrado no se encuentra");
+        // Ni aunque el módulo lo vuelva a mandar al sincronizar.
+        a.guardar_mensaje(&texto("1", "x", 10, "sin errata")).unwrap();
+        assert!(a.buscar("errata", 10).unwrap().is_empty());
+        assert!(!a.editar_mensaje("1", "no-existe", &nuevo, 20).unwrap());
+    }
+
+    #[test]
+    fn busqueda_sin_acentos_ni_mayusculas_y_con_prefijo() {
+        let mut a = Almacen::en_memoria().unwrap();
+        a.guardar_mensaje(&texto("1", "1", 10, "¿Café mañana a las 9?")).unwrap();
+        a.guardar_mensaje(&texto("2", "1", 20, "El deploy en PREPRO está OK")).unwrap();
+        a.guardar_mensaje(&texto("2", "2", 30, "otra cosa")).unwrap();
+
+        let r = a.buscar("cafe manana", 10).unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!((r[0].chat.as_str(), r[0].id.as_str()), ("1", "1"));
+        assert!(r[0].fragmento.contains("[Café]"), "{}", r[0].fragmento);
+        assert_eq!(a.buscar("prep", 10).unwrap().len(), 1);
+        assert_eq!(a.buscar("ESTA", 10).unwrap().len(), 1);
+        // Los caracteres especiales de FTS5 no rompen la consulta.
+        assert!(a.buscar("\"OR* (NEAR", 10).unwrap().is_empty());
+        assert!(a.buscar("   ", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn chats_vista_previa_no_leidos_y_borrador() {
+        let mut a = Almacen::en_memoria().unwrap();
+        let mut ana = chat("1", "Ana García");
+        ana.unread = 2;
+        a.guardar_chats(&[ana, chat("2", "Marc Puig")]).unwrap();
+        a.guardar_mensaje(&texto("2", "1", 50, "Escuchando: Daft Punk")).unwrap();
+        a.guardar_mensaje(&texto("1", "1", 100, "¿Café mañana?")).unwrap();
+        // Uno más antiguo no cambia la vista previa.
+        a.guardar_mensaje(&texto("1", "0", 10, "viejo")).unwrap();
+
+        let chats = a.chats().unwrap();
+        assert_eq!(chats[0].title, "Ana García", "el más reciente primero");
+        assert_eq!(chats[0].last_message.as_deref(), Some("¿Café mañana?"));
+        assert_eq!((chats[0].unread, chats[0].last_activity), (2, Some(100)));
+
+        a.marcar_leido("1").unwrap();
+        assert_eq!(a.chats().unwrap()[0].unread, 0);
+
+        a.guardar_borrador("1", Some("te digo")).unwrap();
+        // Volver a recibir la lista de chats no pierde el borrador.
+        a.guardar_chats(&[chat("1", "Ana García")]).unwrap();
+        assert_eq!(a.borrador("1").unwrap().as_deref(), Some("te digo"));
+        a.guardar_borrador("1", Some("")).unwrap();
+        assert_eq!(a.borrador("1").unwrap(), None);
+    }
+
+    #[test]
+    fn vista_previa_de_multimedia() {
+        let foto = MessageContent::Photo {
+            file: MediaFile::default(),
+            caption: FormattedText { text: "playa".into(), entities: vec![] },
+        };
+        assert_eq!(vista_previa(&foto), "📷 Foto: playa");
+        assert_eq!(vista_previa(&MessageContent::Voice { file: MediaFile::default(), duration: 3 }), "🎤 Nota de voz");
+    }
+
+    #[test]
+    fn reabrir_no_repite_migraciones() {
+        let carpeta = std::env::temp_dir().join(format!("zumby-almacen-{}", std::process::id()));
+        std::fs::create_dir_all(&carpeta).unwrap();
+        let ruta = carpeta.join("cuenta.sqlite");
+        {
+            let mut a = Almacen::abrir(&ruta).unwrap();
+            a.guardar_mensaje(&texto("1", "1", 10, "persistente")).unwrap();
+        }
+        let a = Almacen::abrir(&ruta).unwrap();
+        assert_eq!(a.historial("1", None, 10).unwrap().len(), 1);
+        drop(a);
+        std::fs::remove_dir_all(&carpeta).unwrap();
+    }
+}
