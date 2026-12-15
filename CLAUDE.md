@@ -528,7 +528,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 - ✅ El reproductor de YouTube funciona en `zumby-web` (macOS) abriéndolo directamente con Referer propio; en un iframe da el error 153.
 
 **Sigue pendiente:**
-- Por qué los emojis de presentación de texto con U+FE0F (✈️, ☺️) salen en blanco y negro (parley).
+- Por qué los emojis de presentación de texto con U+FE0F (✈️, ☺️) salen en blanco y negro (parley). Los del plano astral sin U+FE0F (🕹, 🖥) salían en blanco: la app les añade U+FE0F al mostrarlos y salen en color (`apps/zumby-app/src/texto.rs`, 15/12/2026). Ahí mismo, las «letras matemáticas» decorativas (𝙇𝙉𝙍) se muestran como letras normales (NFKC), porque ninguna fuente de la app las tiene.
 - Convertir paquetes de PNG a fuente sbix en Rust (con `write-fonts`), incluidas las secuencias (ZWJ, tonos de piel, banderas). De CBDT a sbix ya funciona (fase 0).
 - Por qué Skia en macOS no dibuja las fuentes de emojis registradas por la app (§2), y si en Windows y Linux sí.
 - Si hay bindings de `rlottie` mantenidos o hay que hacerlos (o usar otra librería de Lottie).

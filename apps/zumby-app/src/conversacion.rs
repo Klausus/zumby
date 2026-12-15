@@ -76,7 +76,7 @@ impl Conversacion {
         let ventana = VentanaConversacion::new()?;
         let nombre_propio = app.nucleo.nombre_propio(cuenta).unwrap_or_else(|| "Yo".into());
         let (fondo, tinta) = colores_avatar(&chat.title);
-        ventana.set_titulo(chat.title.as_str().into());
+        ventana.set_titulo(crate::texto::una_linea(&chat.title).into());
         ventana.set_subtitulo(subtitulo(chat.kind).into());
         let (etiqueta, color) = crate::etiqueta_cuenta(cuenta);
         ventana.set_etiqueta(etiqueta.into());
@@ -392,6 +392,7 @@ impl Conversacion {
         } else {
             m.sender_name.clone().unwrap_or_else(|| self.titulo.clone())
         };
+        let autor = crate::texto::una_linea(&autor);
         let texto = m.content.text();
         let zumbido = !g.borrado && matches!(m.content, MessageContent::Text { .. }) && es_zumbido(texto);
         let mut info = InfoFila { id: m.id.clone(), autor: m.sender_id.clone(), fecha: m.date, sistema: zumbido };
@@ -409,7 +410,9 @@ impl Conversacion {
         } else {
             match &m.content {
                 MessageContent::Text { text } => {
-                    let md = a_markdown(text);
+                    // Los arreglos de texto van tras el markdown: no deben mover los desplazamientos
+                    // de las entidades.
+                    let md = crate::texto::para_mostrar(&a_markdown(text));
                     let cuerpo = StyledText::from_markdown(&md).unwrap_or_else(|e| {
                         eprintln!("[zumby] markdown no válido ({e}): {md}");
                         StyledText::from_plain_text(&text.text)

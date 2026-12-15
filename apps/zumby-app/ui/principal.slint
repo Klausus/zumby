@@ -69,6 +69,8 @@ export component MainWindow inherits Window {
             vertical-stretch: 1;
             for chat in root.chats: fila := Rectangle {
                 height: 44px;
+                // Nada se sale de su fila (p. ej. un texto que no cabe).
+                clip: true;
                 background: zona.has-hover ? #eef5fd : transparent;
                 zona := TouchArea {
                     double-clicked => {

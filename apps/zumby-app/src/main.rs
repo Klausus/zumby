@@ -19,6 +19,7 @@
 //!   --subir               (con --captura) sube cerca del principio y carga la página anterior; guarda
 //!                         también RUTA-antes.png para comparar
 //!   --enviar TEXTO        (con --abrir) envía TEXTO al abrir; la captura se hace a los 6 s
+//!   --captura-lista RUTA.png  guarda una captura de la lista de chats a los 8 s y sale
 //!   --anadir-telegram     como pulsar «+ Telegram»; con --captura, guarda la ventana del QR a los 8 s
 //!   --salir-tras S        sale a los S segundos (para medir)
 //!
@@ -32,6 +33,7 @@ mod corrector;
 mod cuentas;
 mod markdown;
 mod sonido;
+mod texto;
 mod vincular;
 
 use std::cell::{Cell, RefCell};
@@ -63,6 +65,7 @@ struct Opciones {
     captura: Option<PathBuf>,
     subir: bool,
     anadir_telegram: bool,
+    captura_lista: Option<PathBuf>,
     enviar: Option<String>,
     salir_tras: Option<u64>,
 }
@@ -77,6 +80,7 @@ fn opciones() -> Opciones {
         captura: None,
         subir: false,
         anadir_telegram: false,
+        captura_lista: None,
         enviar: None,
         salir_tras: None,
     };
@@ -91,6 +95,7 @@ fn opciones() -> Opciones {
             "--captura" => o.captura = args.next().map(PathBuf::from),
             "--subir" => o.subir = true,
             "--anadir-telegram" => o.anadir_telegram = true,
+            "--captura-lista" => o.captura_lista = args.next().map(PathBuf::from),
             "--enviar" => o.enviar = args.next(),
             "--salir-tras" => o.salir_tras = args.next().and_then(|s| s.parse().ok()),
             otro => eprintln!("[zumby] opción desconocida: {otro}"),
@@ -252,6 +257,17 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let _ = slint::quit_event_loop();
                 }
             });
+        });
+        t
+    });
+    let _lista = op.captura_lista.clone().map(|ruta| {
+        let debil = Rc::downgrade(&app);
+        let t = Timer::default();
+        t.start(slint::TimerMode::SingleShot, Duration::from_secs(8), move || {
+            if let Some(app) = debil.upgrade() {
+                guardar_captura(app.principal.window(), &ruta);
+            }
+            let _ = slint::quit_event_loop();
         });
         t
     });
@@ -464,8 +480,8 @@ impl App {
                 ChatItem {
                     cuenta: cuenta.as_str().into(),
                     id: c.id.as_str().into(),
-                    title: c.title.as_str().into(),
-                    preview: c.last_message.clone().unwrap_or_default().into(),
+                    title: texto::una_linea(&c.title).into(),
+                    preview: texto::una_linea(c.last_message.as_deref().unwrap_or_default()).into(),
                     unread: c.unread as i32,
                     iniciales: conversacion::iniciales(&c.title).into(),
                     fondo,
