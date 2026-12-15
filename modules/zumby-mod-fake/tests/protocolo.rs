@@ -14,7 +14,7 @@ fn binario() -> &'static Path {
 async fn saludo_lista_de_chats_y_eventos() {
     let (modulo, mut eventos) = Modulo::arrancar(binario(), &[], "fake-1").unwrap();
 
-    let hola = modulo.saludar("fake-1", &std::env::temp_dir()).await.unwrap();
+    let hola = modulo.saludar("fake-1", &std::env::temp_dir(), None).await.unwrap();
     assert_eq!(hola.module, "fake");
     assert_eq!(hola.protocol_version, PROTOCOL_VERSION);
     assert!(hola.capabilities.qr_login);

@@ -114,8 +114,12 @@ impl Conversacion {
         let t = Instant::now();
         match app.nucleo.historial(cuenta, &chat.id, None, PAGINA) {
             Ok(pagina) => {
-                c.ventana.set_hay_anteriores(pagina.len() == PAGINA as usize);
+                // Puede haber más en el servicio aunque la base tenga pocos (chat sin sincronizar).
+                c.ventana.set_hay_anteriores(true);
                 c.anadir_al_principio(&pagina);
+                if pagina.len() < PAGINA as usize {
+                    c.pedir_al_modulo(app);
+                }
             }
             Err(e) => eprintln!("[zumby] no se pudo leer el historial: {e}"),
         }
@@ -314,24 +318,47 @@ impl Conversacion {
         }
     }
 
-    /// Carga la página anterior al primer mensaje, sin mover lo que se está viendo.
+    /// Carga la página anterior al primer mensaje, sin mover lo que se está viendo. Si la base
+    /// no tiene bastantes, pide más al módulo (llegan con `anteriores_recibidos`).
     fn cargar_anteriores(&self, app: &App) {
         if self.cargando.get() || !self.ventana.get_hay_anteriores() {
             return;
         }
-        let Some(primero) = self.filas.borrow().first().map(|f| f.id.clone()) else { return };
-        self.cargando.set(true);
-        let pagina = match app.nucleo.historial(&self.cuenta, &self.chat, Some(&primero), PAGINA) {
-            Ok(p) => p,
+        let leidos = self.leer_anteriores(app);
+        if leidos < PAGINA as usize {
+            self.pedir_al_modulo(app);
+        }
+    }
+
+    /// Mete delante la página de la base anterior al primer mensaje. Devuelve cuántos había.
+    fn leer_anteriores(&self, app: &App) -> usize {
+        let primero = self.filas.borrow().first().map(|f| f.id.clone());
+        let Some(primero) = primero else { return 0 };
+        match app.nucleo.historial(&self.cuenta, &self.chat, Some(&primero), PAGINA) {
+            Ok(pagina) => {
+                self.anadir_al_principio(&pagina);
+                pagina.len()
+            }
             Err(e) => {
                 eprintln!("[zumby] no se pudo leer el historial: {e}");
-                self.cargando.set(false);
-                return;
+                0
             }
-        };
-        self.ventana.set_hay_anteriores(pagina.len() == PAGINA as usize);
-        self.anadir_al_principio(&pagina);
+        }
+    }
+
+    fn pedir_al_modulo(&self, app: &App) {
+        self.cargando.set(true);
+        let primero = self.filas.borrow().first().map(|f| f.id.clone());
+        app.nucleo.pedir_anteriores(&self.cuenta, &self.chat, primero);
+    }
+
+    /// Han llegado (y se han guardado) `cuantos` mensajes antiguos del módulo.
+    pub fn anteriores_recibidos(&self, app: &App, cuantos: usize) {
         self.cargando.set(false);
+        // Sin mensajes nuevos delante, el chat no tiene más.
+        if cuantos == 0 || self.leer_anteriores(app) == 0 {
+            self.ventana.set_hay_anteriores(false);
+        }
     }
 
     /// Mete una página (en orden cronológico) delante de lo que ya hay.

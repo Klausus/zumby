@@ -30,11 +30,17 @@ pub mod methods {
     pub const EDIT: &str = "edit";
     pub const DELETE: &str = "delete";
     pub const GET_CAPABILITIES: &str = "get_capabilities";
+    /// Contraseña de la verificación en dos pasos, tras `password_needed`.
+    pub const CHECK_PASSWORD: &str = "check_password";
 }
 
 /// Eventos (módulo → core), enviados como notificaciones JSON-RPC.
 pub mod events {
     pub const QR_CODE: &str = "qr_code";
+    /// La cuenta no está vinculada (o se ha desvinculado): hay que llamar a `login`.
+    pub const LOGGED_OUT: &str = "logged_out";
+    /// La cuenta tiene verificación en dos pasos: hay que llamar a `check_password`.
+    pub const PASSWORD_NEEDED: &str = "password_needed";
     pub const LOGGED_IN: &str = "logged_in";
     pub const MESSAGE: &str = "message";
     pub const MESSAGE_EDITED: &str = "message_edited";
@@ -148,6 +154,10 @@ pub struct HelloParams {
     pub account_id: String,
     /// Carpeta de datos propia de esta cuenta. El módulo guarda aquí su sesión y caché.
     pub data_dir: String,
+    /// Clave (256 bits en hexadecimal) para cifrar el almacén del módulo (TDLib:
+    /// `database_encryption_key`). Va por stdin, nunca en argumentos ni en variables de entorno.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -364,6 +374,37 @@ pub struct MessageEditedEvent {
 pub struct MessageDeletedEvent {
     pub chat_id: String,
     pub message_ids: Vec<String>,
+}
+
+/// Parámetros de `login`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LoginParams {
+    /// `qr` (por defecto) o, más adelante, `phone`.
+    #[serde(default)]
+    pub method: Option<String>,
+}
+
+/// Evento `qr_code`: el contenido del QR que hay que escanear con el móvil. Se renueva cada
+/// poco; cada código nuevo llega como otro evento.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QrCodeEvent {
+    pub data: String,
+}
+
+/// Evento `password_needed`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PasswordNeededEvent {
+    #[serde(default)]
+    pub hint: Option<String>,
+    /// Si la contraseña anterior era incorrecta.
+    #[serde(default)]
+    pub retry: bool,
+}
+
+/// Parámetros de `check_password`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckPasswordParams {
+    pub password: String,
 }
 
 /// Evento `logged_in`.

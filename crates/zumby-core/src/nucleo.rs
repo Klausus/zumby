@@ -13,15 +13,16 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use zumby_protocol::{
-    ChatMessage, ChatSummary, FormattedText, GetHistoryParams, LoggedInEvent, MarkReadParams, MessageDeletedEvent,
-    MessageEditedEvent, Notification, SendTextParams, TypingEvent, events, methods,
+    ChatMessage, ChatSummary, CheckPasswordParams, FormattedText, GetHistoryParams, LoggedInEvent, LoginParams,
+    MarkReadParams, MessageDeletedEvent, MessageEditedEvent, Notification, PasswordNeededEvent, QrCodeEvent,
+    SendTextParams, TypingEvent, events, methods,
 };
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
@@ -34,6 +35,11 @@ use crate::supervisor::{ConfigCuenta, Cuenta, EstadoCuenta, Evento, EventoCuenta
 const EN_DIRECTO: i64 = 30;
 /// Mensajes que se piden de cada chat la primera vez que se ve (si no hay ninguno guardado).
 const HISTORIAL_INICIAL: u32 = 100;
+/// Al sincronizar solo se baja el historial de los chats más recientes; el resto, al abrirlos.
+/// (Una cuenta real tiene cientos de chats: pedirlos todos de golpe es tráfico poco habitual.)
+const CHATS_CON_HISTORIAL: usize = 30;
+/// Página de mensajes antiguos que se pide al módulo cuando la base no tiene más.
+const PAGINA_MODULO: u32 = 50;
 
 #[derive(Debug, thiserror::Error)]
 pub enum NucleoError {
@@ -87,9 +93,38 @@ pub enum Aviso {
         cuenta: String,
         evento: TypingEvent,
     },
+    /// Han llegado mensajes antiguos de un chat (pedidos con [`Nucleo::pedir_anteriores`]) y
+    /// ya están en la base. `cuantos` es 0 si el chat no tiene más.
+    Anteriores {
+        cuenta: String,
+        chat: String,
+        cuantos: usize,
+    },
+    /// Cambia el estado de la vinculación de la cuenta.
+    Login {
+        cuenta: String,
+        estado: EstadoLogin,
+    },
     Error {
         cuenta: String,
         texto: String,
+    },
+}
+
+/// En qué punto está la vinculación de una cuenta.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EstadoLogin {
+    /// No está vinculada: hay que llamar a [`Nucleo::vincular`].
+    SinVincular,
+    /// Hay que escanear este QR con el móvil (se renueva cada poco).
+    Qr(String),
+    /// Verificación en dos pasos: hay que mandar la contraseña ([`Nucleo::enviar_contrasena`]).
+    Contrasena {
+        pista: Option<String>,
+        reintento: bool,
+    },
+    Vinculada {
+        nombre: String,
     },
 }
 
@@ -102,13 +137,41 @@ struct CuentaViva {
 }
 
 struct Interno {
-    cuentas: HashMap<String, CuentaViva>,
+    cuentas: RwLock<HashMap<String, Arc<CuentaViva>>>,
     avisar: Avisar,
+    carpeta: PathBuf,
+    clave: Clave,
+    eventos: mpsc::UnboundedSender<Evento>,
 }
 
 impl Interno {
-    fn cuenta(&self, id: &str) -> Result<&CuentaViva, NucleoError> {
-        self.cuentas.get(id).ok_or_else(|| NucleoError::CuentaDesconocida(id.into()))
+    fn cuenta(&self, id: &str) -> Result<Arc<CuentaViva>, NucleoError> {
+        let cuentas = self.cuentas.read().unwrap_or_else(|e| e.into_inner());
+        cuentas.get(id).cloned().ok_or_else(|| NucleoError::CuentaDesconocida(id.into()))
+    }
+
+    fn todas(&self) -> Vec<(String, Arc<CuentaViva>)> {
+        let cuentas = self.cuentas.read().unwrap_or_else(|e| e.into_inner());
+        cuentas.iter().map(|(id, c)| (id.clone(), c.clone())).collect()
+    }
+
+    /// Abre la base de la cuenta y lanza su módulo (dentro del runtime del núcleo).
+    fn abrir_cuenta(&self, d: DescripcionCuenta) -> Result<(), NucleoError> {
+        let carpeta_cuenta = self.carpeta.join("cuentas").join(&d.id);
+        let carpeta_modulo = carpeta_cuenta.join("modulo");
+        std::fs::create_dir_all(&carpeta_modulo)?;
+        let almacen = Almacen::abrir(&carpeta_cuenta.join("zumby.sqlite"), &self.clave)?;
+        let config = ConfigCuenta {
+            id: d.id.clone(),
+            binario: d.binario,
+            args: d.args,
+            carpeta_datos: carpeta_modulo,
+            clave: Some(self.clave.clone()),
+        };
+        let cuenta = Cuenta::lanzar(config, Politica::default(), self.eventos.clone());
+        let viva = CuentaViva { cuenta, almacen: Mutex::new(almacen), nombre_propio: Mutex::new(None) };
+        self.cuentas.write().unwrap_or_else(|e| e.into_inner()).insert(d.id, Arc::new(viva));
+        Ok(())
     }
 }
 
@@ -141,33 +204,58 @@ impl Nucleo {
             .enable_all()
             .build()?;
         let (tx, rx) = mpsc::unbounded_channel();
-
-        let mut vivas = HashMap::new();
+        let interno = Arc::new(Interno {
+            cuentas: RwLock::new(HashMap::new()),
+            avisar: Arc::new(avisar),
+            carpeta: carpeta.to_path_buf(),
+            clave: clave.clone(),
+            eventos: tx,
+        });
         {
             // El supervisor necesita un runtime en marcha para lanzar su tarea.
             let _dentro = runtime.enter();
             for d in cuentas {
-                let carpeta_cuenta = carpeta.join("cuentas").join(&d.id);
-                let carpeta_modulo = carpeta_cuenta.join("modulo");
-                std::fs::create_dir_all(&carpeta_modulo)?;
-                let almacen = Almacen::abrir(&carpeta_cuenta.join("zumby.sqlite"), clave)?;
-                let config =
-                    ConfigCuenta { id: d.id.clone(), binario: d.binario, args: d.args, carpeta_datos: carpeta_modulo };
-                let cuenta = Cuenta::lanzar(config, Politica::default(), tx.clone());
-                vivas
-                    .insert(d.id, CuentaViva { cuenta, almacen: Mutex::new(almacen), nombre_propio: Mutex::new(None) });
+                interno.abrir_cuenta(d)?;
             }
         }
-
-        let interno = Arc::new(Interno { cuentas: vivas, avisar: Arc::new(avisar) });
         runtime.spawn(atender_eventos(interno.clone(), rx));
         Ok(Self { interno, runtime: Some(runtime) })
+    }
+
+    /// Añade una cuenta con la app en marcha (p. ej. al vincular una nueva).
+    pub fn anadir_cuenta(&self, d: DescripcionCuenta) -> Result<(), NucleoError> {
+        let Some(runtime) = &self.runtime else { return Ok(()) };
+        let _dentro = runtime.enter();
+        self.interno.abrir_cuenta(d)
+    }
+
+    /// Quita una cuenta: para su módulo y, si `borrar_datos`, borra su carpeta (base y sesión).
+    /// Es para cancelar una vinculación recién empezada; no desvincula del servicio.
+    pub fn quitar_cuenta(&self, id: &str, borrar_datos: bool) {
+        let quitada = self.interno.cuentas.write().unwrap_or_else(|e| e.into_inner()).remove(id);
+        let Some(viva) = quitada else { return };
+        viva.cuenta.detener();
+        let carpeta = self.interno.carpeta.join("cuentas").join(id);
+        let Some(runtime) = &self.runtime else { return };
+        runtime.spawn(async move {
+            // Espera a que el proceso del módulo haya soltado sus ficheros.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            drop(viva);
+            if borrar_datos && let Err(e) = std::fs::remove_dir_all(&carpeta) {
+                eprintln!("[nucleo] no se pudo borrar {}: {e}", carpeta.display());
+            }
+        });
+    }
+
+    /// Ids de las cuentas.
+    pub fn cuentas(&self) -> Vec<String> {
+        self.interno.todas().into_iter().map(|(id, _)| id).collect()
     }
 
     /// Todos los chats de todas las cuentas, del más reciente al más antiguo.
     pub fn chats(&self) -> Result<Vec<(String, ChatSummary)>, NucleoError> {
         let mut todos = Vec::new();
-        for (id, viva) in &self.interno.cuentas {
+        for (id, viva) in self.interno.todas() {
             todos.extend(viva.almacen().chats()?.into_iter().map(|c| (id.clone(), c)));
         }
         todos.sort_by(|a, b| b.1.last_activity.cmp(&a.1.last_activity).then_with(|| a.1.title.cmp(&b.1.title)));
@@ -191,7 +279,7 @@ impl Nucleo {
 
     /// Nombre propio de la cuenta (cuando el módulo ya lo ha dicho).
     pub fn nombre_propio(&self, cuenta: &str) -> Option<String> {
-        let viva = self.interno.cuentas.get(cuenta)?;
+        let viva = self.interno.cuenta(cuenta).ok()?;
         viva.nombre_propio.lock().ok()?.clone()
     }
 
@@ -232,6 +320,45 @@ impl Nucleo {
         });
     }
 
+    /// Pide al módulo los mensajes anteriores a `antes` (el más antiguo guardado), cuando la
+    /// base no tiene más. Llegan como `Aviso::Anteriores`.
+    pub fn pedir_anteriores(&self, cuenta: &str, chat: &str, antes: Option<String>) {
+        let params = GetHistoryParams { chat_id: chat.into(), before: antes, limit: PAGINA_MODULO };
+        let interno = self.interno.clone();
+        let id = cuenta.to_string();
+        self.en_segundo_plano(cuenta, async move {
+            let viva = interno.cuenta(&id)?;
+            let valor = viva.cuenta.llamar(methods::GET_HISTORY, json!(params)).await?;
+            let mensajes: Vec<ChatMessage> = serde_json::from_value(valor).map_err(ModuloError::from)?;
+            let cuantos = mensajes.len();
+            viva.almacen().guardar_mensajes(&mensajes)?;
+            (interno.avisar)(Aviso::Anteriores { cuenta: id, chat: params.chat_id, cuantos });
+            Ok(())
+        });
+    }
+
+    /// Empieza a vincular la cuenta (llegarán `Aviso::Login` con el QR).
+    pub fn vincular(&self, cuenta: &str) {
+        let interno = self.interno.clone();
+        let id = cuenta.to_string();
+        self.en_segundo_plano(cuenta, async move {
+            let params = LoginParams { method: Some("qr".into()) };
+            interno.cuenta(&id)?.cuenta.llamar(methods::LOGIN, json!(params)).await?;
+            Ok(())
+        });
+    }
+
+    /// La contraseña de la verificación en dos pasos.
+    pub fn enviar_contrasena(&self, cuenta: &str, contrasena: String) {
+        let interno = self.interno.clone();
+        let id = cuenta.to_string();
+        self.en_segundo_plano(cuenta, async move {
+            let params = CheckPasswordParams { password: contrasena };
+            interno.cuenta(&id)?.cuenta.llamar(methods::CHECK_PASSWORD, json!(params)).await?;
+            Ok(())
+        });
+    }
+
     /// Vuelve a intentar con una cuenta pausada.
     pub fn reanudar(&self, cuenta: &str) {
         if let Ok(viva) = self.interno.cuenta(cuenta) {
@@ -266,10 +393,15 @@ async fn atender_eventos(interno: Arc<Interno>, mut rx: mpsc::UnboundedReceiver<
     while let Some(Evento { cuenta, evento }) = rx.recv().await {
         match evento {
             EventoCuenta::Estado(estado) => {
-                if matches!(estado, EstadoCuenta::Conectada { .. }) {
-                    tokio::spawn(sincronizar(interno.clone(), cuenta.clone()));
-                }
                 (interno.avisar)(Aviso::Estado { cuenta, estado });
+            }
+            // Se sincroniza cuando la cuenta está vinculada (al arrancar con una sesión guardada,
+            // el módulo lo dice nada más saludar).
+            EventoCuenta::Modulo(n) if n.method == events::LOGGED_IN => {
+                if let Err(e) = atender_evento_modulo(&interno, &cuenta, n) {
+                    eprintln!("[nucleo] {cuenta}: {e}");
+                }
+                tokio::spawn(sincronizar(interno.clone(), cuenta.clone()));
             }
             EventoCuenta::Modulo(notificacion) => {
                 if let Err(e) = atender_evento_modulo(&interno, &cuenta, notificacion) {
@@ -281,6 +413,7 @@ async fn atender_eventos(interno: Arc<Interno>, mut rx: mpsc::UnboundedReceiver<
 }
 
 fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Result<(), NucleoError> {
+    let login = |estado| (interno.avisar)(Aviso::Login { cuenta: cuenta.into(), estado });
     let viva = interno.cuenta(cuenta)?;
     let params = n.params;
     let json = |e: serde_json::Error| NucleoError::Modulo(ModuloError::Json(e));
@@ -314,8 +447,18 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
         events::LOGGED_IN => {
             let evento: LoggedInEvent = serde_json::from_value(params).map_err(json)?;
             if let Ok(mut nombre) = viva.nombre_propio.lock() {
-                *nombre = Some(evento.display_name);
+                *nombre = Some(evento.display_name.clone());
             }
+            login(EstadoLogin::Vinculada { nombre: evento.display_name });
+        }
+        events::LOGGED_OUT => login(EstadoLogin::SinVincular),
+        events::QR_CODE => {
+            let evento: QrCodeEvent = serde_json::from_value(params).map_err(json)?;
+            login(EstadoLogin::Qr(evento.data));
+        }
+        events::PASSWORD_NEEDED => {
+            let evento: PasswordNeededEvent = serde_json::from_value(params).map_err(json)?;
+            login(EstadoLogin::Contrasena { pista: evento.hint, reintento: evento.retry });
         }
         otro => eprintln!("[nucleo] {cuenta}: evento sin atender: {otro}"),
     }
@@ -352,7 +495,7 @@ async fn sincronizar(interno: Arc<Interno>, cuenta: String) {
         viva.almacen().guardar_chats(&chats)?;
         (interno.avisar)(Aviso::Chats { cuenta: cuenta.clone() });
 
-        for chat in &chats {
+        for chat in chats.iter().take(CHATS_CON_HISTORIAL) {
             if viva.almacen().tiene_mensajes(&chat.id)? {
                 continue;
             }

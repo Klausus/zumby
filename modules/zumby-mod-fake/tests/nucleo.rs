@@ -60,6 +60,17 @@ fn sincroniza_envia_y_recibe() {
     assert_eq!(anterior[49].mensaje.id, "350");
     assert_eq!(nucleo.nombre_propio("fake-1").as_deref(), Some("Joan"));
 
+    // Lo anterior a lo sincronizado (los 100 últimos) se pide al módulo y queda en la base.
+    assert!(nucleo.historial("fake-1", "1", Some("301"), 50).unwrap().is_empty());
+    nucleo.pedir_anteriores("fake-1", "1", Some("301".into()));
+    let llegados = esperar(&rx, |a| matches!(a, Aviso::Anteriores { .. }));
+    assert!(matches!(llegados, Aviso::Anteriores { cuantos: 50, .. }));
+    let antiguos = nucleo.historial("fake-1", "1", Some("301"), 50).unwrap();
+    assert_eq!((antiguos[0].mensaje.id.as_str(), antiguos[49].mensaje.id.as_str()), ("251", "300"));
+    nucleo.pedir_anteriores("fake-1", "1", Some("1".into()));
+    let fin = esperar(&rx, |a| matches!(a, Aviso::Anteriores { .. }));
+    assert!(matches!(fin, Aviso::Anteriores { cuantos: 0, .. }), "antes del primero no hay nada");
+
     // Enviar: llega el propio y, tras "escribiendo", la respuesta (en directo).
     nucleo.enviar_texto("fake-1", "1", FormattedText::plain("📳"));
     let propio = esperar(&rx, |a| matches!(a, Aviso::Mensaje { mensaje, .. } if mensaje.outgoing));

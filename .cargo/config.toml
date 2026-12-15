@@ -1,0 +1,4 @@
+[env]
+# TDLib para zumby-mod-telegram (CLAUDE.md §4). La compila herramientas/compilar-tdlib.sh.
+# Se puede apuntar a otra con la variable de entorno LOCAL_TDLIB_PATH.
+LOCAL_TDLIB_PATH = { value = ".tdlib/1.8.61", relative = true, force = false }

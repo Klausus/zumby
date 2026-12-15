@@ -1,7 +1,9 @@
 //! `zumby-app`: la interfaz nativa (Slint).
 //!
-//! Arranca el núcleo con la cuenta de pruebas (`zumby-mod-fake`), muestra la lista de chats y
-//! abre una ventana de conversación por chat (modo clásico, §5) con doble clic.
+//! Arranca el núcleo con las cuentas de `<datos>/cuentas.json` (al desarrollar, por defecto la de
+//! pruebas, `zumby-mod-fake`), muestra la lista de chats y abre una ventana de conversación por
+//! chat (modo clásico, §5) con doble clic. «+ Telegram» añade una cuenta de Telegram y abre la
+//! ventana del QR.
 //!
 //! Uso: `cargo run --release -p zumby-app -- [opciones]`
 //!   --render cpu|gpu      cpu: renderizador por software (por defecto; menos RAM)
@@ -17,6 +19,7 @@
 //!   --subir               (con --captura) sube cerca del principio y carga la página anterior; guarda
 //!                         también RUTA-antes.png para comparar
 //!   --enviar TEXTO        (con --abrir) envía TEXTO al abrir; la captura se hace a los 6 s
+//!   --anadir-telegram     como pulsar «+ Telegram»; con --captura, guarda la ventana del QR a los 8 s
 //!   --salir-tras S        sale a los S segundos (para medir)
 //!
 //! `SLINT_BACKEND` tiene prioridad sobre `--render`. `ZUMBY_RECURSOS` indica dónde están la
@@ -26,8 +29,10 @@ slint::include_modules!();
 
 mod conversacion;
 mod corrector;
+mod cuentas;
 mod markdown;
 mod sonido;
+mod vincular;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -39,12 +44,14 @@ use std::time::{Duration, Instant};
 
 use slint::{Color, ComponentHandle, ModelRc, Timer, VecModel};
 use zumby_core::clave::Clave;
-use zumby_core::nucleo::{Aviso, DescripcionCuenta, Nucleo};
+use zumby_core::nucleo::{Aviso, EstadoLogin, Nucleo};
 use zumby_core::supervisor::EstadoCuenta;
 
 use conversacion::Conversacion;
+use cuentas::{CuentaGuardada, Servicio};
+use vincular::Vinculacion;
 
-/// La cuenta de pruebas, la única por ahora.
+/// La cuenta de pruebas (la que usan las opciones de prueba: --abrir, --enviar…).
 const CUENTA_PRUEBAS: &str = "fake-1";
 
 struct Opciones {
@@ -55,6 +62,7 @@ struct Opciones {
     abrir: Option<String>,
     captura: Option<PathBuf>,
     subir: bool,
+    anadir_telegram: bool,
     enviar: Option<String>,
     salir_tras: Option<u64>,
 }
@@ -68,6 +76,7 @@ fn opciones() -> Opciones {
         abrir: None,
         captura: None,
         subir: false,
+        anadir_telegram: false,
         enviar: None,
         salir_tras: None,
     };
@@ -81,6 +90,7 @@ fn opciones() -> Opciones {
             "--abrir" => o.abrir = args.next(),
             "--captura" => o.captura = args.next().map(PathBuf::from),
             "--subir" => o.subir = true,
+            "--anadir-telegram" => o.anadir_telegram = true,
             "--enviar" => o.enviar = args.next(),
             "--salir-tras" => o.salir_tras = args.next().and_then(|s| s.parse().ok()),
             otro => eprintln!("[zumby] opción desconocida: {otro}"),
@@ -101,6 +111,11 @@ pub struct App {
     /// En Wayland no se puede mover la ventana: tiembla el contenido (§8).
     pub temblor_contenido: bool,
     estado: RefCell<String>,
+    datos: PathBuf,
+    mensajes_cada: u64,
+    guardadas: RefCell<Vec<CuentaGuardada>>,
+    /// Ventanas del QR abiertas, por cuenta.
+    vinculaciones: RefCell<HashMap<String, Rc<Vinculacion>>>,
 }
 
 thread_local! {
@@ -138,12 +153,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let clave =
         if desarrollo && !op.llavero { Clave::de_fichero(&datos.join("clave-dev")) } else { Clave::del_llavero() }
             .map_err(|e| format!("no se pudo obtener la clave de cifrado: {e}"))?;
-    let cuentas = vec![DescripcionCuenta {
-        id: CUENTA_PRUEBAS.into(),
-        binario: ruta_modulo("zumby-mod-fake"),
-        args: vec!["--mensajes-cada".into(), op.mensajes_cada.to_string()],
-    }];
-    let nucleo = Nucleo::arrancar(&datos, &clave, cuentas, |aviso| {
+    let guardadas = cuentas::cargar(&datos, desarrollo);
+    let descripciones =
+        guardadas.iter().map(|c| cuentas::descripcion(c, &carpeta_binarios(), op.mensajes_cada)).collect();
+    let nucleo = Nucleo::arrancar(&datos, &clave, descripciones, |aviso| {
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(app) = APP.with(|a| a.borrow().clone()) {
                 app.atender(aviso);
@@ -161,6 +174,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         sonido: sonido::Sonido::nuevo(),
         temblor_contenido: std::env::var_os("WAYLAND_DISPLAY").is_some(),
         estado: RefCell::new("Arrancando…".into()),
+        datos: datos.clone(),
+        mensajes_cada: op.mensajes_cada,
+        guardadas: RefCell::new(guardadas),
+        vinculaciones: RefCell::default(),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
@@ -168,6 +185,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     app.principal.on_abrir(move |cuenta, chat| {
         if let Some(app) = debil.upgrade() {
             app.abrir_conversacion(&cuenta, &chat);
+        }
+    });
+    let debil = Rc::downgrade(&app);
+    app.principal.on_anadir_telegram(move || {
+        if let Some(app) = debil.upgrade() {
+            app.anadir_cuenta(Servicio::Telegram);
         }
     });
     // Cerrar la lista de contactos cierra la app.
@@ -228,6 +251,25 @@ fn main() -> Result<(), Box<dyn Error>> {
                     app.capturar(&chat, &ruta);
                     let _ = slint::quit_event_loop();
                 }
+            });
+        });
+        t
+    });
+    let _vincular = op.anadir_telegram.then(|| {
+        let debil = Rc::downgrade(&app);
+        let captura = op.captura.clone();
+        let t = Timer::default();
+        t.start(slint::TimerMode::SingleShot, Duration::from_millis(1000), move || {
+            let Some(app) = debil.upgrade() else { return };
+            app.anadir_cuenta(Servicio::Telegram);
+            let Some(ruta) = captura.clone() else { return };
+            let debil = Rc::downgrade(&app);
+            Timer::single_shot(Duration::from_secs(8), move || {
+                let Some(app) = debil.upgrade() else { return };
+                if let Some(v) = app.vinculaciones.borrow().values().next() {
+                    guardar_captura(v.ventana.window(), &ruta);
+                }
+                let _ = slint::quit_event_loop();
             });
         });
         t
@@ -308,7 +350,96 @@ impl App {
                     c.escribiendo(&evento);
                 }
             }
+            Aviso::Anteriores { cuenta, chat, cuantos } => {
+                let c = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
+                if let Some(c) = c {
+                    c.anteriores_recibidos(self, cuantos);
+                }
+            }
+            Aviso::Login { cuenta, estado } => self.cambio_login(&cuenta, estado),
             Aviso::Error { cuenta, texto } => eprintln!("[zumby] {cuenta}: {texto}"),
+        }
+    }
+
+    fn cambio_login(self: &Rc<Self>, cuenta: &str, estado: EstadoLogin) {
+        match estado {
+            // Sin sesión (cuenta nueva o desvinculada desde el móvil): se pide el QR.
+            EstadoLogin::SinVincular => {
+                if let Some(v) = self.mostrar_vinculacion(cuenta, false) {
+                    v.ventana.set_estado("Pidiendo el código…".into());
+                }
+                self.nucleo.vincular(cuenta);
+            }
+            EstadoLogin::Qr(datos) => {
+                if let Some(v) = self.mostrar_vinculacion(cuenta, false) {
+                    v.poner_qr(&datos);
+                }
+            }
+            EstadoLogin::Contrasena { pista, reintento } => {
+                if let Some(v) = self.mostrar_vinculacion(cuenta, false) {
+                    v.pedir_contrasena(pista.as_deref(), reintento);
+                }
+            }
+            EstadoLogin::Vinculada { nombre } => {
+                let ventana = self.vinculaciones.borrow_mut().remove(cuenta);
+                if let Some(v) = ventana {
+                    let _ = v.ventana.hide();
+                }
+                *self.estado.borrow_mut() = format!("{}: {nombre}", nombre_cuenta(cuenta));
+                self.refrescar_chats();
+            }
+        }
+    }
+
+    /// La ventana del QR de la cuenta (la abre si no lo está).
+    fn mostrar_vinculacion(self: &Rc<Self>, cuenta: &str, nueva: bool) -> Option<Rc<Vinculacion>> {
+        if let Some(v) = self.vinculaciones.borrow().get(cuenta) {
+            return Some(v.clone());
+        }
+        match Vinculacion::abrir(self, cuenta, nueva) {
+            Ok(v) => {
+                self.vinculaciones.borrow_mut().insert(cuenta.to_string(), v.clone());
+                Some(v)
+            }
+            Err(e) => {
+                eprintln!("[zumby] no se pudo abrir la ventana de vincular: {e}");
+                None
+            }
+        }
+    }
+
+    /// Añade una cuenta del servicio y abre su ventana de vincular.
+    fn anadir_cuenta(self: &Rc<Self>, servicio: Servicio) {
+        // Una vinculación a la vez.
+        if let Some(v) = self.vinculaciones.borrow().values().next() {
+            let _ = v.ventana.show();
+            return;
+        }
+        let id = cuentas::id_libre(&self.guardadas.borrow(), servicio);
+        let nueva = CuentaGuardada { id: id.clone(), servicio };
+        let descripcion = cuentas::descripcion(&nueva, &carpeta_binarios(), self.mensajes_cada);
+        if !descripcion.binario.exists() {
+            eprintln!("[zumby] falta el módulo {} (cargo build -p zumby-mod-telegram)", descripcion.binario.display());
+            return;
+        }
+        self.guardadas.borrow_mut().push(nueva);
+        cuentas::guardar(&self.datos, &self.guardadas.borrow());
+        if let Err(e) = self.nucleo.anadir_cuenta(descripcion) {
+            eprintln!("[zumby] no se pudo añadir la cuenta {id}: {e}");
+            return;
+        }
+        self.mostrar_vinculacion(&id, true);
+    }
+
+    /// Cierra la ventana del QR. Si la cuenta se acababa de crear, se quita con sus datos.
+    pub fn cancelar_vinculacion(&self, cuenta: &str) {
+        let Some(v) = self.vinculaciones.borrow_mut().remove(cuenta) else { return };
+        let _ = v.ventana.hide();
+        if v.nueva {
+            self.guardadas.borrow_mut().retain(|c| c.id != cuenta);
+            cuentas::guardar(&self.datos, &self.guardadas.borrow());
+            self.nucleo.quitar_cuenta(cuenta, true);
+            self.refrescar_chats();
         }
     }
 
@@ -402,13 +533,7 @@ impl App {
     fn capturar(&self, chat: &str, ruta: &Path) {
         let clave = (CUENTA_PRUEBAS.to_string(), chat.to_string());
         let Some(c) = self.conversaciones.borrow().get(&clave).cloned() else { return };
-        let resultado = c.ventana.window().take_snapshot().map_err(|e| e.to_string()).and_then(|captura| {
-            guardar_png(ruta, captura.width(), captura.height(), captura.as_bytes()).map_err(|e| e.to_string())
-        });
-        match resultado {
-            Ok(()) => eprintln!("[zumby] captura guardada en {}", ruta.display()),
-            Err(e) => eprintln!("[zumby] no se pudo guardar la captura: {e}"),
-        }
+        guardar_captura(c.ventana.window(), ruta);
     }
 }
 
@@ -438,20 +563,12 @@ fn hilo_corrector(corrector: corrector::Corrector) -> mpsc::Sender<PeticionCorre
     tx
 }
 
-/// Nombre de la cuenta para mostrar. Saldrá de los ajustes.
 pub fn nombre_cuenta(cuenta: &str) -> &'static str {
-    match cuenta {
-        CUENTA_PRUEBAS => "Pruebas",
-        _ => "Cuenta",
-    }
+    cuentas::nombre(cuenta)
 }
 
-/// Etiqueta de la cuenta (texto y color). Saldrá de los ajustes (WA·P, TG…).
 pub fn etiqueta_cuenta(cuenta: &str) -> (&'static str, Color) {
-    match cuenta {
-        CUENTA_PRUEBAS => ("FAKE", Color::from_rgb_u8(0x7a, 0x87, 0x97)),
-        _ => ("", Color::from_rgb_u8(0, 0, 0)),
-    }
+    cuentas::etiqueta(cuenta)
 }
 
 /// Abre un enlace en el navegador del sistema. Solo http y https.
@@ -505,9 +622,19 @@ fn registrar_emojis(carpeta: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 /// Los binarios de los módulos se instalan junto al de la app.
-fn ruta_modulo(nombre: &str) -> PathBuf {
-    let carpeta = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)).unwrap_or_default();
-    carpeta.join(format!("{nombre}{}", std::env::consts::EXE_SUFFIX))
+fn carpeta_binarios() -> PathBuf {
+    std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)).unwrap_or_default()
+}
+
+/// Captura de una ventana (`take_snapshot`, sin permisos de grabar la pantalla).
+fn guardar_captura(ventana: &slint::Window, ruta: &Path) {
+    let resultado = ventana.take_snapshot().map_err(|e| e.to_string()).and_then(|captura| {
+        guardar_png(ruta, captura.width(), captura.height(), captura.as_bytes()).map_err(|e| e.to_string())
+    });
+    match resultado {
+        Ok(()) => eprintln!("[zumby] captura guardada en {}", ruta.display()),
+        Err(e) => eprintln!("[zumby] no se pudo guardar la captura: {e}"),
+    }
 }
 
 /// Guarda una imagen RGBA como PNG sin comprimir (solo para las capturas de prueba, sin

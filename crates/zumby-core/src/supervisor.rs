@@ -63,6 +63,8 @@ pub struct ConfigCuenta {
     pub args: Vec<String>,
     /// Carpeta de datos de la cuenta (sesión del protocolo, multimedia).
     pub carpeta_datos: PathBuf,
+    /// Clave para que el módulo cifre su almacén (se le pasa en el saludo, por stdin).
+    pub clave: Option<crate::clave::Clave>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -138,6 +140,11 @@ impl Cuenta {
     }
 
     /// Para el módulo y espera a que la tarea termine.
+    /// Pide que pare sin esperar (el módulo se cierra y la tarea termina sola).
+    pub fn detener(&self) {
+        let _ = self.ordenes.send(Orden::Parar);
+    }
+
     pub async fn parar(self) {
         let _ = self.ordenes.send(Orden::Parar);
         let _ = self.tarea.await;
@@ -243,7 +250,7 @@ async fn sesion(
         Err(e) => return caida(e.to_string()),
     };
     let modulo = Arc::new(modulo);
-    let hola = match modulo.saludar(&config.id, &config.carpeta_datos).await {
+    let hola = match modulo.saludar(&config.id, &config.carpeta_datos, config.clave.as_ref()).await {
         Ok(hola) => hola,
         Err(e @ ModuloError::Version { .. }) => {
             let _ = modulo.parar().await;

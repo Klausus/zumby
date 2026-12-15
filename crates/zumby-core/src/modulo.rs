@@ -110,11 +110,17 @@ impl Modulo {
     }
 
     /// Saludo inicial: intercambia la versión del protocolo y las capacidades.
-    pub async fn saludar(&self, cuenta: &str, carpeta_datos: &Path) -> Result<HelloResult, ModuloError> {
+    pub async fn saludar(
+        &self,
+        cuenta: &str,
+        carpeta_datos: &Path,
+        clave: Option<&crate::clave::Clave>,
+    ) -> Result<HelloResult, ModuloError> {
         let params = HelloParams {
             protocol_version: PROTOCOL_VERSION,
             account_id: cuenta.into(),
             data_dir: carpeta_datos.to_string_lossy().into_owned(),
+            data_key: clave.map(|c| c.hex()),
         };
         let valor = self.llamar(methods::HELLO, serde_json::to_value(params)?).await?;
         let hola: HelloResult = serde_json::from_value(valor)?;

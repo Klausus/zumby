@@ -1,0 +1,664 @@
+//! Módulo de Telegram (CLAUDE.md §4): TDLib con `tdlib-rs`, un proceso por cuenta.
+//!
+//! - Habla el protocolo de Zumby por stdio (una línea JSON por mensaje; los registros, por stderr).
+//! - TDLib guarda su sesión y su caché en la carpeta de datos de la cuenta, cifradas con la clave
+//!   que manda el core en el saludo (`database_encryption_key`).
+//! - Vinculación con QR (§1): `login` pide el código, que llega como eventos `qr_code` (se renueva
+//!   cada poco). Con verificación en dos pasos llega `password_needed` y se contesta con
+//!   `check_password`. Al acabar, `logged_in`.
+//! - `api_id` y `api_hash` (§17): de las variables `ZUMBY_TG_API_ID` y `ZUMBY_TG_API_HASH` al
+//!   compilar o al ejecutar; al desarrollar, de `~/.config/zumby/dev.env`. Nunca se muestran.
+
+mod convertir;
+
+use std::collections::HashMap;
+use std::io::{self, Write};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+use tdlib_rs::{enums, functions, types};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::{mpsc, oneshot};
+use zumby_protocol::{
+    self as proto, Capabilities, ChatKind, ChatSummary, CheckPasswordParams, GetHistoryParams, HelloParams,
+    HelloResult, LoggedInEvent, MarkReadParams, Message, MessageDeletedEvent, MessageEditedEvent, Notification,
+    PROTOCOL_VERSION, PasswordNeededEvent, QrCodeEvent, Response, RpcError, SendTextParams, TypingEvent, events,
+    methods,
+};
+
+/// Chats que se cargan de la lista principal (los más recientes).
+const MAX_CHATS: usize = 200;
+/// Tiempo máximo para que el servidor confirme un mensaje enviado.
+const ESPERA_ENVIO: Duration = Duration::from_secs(60);
+
+#[derive(Clone)]
+struct Salida(Arc<Mutex<io::Stdout>>);
+
+impl Salida {
+    fn escribir(&self, mensaje: &Message) {
+        let linea = proto::encode(mensaje).expect("los mensajes propios siempre se serializan");
+        let mut stdout = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if stdout.write_all(linea.as_bytes()).and_then(|()| stdout.flush()).is_err() {
+            std::process::exit(0);
+        }
+    }
+
+    fn evento(&self, metodo: &str, params: impl serde::Serialize) {
+        let params = serde_json::to_value(params).unwrap_or(Value::Null);
+        self.escribir(&Message::Notification(Notification::new(metodo, params)));
+    }
+}
+
+/// Lo que se sabe de un chat (lo mantienen las actualizaciones de TDLib).
+struct Chat {
+    titulo: String,
+    tipo: ChatKind,
+    no_leidos: i32,
+    /// Vista previa, fecha e id del último mensaje.
+    ultimo: Option<(String, i64, i64)>,
+    /// Posición en la lista principal (0: no está).
+    orden: i64,
+}
+
+#[derive(Default)]
+struct Estado {
+    autorizacion: Option<enums::AuthorizationState>,
+    /// Se ha pedido vincular, pero TDLib aún no estaba listo para dar el QR.
+    quiere_qr: bool,
+    pista_contrasena: Option<String>,
+    yo: Option<i64>,
+    usuarios: HashMap<i64, (String, bool)>,
+    chats: HashMap<i64, Chat>,
+    /// Ya se ha contestado a `list_chats`: los cambios de chats se avisan con `chat_updated`.
+    lista_cargada: bool,
+    /// Envíos esperando la confirmación del servidor (por id temporal).
+    envios: HashMap<i64, oneshot::Sender<Result<types::Message, String>>>,
+    /// Confirmaciones que llegaron antes de que el envío las esperase.
+    confirmados: HashMap<i64, Result<types::Message, String>>,
+}
+
+/// Lo que llega al bucle de actualizaciones.
+enum Entrada {
+    Update(Box<enums::Update>),
+    /// Avisa cuando se han procesado todas las actualizaciones anteriores.
+    Barrera(oneshot::Sender<()>),
+}
+
+struct Modulo {
+    cliente: i32,
+    salida: Salida,
+    estado: Mutex<Estado>,
+    saludo: OnceLock<HelloParams>,
+    entradas: mpsc::UnboundedSender<Entrada>,
+}
+
+impl Modulo {
+    fn estado(&self) -> MutexGuard<'_, Estado> {
+        self.estado.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Espera a que se hayan procesado las actualizaciones que TDLib ha mandado hasta ahora.
+    async fn barrera(&self) {
+        let (tx, rx) = oneshot::channel();
+        if self.entradas.send(Entrada::Barrera(tx)).is_ok() {
+            let _ = rx.await;
+        }
+    }
+}
+
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
+async fn main() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let m = Arc::new(Modulo {
+        cliente: tdlib_rs::create_client(),
+        salida: Salida(Arc::new(Mutex::new(io::stdout()))),
+        estado: Mutex::new(Estado::default()),
+        saludo: OnceLock::new(),
+        entradas: tx.clone(),
+    });
+
+    // TDLib entrega todo por `td_receive`, que bloquea: va en su propio hilo. Las respuestas a
+    // peticiones las reparte `tdlib-rs`; las actualizaciones pasan al bucle de abajo.
+    std::thread::Builder::new()
+        .name("tdlib".into())
+        .spawn(move || {
+            loop {
+                if let Some((update, _)) = tdlib_rs::receive()
+                    && tx.send(Entrada::Update(Box::new(update))).is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .expect("no se pudo crear el hilo de TDLib");
+
+    let actualizaciones = m.clone();
+    tokio::spawn(async move {
+        while let Some(entrada) = rx.recv().await {
+            match entrada {
+                Entrada::Update(u) => atender_update(&actualizaciones, *u),
+                Entrada::Barrera(listo) => {
+                    let _ = listo.send(());
+                }
+            }
+        }
+    });
+
+    let mut lineas = BufReader::new(tokio::io::stdin()).lines();
+    while let Ok(Some(linea)) = lineas.next_line().await {
+        let peticion = match proto::decode(&linea) {
+            Ok(Message::Request(p)) => p,
+            Ok(_) => continue,
+            Err(e) => {
+                eprintln!("[mod-telegram] línea no válida: {e}");
+                continue;
+            }
+        };
+        let m = m.clone();
+        tokio::spawn(async move {
+            let respuesta = match atender(&m, &peticion.method, peticion.params).await {
+                Ok(r) => Response::ok(peticion.id, r),
+                Err(e) => Response::err(peticion.id, e),
+            };
+            m.salida.escribir(&Message::Response(respuesta));
+        });
+    }
+
+    // Sin stdin el core ya no está: se cierra TDLib con orden para no dejar la base a medias.
+    if m.saludo.get().is_some() {
+        let _ = tokio::time::timeout(Duration::from_secs(3), functions::close(m.cliente)).await;
+    }
+    std::process::exit(0);
+}
+
+// ───────────────────────────── Peticiones del core ─────────────────────────────
+
+fn parametros<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, RpcError> {
+    serde_json::from_value(params).map_err(|e| RpcError::new(RpcError::INVALID_PARAMS, e.to_string()))
+}
+
+fn error_td(e: types::Error) -> RpcError {
+    RpcError::new(1000 + i64::from(e.code), format!("Telegram: {} ({})", e.message, e.code))
+}
+
+fn id_numerico(texto: &str) -> Result<i64, RpcError> {
+    texto.parse().map_err(|_| RpcError::new(RpcError::INVALID_PARAMS, format!("id no válido: {texto}")))
+}
+
+async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, RpcError> {
+    match metodo {
+        methods::HELLO => {
+            let hola: HelloParams = parametros(params)?;
+            eprintln!("[mod-telegram] hola, cuenta {} (protocolo v{})", hola.account_id, hola.protocol_version);
+            if m.saludo.set(hola).is_ok() {
+                // La primera petición crea el cliente de TDLib, que pide sus parámetros
+                // (`authorizationStateWaitTdlibParameters`).
+                let _ = functions::set_log_verbosity_level(1, m.cliente).await;
+            }
+            Ok(json!(HelloResult {
+                protocol_version: PROTOCOL_VERSION,
+                module: "telegram".into(),
+                module_version: env!("CARGO_PKG_VERSION").into(),
+                capabilities: capacidades(),
+            }))
+        }
+        methods::GET_CAPABILITIES => Ok(json!(capacidades())),
+        methods::LOGIN => {
+            let estado = m.estado().autorizacion.clone();
+            match estado {
+                Some(enums::AuthorizationState::WaitPhoneNumber) => pedir_qr(m).await?,
+                Some(enums::AuthorizationState::WaitOtherDeviceConfirmation(c)) => {
+                    m.salida.evento(events::QR_CODE, QrCodeEvent { data: c.link });
+                }
+                Some(enums::AuthorizationState::Ready) => avisar_vinculada(m.clone()).await,
+                _ => m.estado().quiere_qr = true,
+            }
+            Ok(Value::Null)
+        }
+        methods::CHECK_PASSWORD => {
+            let p: CheckPasswordParams = parametros(params)?;
+            if let Err(e) = functions::check_authentication_password(p.password, m.cliente).await {
+                let hint = m.estado().pista_contrasena.clone();
+                m.salida.evento(events::PASSWORD_NEEDED, PasswordNeededEvent { hint, retry: true });
+                return Err(error_td(e));
+            }
+            Ok(Value::Null)
+        }
+        methods::LOGOUT => {
+            functions::log_out(m.cliente).await.map_err(error_td)?;
+            Ok(Value::Null)
+        }
+        methods::LIST_CHATS => Ok(json!(lista_chats(m).await?)),
+        methods::GET_HISTORY => {
+            let p: GetHistoryParams = parametros(params)?;
+            Ok(json!(historial(m, &p).await?))
+        }
+        methods::SEND_TEXT => {
+            let p: SendTextParams = parametros(params)?;
+            Ok(json!(enviar_texto(m, &p).await?))
+        }
+        methods::MARK_READ => {
+            let p: MarkReadParams = parametros(params)?;
+            let chat = id_numerico(&p.chat_id)?;
+            let id = match p.message_id {
+                Some(id) => Some(id_numerico(&id)?),
+                None => m.estado().chats.get(&chat).and_then(|c| c.ultimo.as_ref().map(|u| u.2)),
+            };
+            if let Some(id) = id {
+                functions::view_messages(chat, vec![id], None, true, m.cliente).await.map_err(error_td)?;
+            }
+            Ok(Value::Null)
+        }
+        methods::SET_TYPING => Ok(Value::Null),
+        otro => Err(RpcError::method_not_found(otro)),
+    }
+}
+
+fn capacidades() -> Capabilities {
+    Capabilities { qr_login: true, typing: true, ..Capabilities::default() }
+}
+
+async fn pedir_qr(m: &Modulo) -> Result<(), RpcError> {
+    m.estado().quiere_qr = false;
+    functions::request_qr_code_authentication(Vec::new(), m.cliente).await.map_err(error_td)
+}
+
+/// Carga la lista principal de chats y devuelve los más recientes.
+async fn lista_chats(m: &Arc<Modulo>) -> Result<Vec<ChatSummary>, RpcError> {
+    for _ in 0..10 {
+        match functions::load_chats(Some(enums::ChatList::Main), 100, m.cliente).await {
+            Ok(()) => {
+                m.barrera().await;
+                if m.estado().chats.values().filter(|c| c.orden > 0).count() >= MAX_CHATS {
+                    break;
+                }
+            }
+            // 404: ya están todos.
+            Err(e) if e.code == 404 => break,
+            Err(e) => return Err(error_td(e)),
+        }
+    }
+    m.barrera().await;
+    let mut estado = m.estado();
+    estado.lista_cargada = true;
+    let mut chats: Vec<(&i64, &Chat)> = estado.chats.iter().filter(|(_, c)| c.orden > 0).collect();
+    chats.sort_by_key(|(_, c)| std::cmp::Reverse(c.orden));
+    Ok(chats.into_iter().take(MAX_CHATS).map(|(id, c)| resumen(*id, c)).collect())
+}
+
+fn resumen(id: i64, c: &Chat) -> ChatSummary {
+    ChatSummary {
+        id: id.to_string(),
+        title: c.titulo.clone(),
+        kind: c.tipo,
+        unread: c.no_leidos.max(0) as u32,
+        last_message: c.ultimo.as_ref().map(|u| u.0.clone()),
+        last_activity: c.ultimo.as_ref().map(|u| u.1),
+    }
+}
+
+/// Los `limit` mensajes anteriores a `before` (o los últimos), en orden cronológico.
+async fn historial(m: &Arc<Modulo>, p: &GetHistoryParams) -> Result<Vec<proto::ChatMessage>, RpcError> {
+    let chat = id_numerico(&p.chat_id)?;
+    let mut desde = match &p.before {
+        Some(id) => id_numerico(id)?,
+        None => 0,
+    };
+    let limite = p.limit.clamp(1, 100) as usize;
+    let mut mensajes: Vec<types::Message> = Vec::new();
+    // TDLib devuelve lo que tiene a mano (a veces un solo mensaje): se repite hasta tener bastantes.
+    for _ in 0..8 {
+        if mensajes.len() >= limite {
+            break;
+        }
+        let faltan = (limite - mensajes.len()) as i32;
+        let enums::Messages::Messages(pagina) =
+            functions::get_chat_history(chat, desde, 0, faltan, false, m.cliente).await.map_err(error_td)?;
+        let nuevos: Vec<types::Message> = pagina.messages.into_iter().flatten().collect();
+        let Some(ultimo) = nuevos.last() else { break };
+        desde = ultimo.id;
+        mensajes.extend(nuevos);
+    }
+    mensajes.reverse();
+    let estado = m.estado();
+    Ok(mensajes.iter().map(|msg| convertir::mensaje(msg, |r| remitente(&estado, r))).collect())
+}
+
+async fn enviar_texto(m: &Arc<Modulo>, p: &SendTextParams) -> Result<proto::ChatMessage, RpcError> {
+    let chat = id_numerico(&p.chat_id)?;
+    let contenido = enums::InputMessageContent::InputMessageText(types::InputMessageText {
+        text: convertir::texto_tdlib(&p.text),
+        link_preview_options: None,
+        clear_draft: true,
+    });
+    let enums::Message::Message(temporal) =
+        functions::send_message(chat, None, None, None, contenido, m.cliente).await.map_err(error_td)?;
+
+    // El mensaje queda «enviándose» con un id temporal; el definitivo llega con
+    // `updateMessageSendSucceeded`. Se espera para no guardar el mismo mensaje con dos ids.
+    let rx = {
+        let mut estado = m.estado();
+        match estado.confirmados.remove(&temporal.id) {
+            Some(r) => Err(r),
+            None => {
+                let (tx, rx) = oneshot::channel();
+                estado.envios.insert(temporal.id, tx);
+                Ok(rx)
+            }
+        }
+    };
+    let resultado = match rx {
+        Err(ya) => ya,
+        Ok(rx) => match tokio::time::timeout(ESPERA_ENVIO, rx).await {
+            Ok(Ok(r)) => r,
+            _ => {
+                m.estado().envios.remove(&temporal.id);
+                Err("el servidor no ha confirmado el envío".into())
+            }
+        },
+    };
+    let enviado = resultado.map_err(|e| RpcError::new(1000, format!("Telegram: {e}")))?;
+    let estado = m.estado();
+    Ok(convertir::mensaje(&enviado, |r| remitente(&estado, r)))
+}
+
+fn remitente(estado: &Estado, r: &enums::MessageSender) -> (String, Option<String>) {
+    match r {
+        enums::MessageSender::User(u) => {
+            (u.user_id.to_string(), estado.usuarios.get(&u.user_id).map(|(nombre, _)| nombre.clone()))
+        }
+        enums::MessageSender::Chat(c) => {
+            (c.chat_id.to_string(), estado.chats.get(&c.chat_id).map(|chat| chat.titulo.clone()))
+        }
+    }
+}
+
+// ───────────────────────────── Actualizaciones de TDLib ─────────────────────────────
+
+fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
+    use enums::Update as U;
+    match update {
+        U::AuthorizationState(a) => cambio_autorizacion(m, a.authorization_state),
+        U::User(u) => {
+            let u = u.user;
+            let nombre = format!("{} {}", u.first_name, u.last_name).trim().to_string();
+            let nombre = if nombre.is_empty() { "Cuenta eliminada".to_string() } else { nombre };
+            let bot = matches!(u.r#type, enums::UserType::Bot(_));
+            m.estado().usuarios.insert(u.id, (nombre, bot));
+        }
+        U::NewChat(n) => {
+            let c = n.chat;
+            let mut estado = m.estado();
+            let tipo = match &c.r#type {
+                enums::ChatType::Private(p) if estado.usuarios.get(&p.user_id).is_some_and(|u| u.1) => ChatKind::Bot,
+                enums::ChatType::Private(_) | enums::ChatType::Secret(_) => ChatKind::Direct,
+                enums::ChatType::BasicGroup(_) => ChatKind::Group,
+                enums::ChatType::Supergroup(s) if s.is_channel => ChatKind::Channel,
+                enums::ChatType::Supergroup(_) => ChatKind::Group,
+            };
+            let chat = Chat {
+                titulo: c.title,
+                tipo,
+                no_leidos: c.unread_count,
+                ultimo: c.last_message.as_ref().map(ultimo_de),
+                orden: orden_principal(&c.positions).unwrap_or(0),
+            };
+            estado.chats.insert(c.id, chat);
+        }
+        U::ChatTitle(t) => cambio_chat(m, t.chat_id, |c| c.titulo = t.title),
+        U::ChatLastMessage(u) => cambio_chat(m, u.chat_id, |c| {
+            c.ultimo = u.last_message.as_ref().map(ultimo_de);
+            if let Some(orden) = orden_principal(&u.positions) {
+                c.orden = orden;
+            }
+        }),
+        U::ChatPosition(p) => {
+            if matches!(p.position.list, enums::ChatList::Main)
+                && let Some(c) = m.estado().chats.get_mut(&p.chat_id)
+            {
+                c.orden = p.position.order;
+            }
+        }
+        U::ChatReadInbox(r) => cambio_chat(m, r.chat_id, |c| c.no_leidos = r.unread_count),
+        U::NewMessage(n) => {
+            // Los propios que se están enviando llegan al confirmarse (`MessageSendSucceeded`).
+            if n.message.sending_state.is_some() || !autorizado(m) {
+                return;
+            }
+            let mensaje = {
+                let estado = m.estado();
+                convertir::mensaje(&n.message, |r| remitente(&estado, r))
+            };
+            m.salida.evento(events::MESSAGE, mensaje);
+        }
+        U::MessageSendSucceeded(s) => confirmar_envio(m, s.old_message_id, Ok(s.message)),
+        U::MessageSendFailed(f) => confirmar_envio(m, f.old_message_id, Err(f.error.message)),
+        U::MessageContent(c) => {
+            let evento = MessageEditedEvent {
+                chat_id: c.chat_id.to_string(),
+                message_id: c.message_id.to_string(),
+                content: convertir::contenido(&c.new_content),
+                edit_date: ahora(),
+            };
+            m.salida.evento(events::MESSAGE_EDITED, evento);
+        }
+        U::DeleteMessages(d) if d.is_permanent && !d.from_cache => {
+            let evento = MessageDeletedEvent {
+                chat_id: d.chat_id.to_string(),
+                message_ids: d.message_ids.iter().map(i64::to_string).collect(),
+            };
+            m.salida.evento(events::MESSAGE_DELETED, evento);
+        }
+        U::ChatAction(a) => {
+            let escribiendo = match a.action {
+                enums::ChatAction::Typing => true,
+                enums::ChatAction::Cancel => false,
+                _ => return,
+            };
+            let (sender_id, sender_name) = remitente(&m.estado(), &a.sender_id);
+            let evento = TypingEvent { chat_id: a.chat_id.to_string(), sender_id, sender_name, typing: escribiendo };
+            m.salida.evento(events::TYPING, evento);
+        }
+        _ => {}
+    }
+}
+
+fn autorizado(m: &Modulo) -> bool {
+    matches!(m.estado().autorizacion, Some(enums::AuthorizationState::Ready))
+}
+
+fn ultimo_de(msg: &types::Message) -> (String, i64, i64) {
+    (convertir::vista_previa(&convertir::contenido(&msg.content)), i64::from(msg.date), msg.id)
+}
+
+fn orden_principal(posiciones: &[types::ChatPosition]) -> Option<i64> {
+    posiciones.iter().find(|p| matches!(p.list, enums::ChatList::Main)).map(|p| p.order)
+}
+
+/// Cambia un chat y, si la lista ya se ha mandado, avisa al core.
+fn cambio_chat(m: &Modulo, id: i64, cambio: impl FnOnce(&mut Chat)) {
+    let aviso = {
+        let mut estado = m.estado();
+        let cargada = estado.lista_cargada;
+        let Some(chat) = estado.chats.get_mut(&id) else { return };
+        cambio(chat);
+        (cargada && chat.orden > 0).then(|| resumen(id, chat))
+    };
+    if let Some(resumen) = aviso {
+        m.salida.evento(events::CHAT_UPDATED, resumen);
+    }
+}
+
+fn confirmar_envio(m: &Modulo, temporal: i64, resultado: Result<types::Message, String>) {
+    let mut estado = m.estado();
+    match estado.envios.remove(&temporal) {
+        Some(tx) => {
+            let _ = tx.send(resultado);
+        }
+        None => {
+            estado.confirmados.insert(temporal, resultado);
+        }
+    }
+}
+
+fn cambio_autorizacion(m: &Arc<Modulo>, a: enums::AuthorizationState) {
+    use enums::AuthorizationState as A;
+    m.estado().autorizacion = Some(a.clone());
+    match a {
+        A::WaitTdlibParameters => {
+            let m = m.clone();
+            tokio::spawn(async move {
+                if let Err(e) = poner_parametros(&m).await {
+                    eprintln!("[mod-telegram] {e}");
+                    // Sin parámetros no hay nada que hacer: el supervisor lo verá caer.
+                    std::process::exit(2);
+                }
+            });
+        }
+        A::WaitPhoneNumber => {
+            m.salida.evento(events::LOGGED_OUT, json!({}));
+            if m.estado().quiere_qr {
+                let m = m.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = pedir_qr(&m).await {
+                        eprintln!("[mod-telegram] no se pudo pedir el QR: {}", e.message);
+                    }
+                });
+            }
+        }
+        A::WaitOtherDeviceConfirmation(c) => m.salida.evento(events::QR_CODE, QrCodeEvent { data: c.link }),
+        A::WaitPassword(p) => {
+            let hint = (!p.password_hint.is_empty()).then_some(p.password_hint);
+            m.estado().pista_contrasena = hint.clone();
+            m.salida.evento(events::PASSWORD_NEEDED, PasswordNeededEvent { hint, retry: false });
+        }
+        A::Ready => {
+            tokio::spawn(avisar_vinculada(m.clone()));
+        }
+        A::WaitCode(_) | A::WaitEmailAddress(_) | A::WaitEmailCode(_) | A::WaitRegistration(_) => {
+            eprintln!("[mod-telegram] Telegram pide un paso que Zumby aún no soporta (código o correo)");
+        }
+        A::Closed => {
+            // Tras desvincular (o un cierre de TDLib) se termina: el supervisor arranca un
+            // proceso nuevo, que empezará sin sesión.
+            eprintln!("[mod-telegram] TDLib cerrado");
+            std::process::exit(0);
+        }
+        _ => {}
+    }
+}
+
+async fn avisar_vinculada(m: Arc<Modulo>) {
+    match functions::get_me(m.cliente).await {
+        Ok(enums::User::User(yo)) => {
+            m.estado().yo = Some(yo.id);
+            let nombre = format!("{} {}", yo.first_name, yo.last_name).trim().to_string();
+            m.salida.evento(events::LOGGED_IN, LoggedInEvent { display_name: nombre });
+        }
+        Err(e) => eprintln!("[mod-telegram] getMe: {}", e.message),
+    }
+}
+
+async fn poner_parametros(m: &Modulo) -> Result<(), String> {
+    let saludo = m.saludo.get().ok_or("TDLib pide parámetros antes del saludo")?;
+    let (api_id, api_hash) = credenciales()?;
+    let carpeta = std::path::Path::new(&saludo.data_dir);
+    let clave = match &saludo.data_key {
+        Some(hex) => base64(&hex_a_bytes(hex).ok_or("la clave de datos no es válida")?),
+        None => String::new(),
+    };
+    functions::set_tdlib_parameters(
+        false,
+        carpeta.join("tdlib").to_string_lossy().into_owned(),
+        carpeta.join("archivos").to_string_lossy().into_owned(),
+        clave,
+        true,
+        true,
+        true,
+        false,
+        api_id,
+        api_hash,
+        "es".into(),
+        "Zumby".into(),
+        std::env::consts::OS.into(),
+        env!("CARGO_PKG_VERSION").into(),
+        m.cliente,
+    )
+    .await
+    .map_err(|e| format!("setTdlibParameters: {}", e.message))
+}
+
+// ───────────────────────────── Utilidades ─────────────────────────────
+
+/// `api_id` y `api_hash`: de la compilación, del entorno o del fichero de desarrollo.
+fn credenciales() -> Result<(i32, String), String> {
+    let mut id = option_env!("ZUMBY_TG_API_ID").map(String::from).or_else(|| std::env::var("ZUMBY_TG_API_ID").ok());
+    let mut hash =
+        option_env!("ZUMBY_TG_API_HASH").map(String::from).or_else(|| std::env::var("ZUMBY_TG_API_HASH").ok());
+    if (id.is_none() || hash.is_none())
+        && let Some(home) = std::env::var_os("HOME")
+        && let Ok(texto) = std::fs::read_to_string(std::path::Path::new(&home).join(".config/zumby/dev.env"))
+    {
+        for linea in texto.lines() {
+            let linea = linea.trim().trim_start_matches("export ").trim();
+            let Some((clave, valor)) = linea.split_once('=') else { continue };
+            let valor = valor.trim().trim_matches('"').trim_matches('\'').to_string();
+            match clave.trim() {
+                "ZUMBY_TG_API_ID" if id.is_none() => id = Some(valor),
+                "ZUMBY_TG_API_HASH" if hash.is_none() => hash = Some(valor),
+                _ => {}
+            }
+        }
+    }
+    let id = id.and_then(|i| i.trim().parse().ok()).ok_or("falta ZUMBY_TG_API_ID (o no es un número)")?;
+    let hash = hash.filter(|h| !h.trim().is_empty()).ok_or("falta ZUMBY_TG_API_HASH")?;
+    Ok((id, hash))
+}
+
+fn hex_a_bytes(hex: &str) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) || !hex.is_ascii() {
+        return None;
+    }
+    (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok()).collect()
+}
+
+/// Base64 estándar con relleno (así van los `bytes` en el JSON de TDLib).
+fn base64(bytes: &[u8]) -> String {
+    const ALFABETO: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut texto = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for trozo in bytes.chunks(3) {
+        let n = (u32::from(trozo[0]) << 16)
+            | (u32::from(*trozo.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*trozo.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= trozo.len() {
+                texto.push(ALFABETO[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                texto.push('=');
+            }
+        }
+    }
+    texto
+}
+
+fn ahora() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_y_hex() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(hex_a_bytes("00ff10"), Some(vec![0, 255, 16]));
+        assert_eq!(hex_a_bytes("0"), None);
+        assert_eq!(hex_a_bytes("zz"), None);
+    }
+}

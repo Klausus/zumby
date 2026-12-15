@@ -1,0 +1,313 @@
+//! Conversión entre los tipos de TDLib y el modelo común de Zumby (CLAUDE.md §3).
+//!
+//! - Los desplazamientos de las entidades ya vienen en UTF-16 en los dos lados: se copian.
+//! - `messageAnimatedEmoji` (un emoji suelto con animación, p. ej. 📳) se convierte en texto,
+//!   para que el core detecte los zumbidos igual que con `messageText` (§8).
+//! - La multimedia viaja como `MediaFile` con el id de fichero de TDLib; la ruta solo si ya está
+//!   descargada (nunca bytes, §3).
+
+use tdlib_rs::{enums, types};
+use zumby_protocol::{ChatMessage, EntityKind, FormattedText, MediaFile, MessageContent, TextEntity};
+
+/// Un mensaje de TDLib en el modelo común. `remitente` da el id y el nombre de quien lo envía.
+pub fn mensaje(
+    m: &types::Message,
+    remitente: impl Fn(&enums::MessageSender) -> (String, Option<String>),
+) -> ChatMessage {
+    let (sender_id, sender_name) = remitente(&m.sender_id);
+    ChatMessage {
+        id: m.id.to_string(),
+        chat_id: m.chat_id.to_string(),
+        sender_id,
+        sender_name,
+        outgoing: m.is_outgoing,
+        date: i64::from(m.date),
+        edit_date: (m.edit_date > 0).then_some(i64::from(m.edit_date)),
+        reply_to: match &m.reply_to {
+            Some(enums::MessageReplyTo::Message(r)) if r.message_id != 0 => Some(r.message_id.to_string()),
+            _ => None,
+        },
+        forwarded: m.forward_info.is_some(),
+        content: contenido(&m.content),
+    }
+}
+
+pub fn contenido(c: &enums::MessageContent) -> MessageContent {
+    use enums::MessageContent as C;
+    match c {
+        C::MessageText(t) => MessageContent::Text { text: texto(&t.text) },
+        C::MessageAnimatedEmoji(e) => MessageContent::Text { text: FormattedText::plain(e.emoji.clone()) },
+        C::MessagePhoto(p) => {
+            // El tamaño más grande es el último.
+            let file = p.photo.sizes.last().map_or_else(MediaFile::default, |t| MediaFile {
+                width: positivo(t.width),
+                height: positivo(t.height),
+                mime: Some("image/jpeg".into()),
+                ..archivo(&t.photo)
+            });
+            MessageContent::Photo { file, caption: texto(&p.caption) }
+        }
+        C::MessageVideo(v) => MessageContent::Video {
+            file: MediaFile {
+                mime: no_vacio(&v.video.mime_type),
+                width: positivo(v.video.width),
+                height: positivo(v.video.height),
+                file_name: no_vacio(&v.video.file_name),
+                ..archivo(&v.video.video)
+            },
+            caption: texto(&v.caption),
+            duration: v.video.duration.max(0) as u32,
+        },
+        // Los GIF de Telegram son vídeos MP4 sin sonido.
+        C::MessageAnimation(a) => MessageContent::Video {
+            file: MediaFile {
+                mime: no_vacio(&a.animation.mime_type),
+                width: positivo(a.animation.width),
+                height: positivo(a.animation.height),
+                file_name: no_vacio(&a.animation.file_name),
+                ..archivo(&a.animation.animation)
+            },
+            caption: texto(&a.caption),
+            duration: a.animation.duration.max(0) as u32,
+        },
+        C::MessageVideoNote(v) => MessageContent::Video {
+            file: MediaFile {
+                width: positivo(v.video_note.length),
+                height: positivo(v.video_note.length),
+                mime: Some("video/mp4".into()),
+                ..archivo(&v.video_note.video)
+            },
+            caption: FormattedText::default(),
+            duration: v.video_note.duration.max(0) as u32,
+        },
+        C::MessageVoiceNote(v) => MessageContent::Voice {
+            file: MediaFile { mime: no_vacio(&v.voice_note.mime_type), ..archivo(&v.voice_note.voice) },
+            duration: v.voice_note.duration.max(0) as u32,
+        },
+        C::MessageAudio(a) => MessageContent::Audio {
+            file: MediaFile {
+                mime: no_vacio(&a.audio.mime_type),
+                file_name: no_vacio(&a.audio.file_name),
+                ..archivo(&a.audio.audio)
+            },
+            duration: a.audio.duration.max(0) as u32,
+            title: match (no_vacio(&a.audio.performer), no_vacio(&a.audio.title)) {
+                (Some(p), Some(t)) => Some(format!("{p} – {t}")),
+                (p, t) => t.or(p),
+            },
+        },
+        C::MessageDocument(d) => MessageContent::Document {
+            file: MediaFile {
+                mime: no_vacio(&d.document.mime_type),
+                file_name: no_vacio(&d.document.file_name),
+                ..archivo(&d.document.document)
+            },
+            caption: texto(&d.caption),
+        },
+        C::MessageSticker(s) => MessageContent::Sticker {
+            file: MediaFile {
+                width: positivo(s.sticker.width),
+                height: positivo(s.sticker.height),
+                ..archivo(&s.sticker.sticker)
+            },
+            emoji: no_vacio(&s.sticker.emoji),
+        },
+        otro => MessageContent::Unsupported { description: descripcion(otro) },
+    }
+}
+
+/// Texto para lo que todavía no se dibuja (mensajes de servicio, encuestas…).
+fn descripcion(c: &enums::MessageContent) -> String {
+    use enums::MessageContent as C;
+    match c {
+        C::MessageLocation(_) | C::MessageVenue(_) => "📍 Ubicación".into(),
+        C::MessageContact(c) => format!("👤 Contacto: {} {}", c.contact.first_name, c.contact.last_name).trim().into(),
+        C::MessagePoll(_) => "📊 Encuesta".into(),
+        C::MessageDice(d) => d.emoji.clone(),
+        C::MessageCall(_) => "📞 Llamada".into(),
+        C::MessageChatAddMembers(_) | C::MessageChatJoinByLink | C::MessageChatJoinByRequest => {
+            "Se ha unido al grupo".into()
+        }
+        C::MessageChatDeleteMember(_) => "Ha salido del grupo".into(),
+        C::MessageChatChangeTitle(t) => format!("Ha cambiado el nombre a «{}»", t.title),
+        C::MessageChatChangePhoto(_) => "Ha cambiado la foto".into(),
+        C::MessageBasicGroupChatCreate(_) | C::MessageSupergroupChatCreate(_) => "Ha creado el grupo".into(),
+        C::MessagePinMessage(_) => "Ha fijado un mensaje".into(),
+        C::MessageExpiredPhoto | C::MessageExpiredVideo => "La foto o el vídeo ha caducado".into(),
+        C::MessageStory(_) => "Historia".into(),
+        _ => "Mensaje que Zumby todavía no sabe mostrar".into(),
+    }
+}
+
+/// Texto que se ve en la lista de chats para el último mensaje.
+pub fn vista_previa(c: &MessageContent) -> String {
+    let con = |icono: &str, texto: &FormattedText| {
+        if texto.text.is_empty() { icono.to_string() } else { format!("{icono} {}", texto.text) }
+    };
+    match c {
+        MessageContent::Text { text } => text.text.clone(),
+        MessageContent::Photo { caption, .. } => con("📷 Foto", caption),
+        MessageContent::Video { caption, .. } => con("🎬 Vídeo", caption),
+        MessageContent::Voice { .. } => "🎤 Nota de voz".into(),
+        MessageContent::Audio { title, .. } => format!("🎵 {}", title.as_deref().unwrap_or("Audio")),
+        MessageContent::Document { file, caption } => {
+            con(&format!("📄 {}", file.file_name.as_deref().unwrap_or("Documento")), caption)
+        }
+        MessageContent::Sticker { emoji, .. } => format!("{} Sticker", emoji.as_deref().unwrap_or("")).trim().into(),
+        MessageContent::Unsupported { description } => description.clone(),
+    }
+}
+
+fn archivo(f: &types::File) -> MediaFile {
+    let tamano = if f.size > 0 { f.size } else { f.expected_size };
+    MediaFile {
+        id: f.id.to_string(),
+        path: (f.local.is_downloading_completed && !f.local.path.is_empty()).then(|| f.local.path.clone()),
+        size: (tamano > 0).then_some(tamano as u64),
+        ..MediaFile::default()
+    }
+}
+
+fn positivo(n: i32) -> Option<u32> {
+    (n > 0).then_some(n as u32)
+}
+
+fn no_vacio(s: &str) -> Option<String> {
+    (!s.trim().is_empty()).then(|| s.to_string())
+}
+
+/// Texto con entidades de TDLib → modelo común.
+pub fn texto(t: &types::FormattedText) -> FormattedText {
+    use enums::TextEntityType as T;
+    let entities = t
+        .entities
+        .iter()
+        .filter_map(|e| {
+            let kind = match &e.r#type {
+                T::Bold => EntityKind::Bold,
+                T::Italic => EntityKind::Italic,
+                T::Underline => EntityKind::Underline,
+                T::Strikethrough => EntityKind::Strikethrough,
+                T::Spoiler => EntityKind::Spoiler,
+                T::Code => EntityKind::Code,
+                T::Pre => EntityKind::Pre { language: None },
+                T::PreCode(p) => EntityKind::Pre { language: no_vacio(&p.language) },
+                T::TextUrl(u) => EntityKind::TextUrl { url: u.url.clone() },
+                // Un enlace escrito tal cual: la dirección es el propio texto.
+                T::Url => EntityKind::TextUrl { url: subcadena_utf16(&t.text, e.offset, e.length)? },
+                T::Mention | T::MentionName(_) => EntityKind::Mention,
+                T::BlockQuote | T::ExpandableBlockQuote => EntityKind::Quote,
+                _ => return None,
+            };
+            Some(TextEntity { offset: e.offset.max(0) as u32, length: e.length.max(0) as u32, kind })
+        })
+        .collect();
+    FormattedText { text: t.text.clone(), entities }
+}
+
+/// Modelo común → texto con entidades de TDLib (para enviar).
+pub fn texto_tdlib(t: &FormattedText) -> types::FormattedText {
+    use enums::TextEntityType as T;
+    let entities = t
+        .entities
+        .iter()
+        .filter_map(|e| {
+            let r#type = match &e.kind {
+                EntityKind::Bold => T::Bold,
+                EntityKind::Italic => T::Italic,
+                EntityKind::Underline => T::Underline,
+                EntityKind::Strikethrough => T::Strikethrough,
+                EntityKind::Spoiler => T::Spoiler,
+                EntityKind::Code => T::Code,
+                EntityKind::Pre { language: None } => T::Pre,
+                EntityKind::Pre { language: Some(l) } => {
+                    T::PreCode(types::TextEntityTypePreCode { language: l.clone() })
+                }
+                EntityKind::TextUrl { url } => T::TextUrl(types::TextEntityTypeTextUrl { url: url.clone() }),
+                EntityKind::Quote => T::BlockQuote,
+                // Las menciones por @nombre las detecta el servidor.
+                EntityKind::Mention => return None,
+            };
+            Some(types::TextEntity { offset: e.offset as i32, length: e.length as i32, r#type })
+        })
+        .collect();
+    types::FormattedText { text: t.text.clone(), entities }
+}
+
+/// El trozo de `texto` entre `inicio` y `inicio + largo`, contados en unidades UTF-16.
+fn subcadena_utf16(texto: &str, inicio: i32, largo: i32) -> Option<String> {
+    let unidades: Vec<u16> = texto.encode_utf16().collect();
+    let desde = usize::try_from(inicio).ok()?;
+    let hasta = desde.checked_add(usize::try_from(largo).ok()?)?;
+    String::from_utf16(unidades.get(desde..hasta)?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn de_json(v: serde_json::Value) -> enums::MessageContent {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn texto_con_entidades_y_enlace_tras_emoji() {
+        // "😀 mira https://x.es" — el emoji ocupa 2 unidades UTF-16.
+        let t: types::FormattedText = serde_json::from_value(json!({
+            "text": "😀 mira https://x.es",
+            "entities": [
+                { "offset": 3, "length": 4, "type": { "@type": "textEntityTypeBold" } },
+                { "offset": 8, "length": 12, "type": { "@type": "textEntityTypeUrl" } },
+                { "offset": 0, "length": 2, "type": { "@type": "textEntityTypeHashtag" } }
+            ]
+        }))
+        .unwrap();
+        let comun = texto(&t);
+        assert_eq!(comun.entities.len(), 2, "el hashtag no tiene equivalente");
+        assert_eq!(comun.entities[0].kind, EntityKind::Bold);
+        assert_eq!(comun.entities[1].kind, EntityKind::TextUrl { url: "https://x.es".into() });
+        assert_eq!(texto_tdlib(&comun).entities.len(), 2);
+    }
+
+    #[test]
+    fn emoji_animado_es_texto_para_detectar_zumbidos() {
+        let c = de_json(json!({
+            "@type": "messageAnimatedEmoji",
+            "emoji": "📳",
+            "animated_emoji": { "sticker_width": 0, "sticker_height": 0, "fitzpatrick_type": 0 }
+        }));
+        assert_eq!(contenido(&c), MessageContent::Text { text: FormattedText::plain("📳") });
+    }
+
+    #[test]
+    fn documento_sin_descargar_y_servicio() {
+        let c = de_json(json!({
+            "@type": "messageDocument",
+            "document": {
+                "file_name": "factura.pdf", "mime_type": "application/pdf",
+                "document": { "id": 7, "size": 1234, "expected_size": 1234,
+                    "local": { "path": "", "can_be_downloaded": true, "can_be_deleted": false,
+                        "is_downloading_active": false, "is_downloading_completed": false,
+                        "download_offset": 0, "downloaded_prefix_size": 0, "downloaded_size": 0 },
+                    "remote": { "id": "x", "unique_id": "y", "is_uploading_active": false,
+                        "is_uploading_completed": true, "uploaded_size": 1234 } }
+            },
+            "caption": { "text": "", "entities": [] }
+        }));
+        let MessageContent::Document { file, .. } = contenido(&c) else { panic!("no es un documento") };
+        assert_eq!((file.id.as_str(), file.path, file.size), ("7", None, Some(1234)));
+        assert_eq!(file.file_name.as_deref(), Some("factura.pdf"));
+        assert_eq!(vista_previa(&contenido(&c)), "📄 factura.pdf");
+
+        let fijado = de_json(json!({ "@type": "messagePinMessage", "message_id": 5 }));
+        assert_eq!(vista_previa(&contenido(&fijado)), "Ha fijado un mensaje");
+    }
+
+    #[test]
+    fn subcadenas_fuera_de_rango() {
+        assert_eq!(subcadena_utf16("hola", 1, 2).as_deref(), Some("ol"));
+        assert_eq!(subcadena_utf16("hola", 3, 5), None);
+        assert_eq!(subcadena_utf16("hola", -1, 2), None);
+    }
+}

@@ -1,0 +1,146 @@
+// Vincular una cuenta con el QR (provisional; el diseño final es docs/mockup/VincularCuenta.dc.html,
+// fase 3).
+
+import { Button, LineEdit, Palette } from "std-widgets.slint";
+
+export component VentanaVincular inherits Window {
+    title: "Zumby · Vincular " + root.servicio;
+    width: 420px;
+    height: 560px;
+    background: #ffffff;
+    default-font-family: "Segoe UI";
+    default-font-size: 13px;
+
+    in property <string> servicio: "Telegram";
+    in property <image> qr;
+    in property <bool> hay-qr;
+    // Mensaje de estado (esperando, error…).
+    in property <string> estado: "Preparando…";
+    in property <bool> pide-contrasena;
+    in property <string> pista;
+    callback enviar-contrasena(string);
+    callback cancelar();
+
+    init => {
+        Palette.color-scheme = ColorScheme.light;
+    }
+
+    VerticalLayout {
+        Rectangle {
+            height: 34px;
+            background: @linear-gradient(180deg, #f5f9fe 0%, #d6e4f5 100%);
+            Text {
+                x: 12px;
+                text: "Añadir cuenta de " + root.servicio;
+                font-weight: 600;
+                color: #16406f;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: #b5cbe6;
+        }
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+            alignment: start;
+
+            if !root.pide-contrasena: VerticalLayout {
+                spacing: 14px;
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 232px;
+                        height: 232px;
+                        border-width: 1px;
+                        border-color: #b5cbe6;
+                        border-radius: 6px;
+                        background: #ffffff;
+                        if root.hay-qr: Image {
+                            width: 216px;
+                            height: 216px;
+                            source: root.qr;
+                            image-rendering: pixelated;
+                        }
+                        if !root.hay-qr: Text {
+                            text: "Generando el código…";
+                            color: #5b6b7f;
+                        }
+                    }
+                }
+
+                Text {
+                    text: "1. Abre Telegram en el móvil.\n2. Ve a Ajustes › Dispositivos › Vincular un dispositivo.\n3. Apunta el móvil a este código.";
+                    color: #23324a;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    text: "El código se renueva solo cada pocos segundos.";
+                    color: #5b6b7f;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.pide-contrasena: VerticalLayout {
+                spacing: 10px;
+                Text {
+                    text: "Esta cuenta tiene verificación en dos pasos. Escribe tu contraseña de Telegram.";
+                    color: #23324a;
+                    wrap: word-wrap;
+                }
+
+                if root.pista != "": Text {
+                    text: "Pista: " + root.pista;
+                    color: #5b6b7f;
+                    font-size: 12px;
+                }
+
+                contrasena := LineEdit {
+                    input-type: password;
+                    placeholder-text: "Contraseña";
+                    accepted(texto) => {
+                        root.enviar-contrasena(texto);
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    Button {
+                        text: "Continuar";
+                        primary: true;
+                        clicked => {
+                            root.enviar-contrasena(contrasena.text);
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: root.estado;
+                color: #4f5f73;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+        }
+
+        HorizontalLayout {
+            padding: 14px;
+            alignment: end;
+            Button {
+                text: "Cancelar";
+                clicked => {
+                    root.cancelar();
+                }
+            }
+        }
+    }
+}

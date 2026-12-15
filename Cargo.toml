@@ -5,7 +5,9 @@ members = [
     "crates/zumby-core",
     "apps/zumby-app",
     "apps/zumby-web",
-    "modules/zumby-mod-fake", "spikes/poc-conversacion",
+    "modules/zumby-mod-fake",
+    "modules/zumby-mod-telegram",
+    "spikes/poc-conversacion",
 ]
 
 [workspace.package]

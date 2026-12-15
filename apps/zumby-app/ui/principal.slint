@@ -28,6 +28,8 @@ export component MainWindow inherits Window {
     in property <[ChatItem]> chats;
     // Doble clic (o Intro) en un chat: abrir su conversación.
     callback abrir(string, string);
+    // Añadir una cuenta de Telegram (provisional: en la fase 3 irá en Ajustes, VincularCuenta).
+    callback anadir-telegram();
 
     init => {
         Palette.color-scheme = ColorScheme.light;
@@ -148,12 +150,32 @@ export component MainWindow inherits Window {
         Rectangle {
             height: 26px;
             background: #eef4fb;
-            Text {
-                x: 10px;
-                text: root.status;
-                color: #4f5f73;
-                font-size: 11px;
-                vertical-alignment: center;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+                Text {
+                    text: root.status;
+                    color: #4f5f73;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+
+                Text {
+                    text: "+ Telegram";
+                    color: anadir.has-hover ? #1f6fd1 : #1a6fb5;
+                    font-size: 11px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    anadir := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.anadir-telegram();
+                        }
+                    }
+                }
             }
         }
     }

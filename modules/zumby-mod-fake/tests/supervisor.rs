@@ -16,6 +16,7 @@ fn config(args: &[&str]) -> ConfigCuenta {
         binario: PathBuf::from(env!("CARGO_BIN_EXE_zumby-mod-fake")),
         args: args.iter().map(|a| a.to_string()).collect(),
         carpeta_datos: std::env::temp_dir(),
+        clave: None,
     }
 }
 
