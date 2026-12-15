@@ -1,4 +1,187 @@
-// Piezas compartidas por las ventanas de Zumby (estilo de docs/mockup).
+// Piezas compartidas por las ventanas de Zumby (estilo de docs/mockup): todas las ventanas usan
+// el mismo marco, la misma barra de título y los mismos botones (CLAUDE.md §5).
+
+// Colores de la app (§5, estilo visual).
+export global Estilo {
+    out property <color> acento: #1f6fd1;
+    out property <color> titulo: #16406f;
+    out property <color> cabecera-grupo: #1d4f91;
+    out property <color> texto: #1b2633;
+    out property <color> secundario: #4f5f73;
+    out property <color> secundario-2: #5b6b7f;
+    out property <color> borde-ventana: #7f9fc8;
+    out property <color> borde-control: #b9cbe2;
+    out property <color> separador: #b5cbe6;
+    out property <color> icono: #2c4a6e;
+    out property <color> disponible: #2f9e44;
+    out property <color> ausente: #e0a100;
+    out property <color> ocupado: #d13438;
+    out property <color> sin-presencia: #9aa6b3;
+    out property <color> no-leidos: #d13438;
+    out property <brush> degradado-titulo: @linear-gradient(180deg, #f5f9fe 0%, #d6e4f5 100%);
+    out property <brush> degradado-cabecera: @linear-gradient(180deg, #e3eefb 0%, #f7fafe 100%);
+}
+
+// Logo de Zumby: dos bocadillos (azul y verde).
+export component LogoZumby inherits Rectangle {
+    width: 18px;
+    height: 18px;
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: #2b7bd8;
+        commands: "M3 9a6 6 0 0 1 6-6h2a6 6 0 0 1 0 12H8l-4 3v-4.5A6 6 0 0 1 3 9z";
+    }
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: #3fae49;
+        opacity: 0.9;
+        commands: "M21 14a5 5 0 0 0-5-5h-1a5 5 0 0 0 0 10h2l3 2.5v-3.6A5 5 0 0 0 21 14z";
+    }
+}
+
+// Botón de la barra de título: minimizar, maximizar o cerrar (este, rojo).
+component BotonTitulo inherits Rectangle {
+    in property <string> icono;
+    in property <bool> cerrar;
+    callback clicked();
+    width: root.cerrar ? 40px : 32px;
+    height: 26px;
+    border-radius: 4px;
+    background: root.cerrar ? (zona.has-hover ? #b23a33 : #c9473f) : (zona.has-hover ? #c7d9ef : transparent);
+    Path {
+        width: 12px;
+        height: 12px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: root.icono;
+        stroke: root.cerrar ? #ffffff : Estilo.icono;
+        stroke-width: root.cerrar ? 1.6px : 1.4px;
+        fill: transparent;
+    }
+
+    zona := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Barra de título propia (ventanas sin marco del sistema, §5), de 34 px con su borde inferior.
+// Arrastrarla mueve la ventana; doble clic la maximiza (si se puede).
+export component BarraTitulo inherits Rectangle {
+    in property <string> titulo;
+    in property <string> subtitulo;
+    in property <bool> minimizar: true;
+    in property <bool> maximizar;
+    callback arrastrar();
+    callback minimizado();
+    callback maximizado();
+    callback cerrado();
+    height: 35px;
+    background: Estilo.degradado-titulo;
+
+    TouchArea {
+        pointer-event(evento) => {
+            if (evento.kind == PointerEventKind.down && evento.button == PointerEventButton.left) {
+                root.arrastrar();
+            }
+        }
+        double-clicked => {
+            if (root.maximizar) {
+                root.maximizado();
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Estilo.separador;
+    }
+
+    HorizontalLayout {
+        height: 34px;
+        y: 0;
+        padding-left: 10px;
+        padding-right: 4px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            LogoZumby { }
+        }
+
+        HorizontalLayout {
+            spacing: 4px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.titulo;
+                color: Estilo.titulo;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+                max-width: root.subtitulo != "" ? self.preferred-width : 10000px;
+                horizontal-stretch: root.subtitulo != "" ? 0 : 1;
+            }
+
+            if root.subtitulo != "": Text {
+                text: root.subtitulo;
+                color: Estilo.secundario;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 2px;
+            if root.minimizar: VerticalLayout {
+                alignment: center;
+                BotonTitulo {
+                    icono: "M 2 8 L 10 8";
+                    clicked => {
+                        root.minimizado();
+                    }
+                }
+            }
+            if root.maximizar: VerticalLayout {
+                alignment: center;
+                BotonTitulo {
+                    icono: "M 2 2 L 10 2 L 10 10 L 2 10 Z";
+                    clicked => {
+                        root.maximizado();
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                BotonTitulo {
+                    cerrar: true;
+                    icono: "M 3 3 L 9 9 M 9 3 L 3 9";
+                    clicked => {
+                        root.cerrado();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Marco de las ventanas: borde azul y esquinas de 8 px. La ventana es transparente y sin marco.
+export component MarcoVentana inherits Rectangle {
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Estilo.borde-ventana;
+    background: #ffffff;
+    clip: true;
+    @children
+}
 
 export component BotonVentana inherits Rectangle {
     in property <string> icono;

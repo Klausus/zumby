@@ -33,6 +33,7 @@ slint::include_modules!();
 mod conversacion;
 mod corrector;
 mod cuentas;
+mod lista;
 mod markdown;
 mod medios;
 mod sonido;
@@ -48,9 +49,10 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use slint::{Color, ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
+use slint::{Color, ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use zumby_core::clave::Clave;
 use zumby_core::nucleo::{Aviso, EstadoLogin, Nucleo};
+use zumby_core::protocolo::ChatKind;
 use zumby_core::supervisor::EstadoCuenta;
 
 use conversacion::Conversacion;
@@ -125,7 +127,15 @@ pub struct App {
     pub sonido: sonido::Sonido,
     /// En Wayland no se puede mover la ventana: tiembla el contenido (§8).
     pub temblor_contenido: bool,
-    estado: RefCell<String>,
+    /// Cómo está cada cuenta (barra de módulos y resumen del perfil).
+    estados: RefCell<HashMap<String, EstadoVisible>>,
+    /// Nombre propio en cada cuenta (llega al vincular).
+    nombres: RefCell<HashMap<String, String>>,
+    prefs: RefCell<lista::Preferencias>,
+    vista: RefCell<lista::Vista>,
+    filas: Rc<VecModel<FilaLista>>,
+    /// Espera para guardar el mensaje personal mientras se escribe.
+    guardar_prefs: Timer,
     datos: PathBuf,
     mensajes_cada: u64,
     guardadas: RefCell<Vec<CuentaGuardada>>,
@@ -141,6 +151,154 @@ pub struct App {
 thread_local! {
     /// Los avisos del núcleo llegan desde otro hilo y se atienden aquí, en el de la interfaz.
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
+}
+
+/// Cómo se ve cada cuenta en la barra de módulos.
+#[derive(Clone, Debug, PartialEq)]
+enum EstadoVisible {
+    Conectando,
+    Conectada,
+    SinVincular,
+    Reconectando(String),
+    Pausada(String),
+    Parada,
+}
+
+/// Los callbacks de la lista de contactos.
+fn conectar_principal(app: &Rc<App>) {
+    let p = &app.principal;
+    p.set_filas(ModelRc::from(app.filas.clone()));
+    let con = {
+        let debil = Rc::downgrade(app);
+        move |f: &dyn Fn(&Rc<App>)| {
+            if let Some(app) = debil.upgrade() {
+                f(&app);
+            }
+        }
+    };
+    let con = Rc::new(con);
+    p.on_arrastrar({
+        let con = con.clone();
+        move || con(&|app| arrastrar(app.principal.window()))
+    });
+    p.on_minimizar({
+        let con = con.clone();
+        move || con(&|app| app.principal.window().set_minimized(true))
+    });
+    p.on_maximizar({
+        let con = con.clone();
+        move || con(&|app| alternar_maximizada(app.principal.window()))
+    });
+    // Cerrar la lista de contactos cierra la app.
+    p.on_cerrar(|| {
+        let _ = slint::quit_event_loop();
+    });
+    p.window().on_close_requested(|| {
+        let _ = slint::quit_event_loop();
+        slint::CloseRequestResponse::HideWindow
+    });
+    p.on_abrir({
+        let con = con.clone();
+        move |cuenta, chat| {
+            con(&|app| {
+                app.seleccionar(&cuenta, &chat);
+                app.abrir_conversacion(&cuenta, &chat);
+            })
+        }
+    });
+    p.on_seleccionar({
+        let con = con.clone();
+        move |cuenta, chat| con(&|app| app.seleccionar(&cuenta, &chat))
+    });
+    p.on_cambiar_pestana({
+        let con = con.clone();
+        move |pestana| {
+            con(&|app| {
+                app.vista.borrow_mut().pestana = pestana;
+                app.principal.set_pestana(pestana);
+                app.refrescar_chats();
+            })
+        }
+    });
+    p.on_buscar({
+        let con = con.clone();
+        move |texto| {
+            con(&|app| {
+                app.vista.borrow_mut().busqueda = texto.to_string();
+                app.refrescar_chats();
+            })
+        }
+    });
+    p.on_filtrar({
+        let con = con.clone();
+        move |cuenta| {
+            con(&|app| {
+                app.vista.borrow_mut().filtro = (!cuenta.is_empty()).then(|| cuenta.to_string());
+                app.refrescar_chats();
+            })
+        }
+    });
+    p.on_plegar({
+        let con = con.clone();
+        move |seccion| {
+            con(&|app| {
+                app.prefs.borrow_mut().alternar_plegada(&seccion);
+                app.guardar_preferencias();
+                app.refrescar_chats();
+            })
+        }
+    });
+    p.on_favorito({
+        let con = con.clone();
+        move |cuenta, chat| {
+            con(&|app| {
+                app.prefs.borrow_mut().alternar_favorito(&cuenta, &chat);
+                app.guardar_preferencias();
+                app.refrescar_chats();
+            })
+        }
+    });
+    // TODO: el estado se enviará a los módulos con cuidado (§5: en WhatsApp, "disponible" solo
+    // con actividad real). De momento solo se ve en Zumby.
+    p.on_cambiar_estado({
+        let con = con.clone();
+        move |estado| {
+            con(&|app| {
+                app.prefs.borrow_mut().estado = estado.to_string();
+                app.guardar_preferencias();
+                app.refrescar_perfil();
+            })
+        }
+    });
+    p.on_mensaje_personal_editado({
+        let con = con.clone();
+        move |texto| {
+            con(&|app| {
+                app.prefs.borrow_mut().mensaje_personal = texto.to_string();
+                app.guardar_prefs.start(TimerMode::SingleShot, Duration::from_millis(800), || {
+                    if let Some(app) = APP.with(|a| a.borrow().clone()) {
+                        app.guardar_preferencias();
+                    }
+                });
+            })
+        }
+    });
+    p.on_anadir_cuenta({
+        let con = con.clone();
+        move || con(&|app| app.anadir_cuenta(Servicio::Telegram))
+    });
+    p.on_modulo({
+        let con = con.clone();
+        move |cuenta| {
+            con(&|app| {
+                let sin_vincular = app.estados.borrow().get(cuenta.as_str()) == Some(&EstadoVisible::SinVincular);
+                if sin_vincular {
+                    app.mostrar_vinculacion(&cuenta, false);
+                    app.nucleo.vincular(&cuenta);
+                }
+            })
+        }
+    });
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -193,7 +351,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         corrector,
         sonido: sonido::Sonido::nuevo(),
         temblor_contenido: std::env::var_os("WAYLAND_DISPLAY").is_some(),
-        estado: RefCell::new("Arrancando…".into()),
+        estados: RefCell::default(),
+        nombres: RefCell::default(),
+        prefs: RefCell::new(lista::Preferencias::cargar(&datos)),
+        vista: RefCell::default(),
+        filas: Rc::new(VecModel::default()),
+        guardar_prefs: Timer::default(),
         datos: datos.clone(),
         mensajes_cada: op.mensajes_cada,
         guardadas: RefCell::new(guardadas),
@@ -204,24 +367,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
-    let debil = Rc::downgrade(&app);
-    app.principal.on_abrir(move |cuenta, chat| {
-        if let Some(app) = debil.upgrade() {
-            app.abrir_conversacion(&cuenta, &chat);
-        }
-    });
-    let debil = Rc::downgrade(&app);
-    app.principal.on_anadir_telegram(move || {
-        if let Some(app) = debil.upgrade() {
-            app.anadir_cuenta(Servicio::Telegram);
-        }
-    });
-    // Cerrar la lista de contactos cierra la app.
-    app.principal.window().on_close_requested(|| {
-        let _ = slint::quit_event_loop();
-        slint::CloseRequestResponse::HideWindow
-    });
+    conectar_principal(&app);
     app.principal.window().set_position(slint::LogicalPosition::new(40.0, 60.0));
+    app.refrescar_perfil();
+    app.refrescar_modulos();
     app.refrescar_chats();
     app.principal.show()?;
 
@@ -341,18 +490,19 @@ impl App {
     fn atender(self: &Rc<Self>, aviso: Aviso) {
         match aviso {
             Aviso::Estado { cuenta, estado } => {
-                // TODO(i18n): con Fluent (§9).
-                let texto = match estado {
-                    EstadoCuenta::Arrancando => "conectando…".to_string(),
-                    EstadoCuenta::Conectada { .. } => "conectada".to_string(),
-                    EstadoCuenta::Reiniciando { intento, espera } => {
-                        format!("se ha caído; reintento {intento} en {} s", espera.as_secs())
-                    }
-                    EstadoCuenta::Pausada { motivo } => format!("pausada: {motivo}"),
-                    EstadoCuenta::Parada => "parada".to_string(),
+                let visible = match estado {
+                    EstadoCuenta::Arrancando => EstadoVisible::Conectando,
+                    EstadoCuenta::Conectada { .. } => EstadoVisible::Conectada,
+                    // TODO(i18n): con Fluent (§9).
+                    EstadoCuenta::Reiniciando { intento, espera } => EstadoVisible::Reconectando(format!(
+                        "se ha caído; reintento {intento} en {} s",
+                        espera.as_secs()
+                    )),
+                    EstadoCuenta::Pausada { motivo } => EstadoVisible::Pausada(motivo),
+                    EstadoCuenta::Parada => EstadoVisible::Parada,
                 };
-                *self.estado.borrow_mut() = format!("{}: {texto}", nombre_cuenta(&cuenta));
-                self.refrescar_chats();
+                self.estados.borrow_mut().insert(cuenta, visible);
+                self.refrescar_modulos();
             }
             Aviso::Chats { .. } => self.refrescar_chats(),
             Aviso::Mensaje { cuenta, mensaje, nuevo, en_directo } => {
@@ -475,6 +625,8 @@ impl App {
         match estado {
             // Sin sesión (cuenta nueva o desvinculada desde el móvil): se pide el QR.
             EstadoLogin::SinVincular => {
+                self.estados.borrow_mut().insert(cuenta.to_string(), EstadoVisible::SinVincular);
+                self.refrescar_modulos();
                 if let Some(v) = self.mostrar_vinculacion(cuenta, false) {
                     v.ventana.set_estado("Pidiendo el código…".into());
                 }
@@ -495,7 +647,10 @@ impl App {
                 if let Some(v) = ventana {
                     let _ = v.ventana.hide();
                 }
-                *self.estado.borrow_mut() = format!("{}: {nombre}", nombre_cuenta(cuenta));
+                self.nombres.borrow_mut().insert(cuenta.to_string(), nombre);
+                self.estados.borrow_mut().insert(cuenta.to_string(), EstadoVisible::Conectada);
+                self.refrescar_perfil();
+                self.refrescar_modulos();
                 self.refrescar_chats();
             }
         }
@@ -549,6 +704,8 @@ impl App {
             self.guardadas.borrow_mut().retain(|c| c.id != cuenta);
             cuentas::guardar(&self.datos, &self.guardadas.borrow());
             self.nucleo.quitar_cuenta(cuenta, true);
+            self.estados.borrow_mut().remove(cuenta);
+            self.refrescar_modulos();
             self.refrescar_chats();
         }
     }
@@ -557,7 +714,8 @@ impl App {
         matches!(self.nucleo.chat(cuenta, chat), Ok(Some(c)) if c.kind == zumby_core::protocolo::ChatKind::Direct)
     }
 
-    /// Vuelve a leer la lista de chats (unos 0,05 ms por cuenta).
+    /// Vuelve a leer la lista de chats (unos 0,05 ms por cuenta) y la pinta según la pestaña,
+    /// la búsqueda y el filtro.
     fn refrescar_chats(&self) {
         let chats = match self.nucleo.chats() {
             Ok(c) => c,
@@ -566,29 +724,100 @@ impl App {
                 return;
             }
         };
-        let filas: Vec<ChatItem> = chats
+        let vista = self.vista.borrow();
+        let (filas, vacio) = lista::filas(&chats, &vista, &self.prefs.borrow());
+        self.filas.set_vec(filas);
+        self.principal.set_vacio(vacio.into());
+        let canales = chats.iter().filter(|(_, c)| c.kind == ChatKind::Channel && c.unread > 0).count();
+        self.principal.set_canales_sin_leer(canales as i32);
+        let cuentas: Vec<String> = self.guardadas.borrow().iter().map(|c| c.id.clone()).collect();
+        self.principal.set_filtros(ModelRc::new(VecModel::from(lista::filtros(&cuentas, vista.filtro.as_deref()))));
+    }
+
+    /// Nombre, iniciales, estado y mensaje personal.
+    fn refrescar_perfil(&self) {
+        let nombres = self.nombres.borrow();
+        let guardadas = self.guardadas.borrow();
+        // El nombre de una cuenta real antes que el de la de pruebas.
+        let nombre = guardadas
             .iter()
-            .map(|(cuenta, c)| {
-                let (fondo, tinta) = conversacion::colores_avatar(&c.title);
-                let (etiqueta, color_etiqueta) = etiqueta_cuenta(cuenta);
-                ChatItem {
-                    cuenta: cuenta.as_str().into(),
-                    id: c.id.as_str().into(),
-                    title: texto::una_linea(&c.title).into(),
-                    preview: texto::una_linea(c.last_message.as_deref().unwrap_or_default()).into(),
-                    unread: c.unread as i32,
-                    iniciales: conversacion::iniciales(&c.title).into(),
-                    fondo,
-                    tinta,
-                    etiqueta: etiqueta.into(),
-                    color_etiqueta,
+            .filter(|c| c.servicio != Servicio::Pruebas)
+            .chain(guardadas.iter())
+            .find_map(|c| nombres.get(&c.id))
+            .map_or_else(|| "Yo".to_string(), |n| texto::una_linea(n));
+        let prefs = self.prefs.borrow();
+        self.principal.set_iniciales_propias(conversacion::iniciales(&nombre).into());
+        self.principal.set_nombre_propio(nombre.into());
+        self.principal.set_estado_propio(prefs.estado.as_str().into());
+        if self.principal.get_mensaje_personal() != prefs.mensaje_personal.as_str() {
+            self.principal.set_mensaje_personal(prefs.mensaje_personal.as_str().into());
+        }
+    }
+
+    /// La barra de módulos y la línea de resumen del perfil.
+    fn refrescar_modulos(&self) {
+        let estados = self.estados.borrow();
+        let guardadas = self.guardadas.borrow();
+        let verde = Color::from_rgb_u8(0x2f, 0x9e, 0x44);
+        let ambar = Color::from_rgb_u8(0xe0, 0xa1, 0x00);
+        let mut conectadas = 0;
+        let mut problema = None;
+        let modulos: Vec<EstadoModulo> = guardadas
+            .iter()
+            .map(|c| {
+                let estado = estados.get(&c.id).cloned().unwrap_or(EstadoVisible::Conectando);
+                // TODO(i18n): con Fluent (§9).
+                let (color, encendido, detalle) = match &estado {
+                    EstadoVisible::Conectada => {
+                        conectadas += 1;
+                        (verde, true, "conectada".to_string())
+                    }
+                    EstadoVisible::Conectando => (ambar, true, "conectando…".into()),
+                    EstadoVisible::SinVincular => (ambar, true, "sin vincular (pulsa para vincular)".into()),
+                    EstadoVisible::Reconectando(d) => (ambar, true, d.clone()),
+                    EstadoVisible::Pausada(m) => (ambar, false, format!("pausada: {m}")),
+                    EstadoVisible::Parada => (ambar, false, "parada".into()),
+                };
+                if estado != EstadoVisible::Conectada && problema.is_none() {
+                    problema = Some(format!("{}: {detalle}", nombre_cuenta(&c.id)));
+                }
+                EstadoModulo {
+                    cuenta: c.id.as_str().into(),
+                    nombre: nombre_cuenta(&c.id).into(),
+                    color,
+                    encendido,
+                    detalle: detalle.into(),
                 }
             })
             .collect();
-        let no_leidos: u32 = chats.iter().map(|(_, c)| c.unread).sum();
-        self.principal.set_chats(ModelRc::new(VecModel::from(filas)));
-        let estado = format!("{} · {} chats · {no_leidos} sin leer", self.estado.borrow(), chats.len());
-        self.principal.set_status(estado.into());
+        let mut resumen = match conectadas {
+            0 if guardadas.is_empty() => "Sin cuentas: añade una con el botón de la persona".to_string(),
+            1 => "1 cuenta conectada".to_string(),
+            n => format!("{n} cuentas conectadas"),
+        };
+        if let Some(p) = problema {
+            resumen.push_str(" · ");
+            resumen.push_str(&p);
+        }
+        self.principal.set_resumen_cuentas(resumen.into());
+        self.principal.set_modulos(ModelRc::new(VecModel::from(modulos)));
+    }
+
+    /// Marca la fila elegida sin rehacer la lista.
+    fn seleccionar(&self, cuenta: &str, chat: &str) {
+        self.vista.borrow_mut().seleccion = Some((cuenta.to_string(), chat.to_string()));
+        for i in 0..self.filas.row_count() {
+            let Some(mut f) = self.filas.row_data(i) else { continue };
+            let elegida = !f.cabecera && f.cuenta == cuenta && f.id == chat;
+            if f.seleccionada != elegida {
+                f.seleccionada = elegida;
+                self.filas.set_row_data(i, f);
+            }
+        }
+    }
+
+    fn guardar_preferencias(&self) {
+        self.prefs.borrow().guardar(&self.datos);
     }
 
     /// Abre (o trae al frente) la conversación de un chat.
@@ -673,7 +902,7 @@ fn hilo_corrector(corrector: corrector::Corrector) -> mpsc::Sender<PeticionCorre
     tx
 }
 
-pub fn nombre_cuenta(cuenta: &str) -> &'static str {
+pub fn nombre_cuenta(cuenta: &str) -> String {
     cuentas::nombre(cuenta)
 }
 
@@ -732,6 +961,19 @@ fn registrar_emojis(carpeta: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 /// Los binarios de los módulos se instalan junto al de la app.
+/// Empieza a mover la ventana (al pulsar en su barra de título propia).
+pub fn arrastrar(ventana: &slint::Window) {
+    use slint::winit_030::WinitWindowAccessor;
+    ventana.with_winit_window(|w| {
+        let _ = w.drag_window();
+    });
+}
+
+/// Maximiza la ventana o la devuelve a su tamaño.
+pub fn alternar_maximizada(ventana: &slint::Window) {
+    ventana.set_maximized(!ventana.is_maximized());
+}
+
 /// Abre un fichero con la aplicación que tenga asociada el sistema.
 pub fn abrir_con_sistema(ruta: &Path) -> Result<(), String> {
     let resultado = if cfg!(target_os = "macos") {

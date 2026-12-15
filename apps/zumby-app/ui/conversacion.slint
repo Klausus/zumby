@@ -5,7 +5,7 @@
 // el usuario sube hasta arriba.
 
 import { ListView, TextEdit, Button, Palette } from "std-widgets.slint";
-import { BotonVentana, Etiqueta, Avatar } from "comunes.slint";
+import { BotonVentana, Etiqueta, Avatar, BarraTitulo, MarcoVentana } from "comunes.slint";
 
 // texto: mensaje normal. sistema: línea de color (zumbidos). aviso: gris en cursiva
 // (mensaje borrado, contenido que aún no se puede mostrar). El resto, multimedia.
@@ -520,6 +520,7 @@ export component VentanaConversacion inherits Window {
 
     callback arrastrar();
     callback minimizar();
+    callback maximizar();
     callback cerrar();
     callback enviar(string);
     callback zumbido();
@@ -568,70 +569,29 @@ export component VentanaConversacion inherits Window {
         lista.content-y <= lista.visible-height - lista.content-height + 30px
     }
 
-    Rectangle {
+    MarcoVentana {
         x: root.sacudida-x;
         width: root.width;
         height: root.height;
-        border-radius: 8px;
-        border-width: 1px;
-        border-color: #7f9fc8;
-        background: #ffffff;
-        clip: true;
 
         VerticalLayout {
             padding: 1px;
 
-            // Barra de título propia (ventana sin marco del sistema).
-            Rectangle {
-                height: 30px;
-                background: @linear-gradient(180deg, #f5f9fe 0%, #d6e4f5 100%);
-                TouchArea {
-                    pointer-event(evento) => {
-                        if (evento.kind == PointerEventKind.down && evento.button == PointerEventButton.left) {
-                            root.arrastrar();
-                        }
-                    }
+            BarraTitulo {
+                titulo: root.titulo + " – Conversación";
+                maximizar: true;
+                arrastrar => {
+                    root.arrastrar();
                 }
-
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 4px;
-                    spacing: 2px;
-                    Text {
-                        text: root.titulo + " – Conversación";
-                        color: #16406f;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-
-                    Rectangle { }
-
-                    VerticalLayout {
-                        alignment: center;
-                        BotonVentana {
-                            icono: "M 1 5 L 9 5";
-                            clicked => {
-                                root.minimizar();
-                            }
-                        }
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        BotonVentana {
-                            icono: "M 1.5 1.5 L 8.5 8.5 M 8.5 1.5 L 1.5 8.5";
-                            clicked => {
-                                root.cerrar();
-                            }
-                        }
-                    }
+                minimizado => {
+                    root.minimizar();
                 }
-            }
-
-            Rectangle {
-                height: 1px;
-                background: #b5cbe6;
+                maximizado => {
+                    root.maximizar();
+                }
+                cerrado => {
+                    root.cerrar();
+                }
             }
 
             // Cabecera de la conversación.

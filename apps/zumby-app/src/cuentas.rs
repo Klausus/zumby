@@ -78,12 +78,22 @@ pub fn descripcion(c: &CuentaGuardada, carpeta_binarios: &Path, mensajes_cada: u
     DescripcionCuenta { id: c.id.clone(), binario, args }
 }
 
-/// Nombre de la cuenta para mostrar. Saldrá de los ajustes.
-pub fn nombre(cuenta: &str) -> &'static str {
+/// Nombre del servicio de la cuenta ("Telegram").
+pub fn servicio(cuenta: &str) -> &'static str {
     match cuenta.split('-').next() {
         Some("fake") => "Pruebas",
         Some("tg") => "Telegram",
         _ => "Cuenta",
+    }
+}
+
+/// Nombre de la cuenta para mostrar: el servicio y, desde la segunda cuenta de un servicio, su
+/// número ("Telegram", "Telegram 2"). TODO: el nombre que elija el usuario al vincularla
+/// (VincularCuenta.dc.html: "Personal", "Trabajo"…).
+pub fn nombre(cuenta: &str) -> String {
+    match cuenta.rsplit_once('-').and_then(|(_, n)| n.parse::<u32>().ok()) {
+        Some(n) if n > 1 => format!("{} {n}", servicio(cuenta)),
+        _ => servicio(cuenta).to_string(),
     }
 }
 
@@ -108,6 +118,8 @@ mod tests {
         assert_eq!(id_libre(&cuentas, Servicio::Telegram), "tg-2");
         assert_eq!(etiqueta("tg-2").0, "TG");
         assert_eq!(nombre("fake-1"), "Pruebas");
+        assert_eq!(nombre("tg-2"), "Telegram 2");
+        assert_eq!(servicio("tg-2"), "Telegram");
         let json = serde_json::to_string(&cuentas).unwrap();
         assert!(json.contains(r#""servicio":"telegram""#));
     }

@@ -2,12 +2,14 @@
 // fase 3).
 
 import { Button, LineEdit, Palette } from "std-widgets.slint";
+import { BarraTitulo, MarcoVentana } from "comunes.slint";
 
 export component VentanaVincular inherits Window {
     title: "Zumby · Vincular " + root.servicio;
     width: 420px;
     height: 560px;
-    background: #ffffff;
+    no-frame: true;
+    background: transparent;
     default-font-family: "Segoe UI";
     default-font-size: 13px;
 
@@ -20,27 +22,24 @@ export component VentanaVincular inherits Window {
     in property <string> pista;
     callback enviar-contrasena(string);
     callback cancelar();
+    callback arrastrar();
 
     init => {
         Palette.color-scheme = ColorScheme.light;
     }
 
+    MarcoVentana {
     VerticalLayout {
-        Rectangle {
-            height: 34px;
-            background: @linear-gradient(180deg, #f5f9fe 0%, #d6e4f5 100%);
-            Text {
-                x: 12px;
-                text: "Añadir cuenta de " + root.servicio;
-                font-weight: 600;
-                color: #16406f;
-                vertical-alignment: center;
+        padding: 1px;
+        BarraTitulo {
+            titulo: "Añadir cuenta de " + root.servicio;
+            minimizar: false;
+            arrastrar => {
+                root.arrastrar();
             }
-        }
-
-        Rectangle {
-            height: 1px;
-            background: #b5cbe6;
+            cerrado => {
+                root.cancelar();
+            }
         }
 
         VerticalLayout {
@@ -142,5 +141,6 @@ export component VentanaVincular inherits Window {
                 }
             }
         }
+    }
     }
 }

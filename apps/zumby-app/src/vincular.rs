@@ -15,7 +15,7 @@ pub struct Vinculacion {
 impl Vinculacion {
     pub fn abrir(app: &Rc<App>, cuenta: &str, nueva: bool) -> Result<Rc<Self>, slint::PlatformError> {
         let ventana = VentanaVincular::new()?;
-        ventana.set_servicio(crate::cuentas::nombre(cuenta).into());
+        ventana.set_servicio(crate::cuentas::servicio(cuenta).into());
         let v = Rc::new(Self { ventana, nueva });
 
         let cancelar = {
@@ -28,6 +28,12 @@ impl Vinculacion {
             }
         };
         v.ventana.on_cancelar(cancelar.clone());
+        let debil = v.ventana.as_weak();
+        v.ventana.on_arrastrar(move || {
+            if let Some(v) = debil.upgrade() {
+                crate::arrastrar(v.window());
+            }
+        });
         v.ventana.window().on_close_requested(move || {
             cancelar();
             slint::CloseRequestResponse::KeepWindowShown

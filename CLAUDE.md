@@ -223,7 +223,10 @@ Lo que el webview daba hecho y aquí hay que resolver:
 
 - Los mockups usan barra de título propia y radio de 8 px: ventana sin marco (`no-frame` en Slint), zonas de arrastre propias y transparencia para las esquinas redondeadas.
 - Con `winit` la transparencia funciona en macOS sin APIs privadas, así que **ya no hay conflicto con la App Store** (eso era un problema de Tauri, ver Anexo A).
-- En macOS hay que decidir si se mantienen los botones nativos (barra de título transparente con contenido a pantalla completa) o se dibujan los propios (§16).
+- **Botones de ventana (decidido el 16/12/2026): dibujados por la app en los tres sistemas, también en macOS** (sin el semáforo), y con **estilos unificados**: todas las ventanas usan las mismas piezas de `apps/zumby-app/ui/comunes.slint`:
+  - `MarcoVentana`: borde `#7f9fc8` y esquinas de 8 px.
+  - `BarraTitulo`: 34 px, logo, título y subtítulo, y botones minimizar, maximizar y cerrar (rojo `#c9473f`, 40 px), como en los mockups. Arrastrarla mueve la ventana; doble clic maximiza.
+  - `Estilo`: los colores de este apartado.
 
 ### Optimizaciones obligatorias
 
@@ -506,6 +509,16 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - **Pruebas:** `zumby-mod-fake --medios CARPETA` (o `ZUMBY_FAKE_MEDIOS`) pone una foto, un sticker, una nota, un vídeo y un documento al final del chat con Ana, y sirve `download_file` desde esa carpeta (`datos-dev/medios-prueba/`, fuera del repositorio). Opciones nuevas de la app: `--alto PX` y `--pulsar ID`.
      - Pendiente: animar los stickers TGS (rlottie) y WebM, visor de fotos propio, GIF de Telegram que se reproducen solos, enviar multimedia y grabar notas de voz.
 3. **UI estilo MSN:** lista de contactos, componente de conversación en los dos modos, notificaciones y avisos emergentes.
+   - **Orden (16/12/2026):** lista de contactos → ventana de grupo → aviso emergente y notificaciones → ajustes → vincular cuenta → modo lite.
+   - **Lista de contactos (16/12/2026):** como `Main.dc.html` (`ui/principal.slint`, `src/lista.rs`):
+     - Perfil: nombre (de la cuenta real, si la hay), estado elegido en un menú (disponible, ausente, ocupado, sin conexión) y mensaje personal. **De momento solo se ven en Zumby**: enviarlos a los servicios queda pendiente (con cuidado en WhatsApp, §5). Debajo, cuántas cuentas están conectadas y el primer problema.
+     - Pestañas Contactos (sin los canales), Estados («llegarán más adelante») y Canales, con el número de canales sin leer.
+     - Buscador sin mayúsculas ni acentos; el botón de la persona añade una cuenta (de momento, de Telegram).
+     - Fichas para filtrar por cuenta (con más de una). Las cuentas del mismo servicio se numeran («Telegram 2») hasta que el usuario les ponga nombre.
+     - Secciones plegables: Favoritos, Grupos y una por cuenta. Clic derecho en un chat: abrir y añadir o quitar de favoritos. La sección «Sin conexión» espera a la presencia.
+     - Abajo, un punto por cuenta (verde conectada, ámbar conectando o sin vincular, anillo pausada); al pasar el ratón dice qué le pasa y, si está sin vincular, al pulsar se abre el QR.
+     - Estado, mensaje personal, favoritos y secciones plegadas se guardan en `<datos>/preferencias.json`.
+     - Faltan el modo lite y los ajustes (sus botones irán junto al de la persona), y la presencia real.
 4. **Módulo WhatsApp** (cuando haya un número secundario): QR, guardar el history sync inicial, lista de chats, enviar y recibir texto.
 5. **Contenido:** multimedia (con `zumby-web` para el vídeo), grupos, confirmaciones de lectura, "escribiendo…", texto enriquecido y vistas previas de enlaces.
 6. **Zumbidos y paquetes de emojis.**
@@ -583,7 +596,6 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
 ### Decisiones pendientes (las toma el propietario del proyecto)
 
 - **Licencia libre concreta**, antes de la v1.0 (§12).
-- **Botones de ventana en macOS:** los nativos (semáforo) o los dibujados en la app.
 - **Telegram y la base de mensajes de TDLib:** duplicar en el core o pedir a TDLib bajo demanda (§3).
 
 ## 17. Repositorio y convenciones

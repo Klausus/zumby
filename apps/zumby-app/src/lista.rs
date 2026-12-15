@@ -1,0 +1,254 @@
+//! La lista de contactos (docs/mockup/Main.dc.html): agrupa y filtra los chats en filas para la
+//! ventana principal, y guarda las preferencias de la lista (estado, mensaje personal,
+//! favoritos y secciones plegadas) en `<datos>/preferencias.json`.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use slint::{Color, SharedString};
+use unicode_normalization::UnicodeNormalization;
+use zumby_core::protocolo::{ChatKind, ChatSummary};
+
+use crate::{FilaLista, FiltroCuenta, cuentas, texto};
+
+/// Pestañas de la lista (la 0 es Contactos).
+pub const ESTADOS: i32 = 1;
+pub const CANALES: i32 = 2;
+
+/// Lo que el usuario ha elegido en la lista y se recuerda entre sesiones.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preferencias {
+    /// "disponible", "ausente", "ocupado" o "invisible".
+    pub estado: String,
+    pub mensaje_personal: String,
+    /// "cuenta/chat".
+    pub favoritos: BTreeSet<String>,
+    /// Claves de las secciones plegadas.
+    pub plegadas: BTreeSet<String>,
+}
+
+impl Preferencias {
+    fn ruta(datos: &Path) -> PathBuf {
+        datos.join("preferencias.json")
+    }
+
+    pub fn cargar(datos: &Path) -> Self {
+        let mut p: Self =
+            std::fs::read(Self::ruta(datos)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        if p.estado.is_empty() {
+            p.estado = "disponible".into();
+        }
+        p
+    }
+
+    pub fn guardar(&self, datos: &Path) {
+        let resultado = serde_json::to_vec_pretty(self)
+            .map_err(std::io::Error::other)
+            .and_then(|json| std::fs::write(Self::ruta(datos), json));
+        if let Err(e) = resultado {
+            eprintln!("[zumby] no se pudieron guardar las preferencias: {e}");
+        }
+    }
+
+    pub fn es_favorito(&self, cuenta: &str, chat: &str) -> bool {
+        self.favoritos.contains(&clave(cuenta, chat))
+    }
+
+    pub fn alternar_favorito(&mut self, cuenta: &str, chat: &str) {
+        let k = clave(cuenta, chat);
+        if !self.favoritos.remove(&k) {
+            self.favoritos.insert(k);
+        }
+    }
+
+    pub fn alternar_plegada(&mut self, seccion: &str) {
+        if !self.plegadas.remove(seccion) {
+            self.plegadas.insert(seccion.to_string());
+        }
+    }
+}
+
+fn clave(cuenta: &str, chat: &str) -> String {
+    format!("{cuenta}/{chat}")
+}
+
+/// Lo que se está viendo ahora (no se guarda).
+#[derive(Debug, Default)]
+pub struct Vista {
+    pub pestana: i32,
+    /// Solo los chats de esta cuenta.
+    pub filtro: Option<String>,
+    pub busqueda: String,
+    pub seleccion: Option<(String, String)>,
+}
+
+/// Una sección de la lista: clave (para plegarla), título y sus chats.
+type Seccion<'a> = (String, String, Vec<&'a (String, ChatSummary)>);
+
+/// Las filas de la pestaña actual y el texto para cuando no hay ninguna.
+pub fn filas(chats: &[(String, ChatSummary)], vista: &Vista, prefs: &Preferencias) -> (Vec<FilaLista>, String) {
+    // TODO(i18n): textos con Fluent (§9).
+    if vista.pestana == ESTADOS {
+        return (Vec::new(), "Los estados de WhatsApp y las historias de Telegram llegarán más adelante.".into());
+    }
+    let buscando = normalizar(vista.busqueda.trim());
+    let visibles = chats.iter().filter(|(cuenta, c)| {
+        let canal = c.kind == ChatKind::Channel;
+        (canal == (vista.pestana == CANALES))
+            && vista.filtro.as_ref().is_none_or(|f| f == cuenta)
+            && (buscando.is_empty() || normalizar(&c.title).contains(&buscando))
+    });
+
+    // Secciones en orden: favoritos, grupos y una por cuenta (en Canales, solo por cuenta).
+    let mut secciones: Vec<Seccion> = Vec::new();
+    let mut meter = |clave: String, titulo: String, chat| match secciones.iter_mut().find(|s| s.0 == clave) {
+        Some(s) => s.2.push(chat),
+        None => secciones.push((clave, titulo, vec![chat])),
+    };
+    for chat in visibles {
+        let (cuenta, c) = chat;
+        if vista.pestana == CANALES {
+            meter(format!("canales:{cuenta}"), cuentas::nombre(cuenta), chat);
+        } else if prefs.es_favorito(cuenta, &c.id) {
+            meter("favoritos".into(), "Favoritos".into(), chat);
+        } else if c.kind == ChatKind::Group {
+            meter("grupos".into(), "Grupos".into(), chat);
+        } else {
+            meter(format!("cuenta:{cuenta}"), cuentas::nombre(cuenta), chat);
+        }
+    }
+    let orden = |clave: &str| match clave {
+        "favoritos" => 0,
+        "grupos" => 1,
+        _ => 2,
+    };
+    secciones.sort_by_key(|s| orden(&s.0));
+
+    let mut filas = Vec::new();
+    for (clave, titulo, chats) in secciones {
+        // Buscando, todo abierto.
+        let plegada = buscando.is_empty() && prefs.plegadas.contains(&clave);
+        filas.push(FilaLista {
+            cabecera: true,
+            seccion: clave.as_str().into(),
+            titulo: titulo.into(),
+            cuantos: format!("({})", chats.len()).into(),
+            plegada,
+            ..Default::default()
+        });
+        if plegada {
+            continue;
+        }
+        for (cuenta, c) in chats {
+            let (etiqueta, color_etiqueta) = cuentas::etiqueta(cuenta);
+            filas.push(FilaLista {
+                cabecera: false,
+                seccion: clave.as_str().into(),
+                titulo: texto::una_linea(&c.title).into(),
+                cuenta: cuenta.as_str().into(),
+                id: c.id.as_str().into(),
+                preview: texto::una_linea(c.last_message.as_deref().unwrap_or_default()).into(),
+                unread: c.unread.min(i32::MAX as u32) as i32,
+                etiqueta: etiqueta.into(),
+                color_etiqueta,
+                grupo: c.kind == ChatKind::Group,
+                // Presencia aún desconocida (§5): relleno blanco con anillo gris.
+                punto: Color::from_rgb_u8(0xff, 0xff, 0xff),
+                anillo: Color::from_rgb_u8(0x9a, 0xa6, 0xb3),
+                favorito: prefs.es_favorito(cuenta, &c.id),
+                seleccionada: vista.seleccion.as_ref().is_some_and(|(a, b)| a == cuenta && b == &c.id),
+                ..Default::default()
+            });
+        }
+    }
+
+    let vacio = if !buscando.is_empty() {
+        format!("No hay nada que se llame «{}».", vista.busqueda.trim())
+    } else if vista.pestana == CANALES {
+        "No sigues ningún canal.".into()
+    } else {
+        "Todavía no hay chats. Añade una cuenta con el botón de la persona.".into()
+    };
+    (filas, vacio)
+}
+
+/// "Todas" y una ficha por cuenta.
+pub fn filtros(cuentas_activas: &[String], filtro: Option<&str>) -> Vec<FiltroCuenta> {
+    let mut v = vec![FiltroCuenta { id: SharedString::new(), texto: "Todas".into(), activo: filtro.is_none() }];
+    v.extend(cuentas_activas.iter().map(|c| FiltroCuenta {
+        id: c.as_str().into(),
+        texto: cuentas::nombre(c).into(),
+        activo: filtro == Some(c.as_str()),
+    }));
+    v
+}
+
+/// Para buscar: sin mayúsculas, sin acentos y con las letras "decorativas" como normales.
+fn normalizar(texto: &str) -> String {
+    texto.nfkd().filter(|c| !unicode_normalization::char::is_combining_mark(*c)).flat_map(char::to_lowercase).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chat(id: &str, titulo: &str, kind: ChatKind, unread: u32) -> ChatSummary {
+        ChatSummary {
+            id: id.into(),
+            title: titulo.into(),
+            kind,
+            unread,
+            last_message: Some("hola".into()),
+            last_activity: None,
+        }
+    }
+
+    fn chats() -> Vec<(String, ChatSummary)> {
+        vec![
+            ("tg-1".into(), chat("1", "Ana García", ChatKind::Direct, 2)),
+            ("tg-1".into(), chat("2", "Familia", ChatKind::Group, 0)),
+            ("tg-1".into(), chat("3", "Noticias", ChatKind::Channel, 5)),
+            ("fake-1".into(), chat("1", "Marc Puig", ChatKind::Direct, 0)),
+        ]
+    }
+
+    fn titulos(filas: &[FilaLista]) -> Vec<String> {
+        filas.iter().map(|f| format!("{}{}", if f.cabecera { "# " } else { "" }, f.titulo)).collect()
+    }
+
+    #[test]
+    fn secciones_favoritos_y_busqueda() {
+        let mut prefs = Preferencias::default();
+        let mut vista = Vista::default();
+        let (f, _) = filas(&chats(), &vista, &prefs);
+        assert_eq!(titulos(&f), ["# Grupos", "Familia", "# Telegram", "Ana García", "# Pruebas", "Marc Puig"]);
+
+        prefs.alternar_favorito("fake-1", "1");
+        prefs.alternar_plegada("grupos");
+        let (f, _) = filas(&chats(), &vista, &prefs);
+        assert_eq!(titulos(&f), ["# Favoritos", "Marc Puig", "# Grupos", "# Telegram", "Ana García"]);
+        assert!(f[1].favorito && f[2].plegada);
+
+        // Buscando no importan acentos ni mayúsculas, y las secciones se abren.
+        vista.busqueda = "GARCIA".into();
+        let (f, _) = filas(&chats(), &vista, &prefs);
+        assert_eq!(titulos(&f), ["# Telegram", "Ana García"]);
+        vista.busqueda = "fam".into();
+        assert_eq!(titulos(&filas(&chats(), &vista, &prefs).0), ["# Grupos", "Familia"]);
+        vista.busqueda = "nadie".into();
+        let (f, vacio) = filas(&chats(), &vista, &prefs);
+        assert!(f.is_empty() && vacio.contains("nadie"));
+    }
+
+    #[test]
+    fn canales_y_filtro_por_cuenta() {
+        let prefs = Preferencias::default();
+        let vista = Vista { pestana: CANALES, ..Vista::default() };
+        assert_eq!(titulos(&filas(&chats(), &vista, &prefs).0), ["# Telegram", "Noticias"]);
+        let vista = Vista { filtro: Some("fake-1".into()), ..Vista::default() };
+        assert_eq!(titulos(&filas(&chats(), &vista, &prefs).0), ["# Pruebas", "Marc Puig"]);
+        assert_eq!(filtros(&["tg-1".into(), "fake-1".into()], Some("tg-1")).iter().filter(|f| f.activo).count(), 1);
+    }
+}

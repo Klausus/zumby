@@ -1,180 +1,768 @@
-// Lista de contactos (docs/mockup/Main.dc.html). De momento, solo la lista de chats.
+// Lista de contactos (docs/mockup/Main.dc.html): perfil con estado y mensaje personal, pestañas
+// Contactos / Estados / Canales, buscador, filtros por cuenta, secciones plegables y el estado de
+// los módulos abajo.
+//
+// Es una vista "tonta": Rust le da las filas ya filtradas y agrupadas (`src/lista.rs`).
 
 import { ListView, Palette } from "std-widgets.slint";
-import { Avatar, Etiqueta } from "comunes.slint";
+import { Avatar, Etiqueta, BarraTitulo, MarcoVentana, Estilo } from "comunes.slint";
 
-export struct ChatItem {
+// Una fila de la lista: cabecera de sección o chat.
+export struct FilaLista {
+    cabecera: bool,
+    // Cabecera: clave de la sección (para plegarla), su título y la cuenta "(n)".
+    seccion: string,
+    titulo: string,
+    cuantos: string,
+    plegada: bool,
+    // Chat.
     cuenta: string,
     id: string,
-    title: string,
     preview: string,
     unread: int,
-    iniciales: string,
-    fondo: color,
-    tinta: color,
     etiqueta: string,
     color-etiqueta: color,
+    grupo: bool,
+    // Presencia: relleno y anillo del punto (§5; "desconocida" = blanco con anillo gris).
+    punto: color,
+    anillo: color,
+    favorito: bool,
+    seleccionada: bool,
+}
+
+export struct FiltroCuenta {
+    id: string,
+    texto: string,
+    activo: bool,
+}
+
+export struct EstadoModulo {
+    cuenta: string,
+    nombre: string,
+    color: color,
+    // Sin conexión: solo el anillo.
+    encendido: bool,
+    // Lo que se ve al pasar el ratón (p. ej. "reconectando…").
+    detalle: string,
+}
+
+// Botón de icono (añadir, ajustes…): trazos de 20×20.
+component BotonIcono inherits Rectangle {
+    in property <string> trazo;
+    in property <string> trazo-verde;
+    callback clicked();
+    width: 32px;
+    height: 30px;
+    border-radius: 4px;
+    background: zona.has-hover ? #e3eefb : transparent;
+    Path {
+        width: 18px;
+        height: 18px;
+        viewbox-width: 20;
+        viewbox-height: 20;
+        commands: root.trazo;
+        stroke: #1f5fb8;
+        stroke-width: 1.5px;
+        fill: transparent;
+    }
+
+    if root.trazo-verde != "": Path {
+        width: 18px;
+        height: 18px;
+        viewbox-width: 20;
+        viewbox-height: 20;
+        commands: root.trazo-verde;
+        stroke: Estilo.disponible;
+        stroke-width: 1.6px;
+        fill: transparent;
+    }
+
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Contador redondo (no leídos, estados nuevos…).
+component Contador inherits Rectangle {
+    in property <int> numero;
+    in property <color> fondo: Estilo.no-leidos;
+    in property <length> alto: 18px;
+    width: max(root.alto, texto.preferred-width + 10px);
+    height: root.alto;
+    border-radius: root.alto / 2;
+    background: root.fondo;
+    texto := Text {
+        text: root.numero > 999 ? "999+" : root.numero;
+        color: #ffffff;
+        font-size: root.alto > 16px ? 11px : 10px;
+        font-weight: 700;
+    }
+}
+
+component Pestana inherits Rectangle {
+    in property <string> texto;
+    in property <bool> activa;
+    in property <int> numero;
+    in property <color> color-numero;
+    callback clicked();
+    height: 28px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: root.activa ? Estilo.acento : Estilo.borde-control;
+    background: root.activa ? Estilo.acento : (zona.has-hover ? #eef5fd : #ffffff);
+    HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        Text {
+            text: root.texto;
+            color: root.activa ? #ffffff : Estilo.icono;
+            font-size: 12px;
+            font-weight: root.activa ? 600 : 400;
+            vertical-alignment: center;
+        }
+
+        if root.numero > 0: VerticalLayout {
+            alignment: center;
+            Contador {
+                numero: root.numero;
+                fondo: root.activa ? #ffffff40 : root.color-numero;
+                alto: 16px;
+            }
+        }
+    }
+
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component FichaFiltro inherits Rectangle {
+    in property <string> texto;
+    in property <bool> activa;
+    callback clicked();
+    height: 24px;
+    width: etiqueta.preferred-width + 20px;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: root.activa ? Estilo.acento : Estilo.borde-control;
+    background: root.activa ? Estilo.acento : (zona.has-hover ? #eef5fd : #ffffff);
+    etiqueta := Text {
+        text: root.texto;
+        color: root.activa ? #ffffff : Estilo.icono;
+        font-size: 11px;
+        font-weight: root.activa ? 600 : 400;
+    }
+
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Punto de presencia de 10 px.
+component Punto inherits Rectangle {
+    in property <color> relleno;
+    in property <color> anillo;
+    width: 10px;
+    height: 10px;
+    border-radius: 5px;
+    background: root.relleno;
+    border-width: 1.5px;
+    border-color: root.anillo;
+}
+
+// Dos personas: chats de grupo.
+component IconoGrupo inherits Path {
+    width: 14px;
+    height: 14px;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    stroke: #3d6fa8;
+    stroke-width: 1.3px;
+    fill: transparent;
+    commands: "M 8.4 5.5 A 2.4 2.4 0 1 1 3.6 5.5 A 2.4 2.4 0 1 1 8.4 5.5 M 1.5 13 C 1.9 10.6 3.7 9.2 6 9.2 C 8.3 9.2 10.1 10.6 10.5 13 M 13.4 6 A 1.9 1.9 0 1 1 9.6 6 A 1.9 1.9 0 1 1 13.4 6 M 11.8 9.6 C 13.4 9.8 14.4 10.9 14.7 12.6";
+}
+
+// Cuadro de texto con el aspecto de los mockups (sin el estilo del sistema).
+component Entrada inherits Rectangle {
+    in property <string> aviso;
+    in-out property <string> texto <=> entrada.text;
+    in property <length> tamano-letra: 12px;
+    callback editado(string);
+    callback aceptado(string);
+    out property <bool> enfocada: entrada.has-focus;
+    entrada := TextInput {
+        x: 0;
+        width: parent.width;
+        vertical-alignment: center;
+        font-size: root.tamano-letra;
+        color: Estilo.texto;
+        single-line: true;
+        edited => {
+            root.editado(self.text);
+        }
+        accepted => {
+            root.aceptado(self.text);
+            self.clear-focus();
+        }
+    }
+
+    if entrada.text == "": Text {
+        x: 0;
+        width: parent.width;
+        text: root.aviso;
+        color: #8a97a8;
+        font-size: root.tamano-letra;
+        vertical-alignment: center;
+        overflow: elide;
+    }
 }
 
 export component MainWindow inherits Window {
     title: "Zumby";
+    no-frame: true;
+    background: transparent;
     preferred-width: 380px;
-    preferred-height: 640px;
-    background: #ffffff;
+    preferred-height: 780px;
+    min-width: 320px;
+    min-height: 420px;
     default-font-family: "Segoe UI";
     default-font-size: 13px;
 
-    in property <string> status: "Arrancando…";
-    in property <[ChatItem]> chats;
-    // Doble clic (o Intro) en un chat: abrir su conversación.
+    // Perfil.
+    in property <string> nombre-propio;
+    in property <string> iniciales-propias;
+    in property <string> estado-propio: "disponible";
+    in-out property <string> mensaje-personal;
+    // "2 cuentas conectadas · Telegram: reconectando…".
+    in property <string> resumen-cuentas;
+
+    // 0 = Contactos, 1 = Estados, 2 = Canales.
+    in property <int> pestana;
+    in property <int> estados-nuevos;
+    in property <int> canales-sin-leer;
+    in property <[FiltroCuenta]> filtros;
+    in property <[FilaLista]> filas;
+    // Lo que se ve cuando no hay filas (sin resultados, "Próximamente"…).
+    in property <string> vacio;
+    in property <[EstadoModulo]> modulos;
+
+    callback arrastrar();
+    callback minimizar();
+    callback maximizar();
+    callback cerrar();
+    callback cambiar-estado(string);
+    callback mensaje-personal-editado(string);
+    callback cambiar-pestana(int);
+    callback buscar(string);
+    callback filtrar(string);
+    callback plegar(string);
+    callback seleccionar(string, string);
+    // Doble clic (o "Abrir conversación" en el menú): abrir la conversación.
     callback abrir(string, string);
-    // Añadir una cuenta de Telegram (provisional: en la fase 3 irá en Ajustes, VincularCuenta).
-    callback anadir-telegram();
+    callback favorito(string, string);
+    callback anadir-cuenta();
+    // Pulsar un módulo de la barra de abajo (p. ej. una cuenta sin vincular).
+    callback modulo(string);
 
     init => {
         Palette.color-scheme = ColorScheme.light;
     }
 
-    VerticalLayout {
-        // Barra de título (CLAUDE.md §5, estilo visual).
-        Rectangle {
-            height: 34px;
-            background: @linear-gradient(180deg, #f5f9fe 0%, #d6e4f5 100%);
-            HorizontalLayout {
-                padding-left: 10px;
-                spacing: 4px;
-                Text {
-                    text: "Zumby";
-                    font-weight: 600;
-                    color: #16406f;
-                    vertical-alignment: center;
-                }
-
-                Text {
-                    text: "· Chat con Zumbidos";
-                    color: #4f5f73;
-                    vertical-alignment: center;
-                }
-
-                Rectangle { }
-            }
+    function color-estado(estado: string) -> color {
+        if (estado == "ausente") {
+            return Estilo.ausente;
         }
-
-        Rectangle {
-            height: 1px;
-            background: #b5cbe6;
+        if (estado == "ocupado") {
+            return Estilo.ocupado;
         }
+        if (estado == "invisible") {
+            return Estilo.sin-presencia;
+        }
+        return Estilo.disponible;
+    }
 
-        ListView {
-            vertical-stretch: 1;
-            for chat in root.chats: fila := Rectangle {
-                height: 44px;
-                // Nada se sale de su fila (p. ej. un texto que no cabe).
-                clip: true;
-                background: zona.has-hover ? #eef5fd : transparent;
-                zona := TouchArea {
-                    double-clicked => {
-                        root.abrir(chat.cuenta, chat.id);
-                    }
-                }
+    function texto-estado(estado: string) -> string {
+        if (estado == "ausente") {
+            return "Ausente";
+        }
+        if (estado == "ocupado") {
+            return "Ocupado";
+        }
+        if (estado == "invisible") {
+            return "Sin conexión";
+        }
+        return "Disponible";
+    }
 
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 12px;
-                    spacing: 8px;
-                    VerticalLayout {
-                        alignment: center;
-                        Avatar {
-                            tamano: 32px;
-                            iniciales: chat.iniciales;
-                            fondo: chat.fondo;
-                            tinta: chat.tinta;
-                            estado: #9aa6b3;
-                        }
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        horizontal-stretch: 1;
-                        spacing: 1px;
-                        HorizontalLayout {
-                            spacing: 5px;
-                            Text {
-                                text: chat.title;
-                                color: #1b2633;
-                                font-weight: chat.unread > 0 ? 700 : 400;
-                                overflow: elide;
+    // Menú del estado propio (al pulsar el nombre).
+    menu-estado := PopupWindow {
+        x: 84px;
+        y: 64px;
+        width: 180px;
+        Rectangle {
+            background: #ffffff;
+            border-width: 1px;
+            border-color: Estilo.borde-control;
+            border-radius: 4px;
+            drop-shadow-blur: 6px;
+            drop-shadow-color: #00000030;
+            VerticalLayout {
+                padding: 4px;
+                for opcion in ["disponible", "ausente", "ocupado", "invisible"]: Rectangle {
+                    height: 26px;
+                    border-radius: 3px;
+                    background: zona-opcion.has-hover ? #e3eefb : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            Punto {
+                                relleno: opcion == "invisible" ? #ffffff : root.color-estado(opcion);
+                                anillo: opcion == "invisible" ? Estilo.sin-presencia : root.color-estado(opcion).darker(20%);
                             }
-
-                            VerticalLayout {
-                                alignment: center;
-                                Etiqueta {
-                                    texto: chat.etiqueta;
-                                    fondo: chat.color-etiqueta;
-                                }
-                            }
-
-                            Rectangle { }
                         }
 
                         Text {
-                            text: chat.preview;
-                            color: #5b6b7f;
-                            font-size: 12px;
-                            overflow: elide;
+                            text: root.texto-estado(opcion);
+                            color: Estilo.texto;
+                            vertical-alignment: center;
                         }
                     }
 
-                    if chat.unread > 0: VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: max(18px, numero.preferred-width + 10px);
-                            height: 16px;
-                            border-radius: 8px;
-                            background: #d13438;
-                            numero := Text {
-                                text: chat.unread;
-                                color: #ffffff;
-                                font-size: 10px;
-                                font-weight: 700;
-                            }
+                    zona-opcion := TouchArea {
+                        clicked => {
+                            root.cambiar-estado(opcion);
                         }
                     }
                 }
             }
         }
+    }
 
-        Rectangle {
-            height: 1px;
-            background: #b5cbe6;
-        }
+    MarcoVentana {
+        width: root.width;
+        height: root.height;
 
-        Rectangle {
-            height: 26px;
-            background: #eef4fb;
+        VerticalLayout {
+            padding: 1px;
+
+            BarraTitulo {
+                titulo: "Zumby";
+                subtitulo: "· Chat con Zumbidos";
+                maximizar: true;
+                arrastrar => {
+                    root.arrastrar();
+                }
+                minimizado => {
+                    root.minimizar();
+                }
+                maximizado => {
+                    root.maximizar();
+                }
+                cerrado => {
+                    root.cerrar();
+                }
+            }
+
+            // Perfil.
+            Rectangle {
+                vertical-stretch: 0;
+                background: @linear-gradient(180deg, #e3eefb 0%, #ffffff 100%);
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-top: 14px;
+                    padding-bottom: 12px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: start;
+                        Avatar {
+                            tamano: 64px;
+                            iniciales: root.iniciales-propias;
+                            fondo: #f2c48f;
+                            tinta: #6b3d10;
+                            estado: root.color-estado(root.estado-propio);
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 5px;
+                        horizontal-stretch: 1;
+                        HorizontalLayout {
+                            alignment: start;
+                            Rectangle {
+                                border-radius: 4px;
+                                background: zona-nombre.has-hover ? #d6e4f5 : transparent;
+                                HorizontalLayout {
+                                    padding-left: 4px;
+                                    padding-right: 4px;
+                                    padding-top: 2px;
+                                    padding-bottom: 2px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: root.nombre-propio;
+                                        font-size: 15px;
+                                        font-weight: 600;
+                                        color: Estilo.texto;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Text {
+                                        text: "(" + root.texto-estado(root.estado-propio) + ")";
+                                        color: root.color-estado(root.estado-propio).darker(15%);
+                                        vertical-alignment: center;
+                                    }
+
+                                    Path {
+                                        width: 10px;
+                                        height: 10px;
+                                        y: (parent.height - self.height) / 2;
+                                        viewbox-width: 10;
+                                        viewbox-height: 10;
+                                        commands: "M 2 3.5 L 5 6.5 L 8 3.5";
+                                        stroke: Estilo.icono;
+                                        stroke-width: 1.4px;
+                                        fill: transparent;
+                                    }
+                                }
+
+                                zona-nombre := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        menu-estado.show();
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 24px;
+                            border-radius: 4px;
+                            border-width: 1px;
+                            border-color: mensaje.enfocada ? Estilo.acento : #d3e0ef;
+                            background: #f6f9fd;
+                            mensaje := Entrada {
+                                x: 7px;
+                                width: parent.width - 14px;
+                                height: parent.height;
+                                aviso: "Escribe un mensaje personal";
+                                texto <=> root.mensaje-personal;
+                                editado(t) => {
+                                    root.mensaje-personal-editado(t);
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: root.resumen-cuentas;
+                            font-size: 11px;
+                            color: Estilo.secundario;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+
+            // Pestañas.
             HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
-                spacing: 8px;
-                Text {
-                    text: root.status;
-                    color: #4f5f73;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    horizontal-stretch: 1;
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-bottom: 8px;
+                spacing: 4px;
+                Pestana {
+                    texto: "Contactos";
+                    activa: root.pestana == 0;
+                    clicked => {
+                        root.cambiar-pestana(0);
+                    }
                 }
 
-                Text {
-                    text: "+ Telegram";
-                    color: anadir.has-hover ? #1f6fd1 : #1a6fb5;
-                    font-size: 11px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    anadir := TouchArea {
-                        mouse-cursor: pointer;
+                Pestana {
+                    texto: "Estados";
+                    activa: root.pestana == 1;
+                    numero: root.estados-nuevos;
+                    color-numero: Estilo.disponible;
+                    clicked => {
+                        root.cambiar-pestana(1);
+                    }
+                }
+
+                Pestana {
+                    texto: "Canales";
+                    activa: root.pestana == 2;
+                    numero: root.canales-sin-leer;
+                    color-numero: Estilo.acento;
+                    clicked => {
+                        root.cambiar-pestana(2);
+                    }
+                }
+            }
+
+            // Buscador y botones.
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 10px;
+                padding-bottom: 8px;
+                spacing: 4px;
+                Rectangle {
+                    height: 30px;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: buscador.enfocada ? Estilo.acento : Estilo.borde-control;
+                    background: #ffffff;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 6px;
+                        Path {
+                            width: 14px;
+                            height: 14px;
+                            y: (parent.height - self.height) / 2;
+                            viewbox-width: 16;
+                            viewbox-height: 16;
+                            commands: "M 11.5 7 A 4.5 4.5 0 1 1 2.5 7 A 4.5 4.5 0 1 1 11.5 7 M 10.5 10.5 L 14 14";
+                            stroke: Estilo.secundario-2;
+                            stroke-width: 1.5px;
+                            fill: transparent;
+                        }
+
+                        buscador := Entrada {
+                            horizontal-stretch: 1;
+                            aviso: root.pestana == 2 ? "Buscar canales..." : "Buscar contactos o grupos...";
+                            editado(t) => {
+                                root.buscar(t);
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    // Persona con un "+" verde. TODO: menú con "Añadir contacto" cuando los módulos
+                    // lo permitan; de momento, añadir una cuenta.
+                    BotonIcono {
+                        trazo: "M 11.2 7 A 3.2 3.2 0 1 1 4.8 7 A 3.2 3.2 0 1 1 11.2 7 M 2.5 17 C 3.1 13.8 5.3 12 8 12 C 10.7 12 12.9 13.8 13.5 17";
+                        trazo-verde: "M 16 6 L 16 12 M 13 9 L 19 9";
                         clicked => {
-                            root.anadir-telegram();
+                            root.anadir-cuenta();
+                        }
+                    }
+                }
+            }
+
+            // Filtros por cuenta (solo con más de una cuenta).
+            if root.filtros.length > 2: HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-bottom: 10px;
+                spacing: 6px;
+                alignment: start;
+                for filtro in root.filtros: FichaFiltro {
+                    texto: filtro.texto;
+                    activa: filtro.activo;
+                    clicked => {
+                        root.filtrar(filtro.id);
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: #e1e9f3;
+            }
+
+            // La lista.
+            Rectangle {
+                vertical-stretch: 1;
+                if root.filas.length == 0: Text {
+                    x: 20px;
+                    width: parent.width - 40px;
+                    text: root.vacio;
+                    color: Estilo.secundario-2;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                ListView {
+                    for fila in root.filas: Rectangle {
+                        height: fila.cabecera ? (fila.seccion == root.filas[0].seccion ? 26px : 30px) : 38px;
+                        clip: true;
+                        background: fila.cabecera ? transparent : (fila.seleccionada ? #dbe9fb : (zona.has-hover ? #eef5fd : transparent));
+
+                        // Cabecera de sección: se pliega al pulsarla.
+                        if fila.cabecera: HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-bottom: 3px;
+                            spacing: 6px;
+                            alignment: start;
+                            Path {
+                                width: 10px;
+                                height: 10px;
+                                y: parent.height - self.height - 6px;
+                                viewbox-width: 10;
+                                viewbox-height: 10;
+                                commands: fila.plegada ? "M 3.5 2 L 6.5 5 L 3.5 8" : "M 2 3.5 L 5 6.5 L 8 3.5";
+                                stroke: Estilo.cabecera-grupo;
+                                stroke-width: 1.4px;
+                                fill: transparent;
+                            }
+
+                            Text {
+                                text: fila.titulo;
+                                color: Estilo.cabecera-grupo;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: bottom;
+                            }
+
+                            Text {
+                                text: fila.cuantos;
+                                color: Estilo.secundario-2;
+                                font-size: 12px;
+                                vertical-alignment: bottom;
+                            }
+                        }
+
+                        if !fila.cabecera: HorizontalLayout {
+                            padding-left: fila.grupo ? 24px : 26px;
+                            padding-right: 12px;
+                            spacing: 9px;
+                            if fila.grupo: VerticalLayout {
+                                alignment: center;
+                                IconoGrupo { }
+                            }
+                            if !fila.grupo: VerticalLayout {
+                                alignment: center;
+                                Punto {
+                                    relleno: fila.punto;
+                                    anillo: fila.anillo;
+                                }
+                            }
+                            HorizontalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 0;
+                                Text {
+                                    text: fila.titulo;
+                                    color: Estilo.texto;
+                                    font-weight: fila.unread > 0 ? 700 : 400;
+                                    max-width: self.preferred-width;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 0;
+                                }
+
+                                if fila.preview != "": Text {
+                                    text: " – " + fila.preview;
+                                    color: Estilo.secundario-2;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    min-width: 0;
+                                }
+                            }
+
+                            if fila.unread > 0: VerticalLayout {
+                                alignment: center;
+                                Contador {
+                                    numero: fila.unread;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Etiqueta {
+                                    texto: fila.etiqueta;
+                                    fondo: fila.color-etiqueta;
+                                }
+                            }
+                        }
+
+                        zona := TouchArea {
+                            clicked => {
+                                if (fila.cabecera) {
+                                    root.plegar(fila.seccion);
+                                } else {
+                                    root.seleccionar(fila.cuenta, fila.id);
+                                }
+                            }
+                            double-clicked => {
+                                if (!fila.cabecera) {
+                                    root.abrir(fila.cuenta, fila.id);
+                                }
+                            }
+                        }
+
+                        if !fila.cabecera: ContextMenuArea {
+                            Menu {
+                                MenuItem {
+                                    title: "Abrir conversación";
+                                    activated => {
+                                        root.abrir(fila.cuenta, fila.id);
+                                    }
+                                }
+
+                                MenuItem {
+                                    title: fila.favorito ? "Quitar de favoritos" : "Añadir a favoritos";
+                                    activated => {
+                                        root.favorito(fila.cuenta, fila.id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Estado de los módulos.
+            Rectangle {
+                height: 1px;
+                background: #d5e1ef;
+            }
+
+            Rectangle {
+                height: 28px;
+                background: #f3f7fc;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 12px;
+                    alignment: start;
+                    for m in root.modulos: HorizontalLayout {
+                        spacing: 5px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 7px;
+                                height: 7px;
+                                border-radius: 3.5px;
+                                background: m.encendido ? m.color : transparent;
+                                border-width: m.encendido ? 0 : 1.5px;
+                                border-color: #8a96a3;
+                            }
+                        }
+
+                        Text {
+                            text: zona-modulo.has-hover && m.detalle != "" ? m.nombre + ": " + m.detalle : m.nombre;
+                            color: zona-modulo.has-hover ? Estilo.acento : Estilo.secundario;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            zona-modulo := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.modulo(m.cuenta);
+                                }
+                            }
                         }
                     }
                 }

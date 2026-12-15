@@ -229,13 +229,11 @@ impl Conversacion {
 
         v.on_arrastrar({
             let con = con.clone();
-            move || {
-                con(&|c, _| {
-                    c.ventana.window().with_winit_window(|w| {
-                        let _ = w.drag_window();
-                    });
-                })
-            }
+            move || con(&|c, _| crate::arrastrar(c.ventana.window()))
+        });
+        v.on_maximizar({
+            let con = con.clone();
+            move || con(&|c, _| crate::alternar_maximizada(c.ventana.window()))
         });
         v.on_minimizar({
             let con = con.clone();
