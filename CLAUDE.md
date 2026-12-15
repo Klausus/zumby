@@ -513,7 +513,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 8. **Módulo Signal.**
 9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.
 
-**Siguiente tarea (16/12/2026):** las fases 1 y 2 están hechas y probadas con una cuenta real de Telegram, y la multimedia básica se ha adelantado (ver la fase 2). Falta que el propietario la pruebe con su cuenta. Después, la fase 3 (interfaz estilo MSN: lista de contactos de los mockups, ventana de grupo, modo lite, ajustes). La UI se sigue desarrollando contra `zumby-mod-fake`.
+**Siguiente tarea (16/12/2026):** las fases 1 y 2 están hechas y probadas con una cuenta real de Telegram, y la multimedia básica se ha adelantado (ver la fase 2; el propietario la probó con su cuenta el 16/12/2026 y funciona). Ahora toca la fase 3 (interfaz estilo MSN: lista de contactos de los mockups, ventana de grupo, modo lite, ajustes). La UI se sigue desarrollando contra `zumby-mod-fake`.
 
 ### Sistemas soportados (decidido)
 
