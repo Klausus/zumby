@@ -5,6 +5,7 @@
 
 pub mod almacen;
 pub mod modulo;
+pub mod nucleo;
 pub mod supervisor;
 pub mod zumbido;
 

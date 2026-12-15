@@ -276,6 +276,13 @@ pub enum MessageContent {
     },
 }
 
+impl FormattedText {
+    /// Texto sin formato.
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self { text: text.into(), entities: Vec::new() }
+    }
+}
+
 impl MessageContent {
     /// El texto del mensaje o el pie de la multimedia (lo que se busca y se previsualiza).
     pub fn text(&self) -> &str {
@@ -314,6 +321,56 @@ pub struct GetHistoryParams {
     #[serde(default)]
     pub before: Option<String>,
     pub limit: u32,
+}
+
+/// Parámetros de `send_text`. La respuesta es el `ChatMessage` enviado.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SendTextParams {
+    pub chat_id: String,
+    pub text: FormattedText,
+    #[serde(default)]
+    pub reply_to: Option<String>,
+}
+
+/// Parámetros de `mark_read`: todo lo recibido en el chat hasta `message_id` (o hasta el final).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MarkReadParams {
+    pub chat_id: String,
+    #[serde(default)]
+    pub message_id: Option<String>,
+}
+
+/// Evento `typing`: alguien empieza o deja de escribir en un chat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TypingEvent {
+    pub chat_id: String,
+    pub sender_id: String,
+    #[serde(default)]
+    pub sender_name: Option<String>,
+    pub typing: bool,
+}
+
+/// Evento `message_edited`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageEditedEvent {
+    pub chat_id: String,
+    pub message_id: String,
+    pub content: MessageContent,
+    pub edit_date: i64,
+}
+
+/// Evento `message_deleted`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageDeletedEvent {
+    pub chat_id: String,
+    pub message_ids: Vec<String>,
+}
+
+/// Evento `logged_in`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoggedInEvent {
+    /// Nombre de la cuenta propia (el que sale en "Joan dice:").
+    pub display_name: String,
 }
 
 // ───────────────────────────── Texto con entidades ─────────────────────────────

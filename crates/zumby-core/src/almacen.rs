@@ -186,6 +186,25 @@ impl Almacen {
         Ok(filas.collect::<Result<_, _>>()?)
     }
 
+    /// Un mensaje recibido más sin leer.
+    pub fn sumar_no_leido(&self, chat: &str) -> Result<(), AlmacenError> {
+        self.db.execute("UPDATE chats SET no_leidos = no_leidos + 1 WHERE id = ?1", [chat])?;
+        Ok(())
+    }
+
+    pub fn chat(&self, id: &str) -> Result<Option<ChatSummary>, AlmacenError> {
+        Ok(self.chats()?.into_iter().find(|c| c.id == id))
+    }
+
+    /// ¿Hay algún mensaje guardado del chat?
+    pub fn tiene_mensajes(&self, chat: &str) -> Result<bool, AlmacenError> {
+        Ok(self
+            .db
+            .query_row("SELECT 1 FROM mensajes WHERE chat = ?1 LIMIT 1", [chat], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
     pub fn marcar_leido(&self, chat: &str) -> Result<(), AlmacenError> {
         self.db.execute("UPDATE chats SET no_leidos = 0 WHERE id = ?1", [chat])?;
         Ok(())

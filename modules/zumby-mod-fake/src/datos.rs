@@ -1,0 +1,249 @@
+//! Datos falsos: los chats de los mockups y un historial generado para cada uno.
+//!
+//! El historial es siempre el mismo para cada chat (ids del 1 al N), con texto con formato,
+//! enlaces, emojis, mensajes largos y algún zumbido. Las fechas acaban una hora antes de que
+//! arranque el módulo.
+
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use zumby_protocol::{ChatKind, ChatMessage, ChatSummary, EntityKind, FormattedText, MessageContent, TextEntity};
+
+pub const NOMBRE_PROPIO: &str = "Joan";
+
+/// (id, título, tipo, no leídos, participantes (id, nombre), mensajes de historial)
+type Chat = (&'static str, &'static str, ChatKind, u32, &'static [(&'static str, &'static str)], u32);
+
+/// Los mismos chats que salen en los mockups (`docs/mockup/Main.dc.html`).
+const CHATS: &[Chat] = &[
+    ("1", "Ana García", ChatKind::Direct, 2, &[("ana", "Ana García")], 400),
+    ("2", "Marc Puig", ChatKind::Direct, 0, &[("marc", "Marc Puig")], 60),
+    ("3", "Mamá", ChatKind::Direct, 0, &[("mama", "Mamá")], 120),
+    (
+        "4",
+        "Familia",
+        ChatKind::Group,
+        12,
+        &[("mama", "Mamá"), ("rosa", "Tía Rosa"), ("pau", "Pau"), ("abuela", "Abuela Carmen")],
+        250,
+    ),
+    (
+        "5",
+        "Equipo Backend",
+        ChatKind::Group,
+        3,
+        &[("laura", "Laura Vidal"), ("sergi", "Sergi Mas"), ("nuria", "Núria Ferrer")],
+        150,
+    ),
+    ("6", "Despliegues", ChatKind::Bot, 0, &[("bot", "Despliegues")], 40),
+    ("7", "Noticias Tech", ChatKind::Channel, 0, &[("canal", "Noticias Tech")], 30),
+];
+
+/// Una hora antes de arrancar: ahí acaba el historial.
+fn base() -> i64 {
+    static BASE: OnceLock<i64> = OnceLock::new();
+    *BASE.get_or_init(|| SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) - 3600)
+}
+
+pub fn chats() -> Vec<ChatSummary> {
+    CHATS
+        .iter()
+        .map(|&(id, titulo, tipo, no_leidos, _, total)| {
+            let ultimo = mensaje(id, total);
+            ChatSummary {
+                id: id.into(),
+                title: titulo.into(),
+                kind: tipo,
+                unread: no_leidos,
+                last_message: Some(ultimo.content.text().chars().take(100).collect()),
+                last_activity: Some(ultimo.date),
+            }
+        })
+        .collect()
+}
+
+/// Los `limite` mensajes anteriores a `antes` (o los últimos), en orden cronológico.
+pub fn historial(chat: &str, antes: Option<&str>, limite: u32) -> Vec<ChatMessage> {
+    let Some(&(.., total)) = CHATS.iter().find(|c| c.0 == chat) else { return Vec::new() };
+    let fin = match antes {
+        // Los ids del historial son números del 1 al total; uno nuevo (mayor) pide desde el final.
+        Some(id) => id.parse::<u32>().map_or(total, |n| n.saturating_sub(1).min(total)),
+        None => total,
+    };
+    let inicio = fin.saturating_sub(limite) + 1;
+    (inicio..=fin).map(|n| mensaje(chat, n)).collect()
+}
+
+/// Quién contesta cuando escribes en un chat (en los canales y bots, nadie).
+pub fn quien_contesta(chat: &str) -> Option<(&'static str, &'static str)> {
+    let (_, _, tipo, _, participantes, _) = CHATS.iter().find(|c| c.0 == chat)?;
+    match tipo {
+        ChatKind::Direct | ChatKind::Group => participantes.first().copied(),
+        ChatKind::Bot | ChatKind::Channel => None,
+    }
+}
+
+/// Lo que contesta el contacto. A un zumbido, otro zumbido.
+pub fn respuesta(recibido: &str) -> FormattedText {
+    let limpio: String = recibido.chars().filter(|c| !c.is_whitespace() && *c != '\u{FE0F}').collect();
+    if limpio == "\u{1F4F3}" {
+        return FormattedText::plain("📳");
+    }
+    const RESPUESTAS: &[&str] = &[
+        "¡Jajaja! 😂",
+        "Vale, me parece bien 👍",
+        "¿En serio? 😮",
+        "Ahora no puedo, te digo luego",
+        "Perfecto, nos vemos ahí",
+        "😍😍",
+    ];
+    let indice = recibido.chars().map(|c| c as usize).sum::<usize>() % RESPUESTAS.len();
+    FormattedText::plain(RESPUESTAS[indice])
+}
+
+/// El mensaje espontáneo número `n`: (chat, id del autor, nombre, texto).
+pub fn espontaneo(n: u64) -> (&'static str, &'static str, &'static str, &'static str) {
+    const QUIEN: &[(&str, &str, &str)] = &[
+        ("1", "ana", "Ana García"),
+        ("4", "rosa", "Tía Rosa"),
+        ("5", "laura", "Laura Vidal"),
+        ("2", "marc", "Marc Puig"),
+    ];
+    const TEXTOS: &[&str] = &[
+        "¿Estás por aquí?",
+        "¿Quién trae el postre el domingo? 🍰",
+        "El deploy en PREPRO ha ido bien ✅",
+        "¿Has visto el partido? ⚽",
+        "Te paso las fotos luego 📸",
+    ];
+    let (chat, id, nombre) = QUIEN[n as usize % QUIEN.len()];
+    (chat, id, nombre, TEXTOS[n as usize % TEXTOS.len()])
+}
+
+// ───────────────────────────── Historial generado ─────────────────────────────
+
+/// Construye un texto a partir de tramos `(texto, estilo)`, con los desplazamientos en UTF-16
+/// como lo haría un módulo real.
+fn tramos(partes: &[(&str, Option<EntityKind>)]) -> FormattedText {
+    let mut texto = String::new();
+    let mut entidades = Vec::new();
+    for (parte, estilo) in partes {
+        let offset = texto.encode_utf16().count() as u32;
+        texto.push_str(parte);
+        if let Some(kind) = estilo {
+            entidades.push(TextEntity { offset, length: parte.encode_utf16().count() as u32, kind: kind.clone() });
+        }
+    }
+    FormattedText { text: texto, entities: entidades }
+}
+
+/// Plantillas: (es propio, texto). Se recorren en orden a lo largo del historial.
+fn plantilla(n: usize) -> (bool, FormattedText) {
+    use EntityKind::*;
+    let p = FormattedText::plain;
+    let todas: [(bool, FormattedText); 16] = [
+        (false, p("Ya estoy de vuelta de Lisboa 🇵🇹✈️")),
+        (false, p("¿Café mañana por la mañana? ☕")),
+        (true, p("¡Claro! A las 10 en el sitio de siempre 👍🏽")),
+        (
+            true,
+            tramos(&[
+                ("Por cierto, estoy haciendo un ", None),
+                ("cliente tipo messenger", Some(Bold)),
+                (" para WhatsApp y Telegram 😎", None),
+            ]),
+        ),
+        (false, p("Jajaja qué nostalgia 😂😂 ¿Tendrá zumbidos?")),
+        (
+            true,
+            tramos(&[
+                ("Mira esto: ", None),
+                ("cómo construir un cliente ligero", Some(TextUrl { url: "https://blog.ejemplo.dev/clientes".into() })),
+            ]),
+        ),
+        (
+            false,
+            tramos(&[
+                ("Mañana ", None),
+                ("sin falta", Some(Italic)),
+                (" a las 10 (", None),
+                ("no a las 9:30", Some(Strikethrough)),
+                (") y trae el cable ", None),
+                ("USB-C", Some(Code)),
+            ]),
+        ),
+        (false, p("👨‍👩‍👧‍👦 Comida familiar el domingo en casa de la abuela")),
+        (false, p("📳")),
+        (true, p("Perdona, estaba en la ducha jaja 🚿")),
+        (true, p("😀")),
+        (false, p("❤️🔥✨")),
+        (
+            true,
+            tramos(&[
+                ("¿Has visto el ", None),
+                ("subrayado", Some(Underline)),
+                (" y la ", None),
+                ("negrita", Some(Bold)),
+                ("?", None),
+            ]),
+        ),
+        (
+            false,
+            p(
+                "Este es un mensaje largo para comprobar cómo se reparten las líneas cuando el texto no cabe en el ancho de la ventana. Incluye acentos (áéíóú, ñ, ü), signos de apertura ¿¡ y algún emoji en medio 🙂.",
+            ),
+        ),
+        (false, p("Banderas y nuevos: 🇪🇸 🇫🇷 🇯🇵 🏳️‍🌈 👩🏻‍💻 🧑🏿‍🚀 🫠 🪿")),
+        (true, p("Vale, hablamos luego 👋")),
+    ];
+    let (propio, texto) = &todas[n % todas.len()];
+    (*propio, texto.clone())
+}
+
+/// El mensaje número `n` (de 1 a total) del chat.
+fn mensaje(chat: &str, n: u32) -> ChatMessage {
+    let &(_, _, tipo, _, participantes, total) = CHATS.iter().find(|c| c.0 == chat).expect("chat conocido");
+    let (mut propio, texto) = plantilla(n as usize + chat.len());
+    if matches!(tipo, ChatKind::Channel | ChatKind::Bot) {
+        propio = false;
+    }
+    let (autor_id, autor) = if propio {
+        ("yo", NOMBRE_PROPIO)
+    } else {
+        participantes[(n as usize * 7 + n as usize / 3) % participantes.len()]
+    };
+    // Entre 1 y 14 minutos entre mensajes, y una pausa de un día cada 40.
+    let separacion: i64 = (1..=n as i64).map(|i| 60 * (1 + i * 37 % 14) + if i % 40 == 0 { 86_400 } else { 0 }).sum();
+    let todo: i64 = (1..=total as i64).map(|i| 60 * (1 + i * 37 % 14) + if i % 40 == 0 { 86_400 } else { 0 }).sum();
+    ChatMessage {
+        id: n.to_string(),
+        chat_id: chat.into(),
+        sender_id: autor_id.into(),
+        sender_name: Some(autor.into()),
+        outgoing: propio,
+        date: base() - (todo - separacion),
+        edit_date: None,
+        reply_to: None,
+        forwarded: false,
+        content: MessageContent::Text { text: texto },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paginas_del_historial() {
+        let ultimos = historial("1", None, 50);
+        assert_eq!((ultimos.len(), ultimos[0].id.as_str(), ultimos[49].id.as_str()), (50, "351", "400"));
+        let anteriores = historial("1", Some("351"), 50);
+        assert_eq!((anteriores[0].id.as_str(), anteriores[49].id.as_str()), ("301", "350"));
+        assert_eq!(historial("1", Some("3"), 50).len(), 2);
+        assert!(historial("1", Some("1"), 50).is_empty());
+        assert!(historial("no-existe", None, 50).is_empty());
+        // En orden y con la fecha creciente.
+        assert!(ultimos.windows(2).all(|p| p[0].date < p[1].date));
+        assert!(ultimos[49].date <= base());
+    }
+}

@@ -3,17 +3,50 @@
 //! Sirve para desarrollar la interfaz y el supervisor sin arriesgar cuentas reales (CLAUDE.md §3).
 //! Termina cuando se cierra su stdin (es decir, cuando el core se cierra o lo suelta).
 //!
-//! Opciones para probar el supervisor:
+//! Se comporta como un servicio:
+//! - Historial por páginas (`get_history`), con texto con formato, enlaces y zumbidos.
+//! - Al enviar (`send_text`) responde con el mensaje enviado; a los pocos segundos el contacto
+//!   "escribe" y contesta. A un zumbido contesta con otro zumbido.
+//!
+//! Opciones:
+//!   --mensajes-cada S     cada S segundos, un contacto manda un mensaje
 //!   --caer-tras MS        termina con error a los MS milisegundos (simula una caída)
 //!   --version-protocolo N responde al saludo con otra versión del protocolo
 
+mod datos;
+
 use std::io::{self, BufRead, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use zumby_protocol::{
-    self as proto, Capabilities, ChatKind, ChatSummary, HelloParams, HelloResult, Message, Notification,
-    PROTOCOL_VERSION, Response, RpcError, events, methods,
+    self as proto, Capabilities, ChatMessage, FormattedText, GetHistoryParams, HelloParams, HelloResult, Message,
+    MessageContent, Notification, PROTOCOL_VERSION, Response, RpcError, SendTextParams, TypingEvent, events, methods,
 };
+
+/// La salida es compartida: responden el bucle principal y los hilos que simulan al contacto.
+#[derive(Clone)]
+struct Salida(Arc<Mutex<io::Stdout>>);
+
+impl Salida {
+    fn escribir(&self, mensaje: &Message) {
+        let linea = proto::encode(mensaje).expect("los mensajes propios siempre se serializan");
+        let mut stdout = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        // Si el core ha cerrado la tubería no hay nada más que hacer.
+        if stdout.write_all(linea.as_bytes()).and_then(|()| stdout.flush()).is_err() {
+            std::process::exit(0);
+        }
+    }
+
+    fn evento(&self, metodo: &str, params: Value) {
+        self.escribir(&Message::Notification(Notification::new(metodo, params)));
+    }
+}
+
+/// Ids de los mensajes nuevos (los del historial van del 1 al N de cada chat).
+static SIGUIENTE_ID: AtomicU64 = AtomicU64::new(1_000_000);
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -23,17 +56,19 @@ fn main() {
     };
     if let Some(ms) = opcion("--caer-tras") {
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(ms));
+            std::thread::sleep(Duration::from_millis(ms));
             eprintln!("[mod-fake] caída simulada");
             std::process::exit(1);
         });
     }
     let version = opcion("--version-protocolo").map_or(PROTOCOL_VERSION, |v| v as u32);
+    let salida = Salida(Arc::new(Mutex::new(io::stdout())));
+    if let Some(segundos) = opcion("--mensajes-cada").filter(|s| *s > 0) {
+        let s = salida.clone();
+        std::thread::spawn(move || mensajes_espontaneos(&s, Duration::from_secs(segundos)));
+    }
 
-    let stdin = io::stdin();
-    let mut stdout = io::stdout().lock();
-
-    for linea in stdin.lock().lines() {
+    for linea in io::stdin().lock().lines() {
         let Ok(linea) = linea else { break };
         let peticion = match proto::decode(&linea) {
             Ok(Message::Request(peticion)) => peticion,
@@ -44,24 +79,27 @@ fn main() {
             }
         };
 
-        let respuesta = match atender(&peticion.method, peticion.params, version) {
+        let respuesta = match atender(&peticion.method, peticion.params, version, &salida) {
             Ok(resultado) => Response::ok(peticion.id, resultado),
             Err(error) => Response::err(peticion.id, error),
         };
-        escribir(&mut stdout, &Message::Response(respuesta));
+        salida.escribir(&Message::Response(respuesta));
 
-        if peticion.method == methods::LOGIN {
-            let evento = Notification::new(events::LOGGED_IN, json!({ "display_name": "Joan (pruebas)" }));
-            escribir(&mut stdout, &Message::Notification(evento));
+        // Tras el saludo (o un login) la sesión ya está abierta.
+        if matches!(peticion.method.as_str(), methods::HELLO | methods::LOGIN) {
+            salida.evento(events::LOGGED_IN, json!({ "display_name": datos::NOMBRE_PROPIO }));
         }
     }
 }
 
-fn atender(metodo: &str, params: Value, version: u32) -> Result<Value, RpcError> {
+fn parametros<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, RpcError> {
+    serde_json::from_value(params).map_err(|e| RpcError::new(RpcError::INVALID_PARAMS, e.to_string()))
+}
+
+fn atender(metodo: &str, params: Value, version: u32, salida: &Salida) -> Result<Value, RpcError> {
     match metodo {
         methods::HELLO => {
-            let hola: HelloParams =
-                serde_json::from_value(params).map_err(|e| RpcError::new(RpcError::INVALID_PARAMS, e.to_string()))?;
+            let hola: HelloParams = parametros(params)?;
             eprintln!("[mod-fake] hola, cuenta {} (protocolo v{})", hola.account_id, hola.protocol_version);
             Ok(json!(HelloResult {
                 protocol_version: version,
@@ -71,8 +109,18 @@ fn atender(metodo: &str, params: Value, version: u32) -> Result<Value, RpcError>
             }))
         }
         methods::GET_CAPABILITIES => Ok(json!(capacidades())),
-        methods::LOGIN | methods::LOGOUT => Ok(Value::Null),
-        methods::LIST_CHATS => Ok(json!(chats())),
+        methods::LOGIN | methods::LOGOUT | methods::MARK_READ | methods::SET_TYPING => Ok(Value::Null),
+        methods::LIST_CHATS => Ok(json!(datos::chats())),
+        methods::GET_HISTORY => {
+            let p: GetHistoryParams = parametros(params)?;
+            Ok(json!(datos::historial(&p.chat_id, p.before.as_deref(), p.limit)))
+        }
+        methods::SEND_TEXT => {
+            let p: SendTextParams = parametros(params)?;
+            let enviado = mensaje_nuevo(&p.chat_id, None, MessageContent::Text { text: p.text.clone() });
+            contestar(salida.clone(), p.chat_id, p.text.text);
+            Ok(json!(enviado))
+        }
         otro => Err(RpcError::method_not_found(otro)),
     }
 }
@@ -90,31 +138,55 @@ fn capacidades() -> Capabilities {
     }
 }
 
-/// Los mismos chats que salen en los mockups (`docs/mockup/Main.dc.html`).
-fn chats() -> Vec<ChatSummary> {
-    let chat = |id: &str, titulo: &str, tipo, no_leidos, ultimo: &str| ChatSummary {
-        id: id.into(),
-        title: titulo.into(),
-        kind: tipo,
-        unread: no_leidos,
-        last_message: Some(ultimo.into()),
-        last_activity: None,
-    };
-    vec![
-        chat("1", "Ana García", ChatKind::Direct, 2, "¿Café mañana?"),
-        chat("2", "Marc Puig", ChatKind::Direct, 0, "Escuchando: Daft Punk"),
-        chat("3", "Mamá", ChatKind::Direct, 0, "sin estado disponible"),
-        chat("4", "Familia", ChatKind::Group, 12, "Tía Rosa: ¿quién trae el postre?"),
-        chat("5", "Equipo Backend", ChatKind::Group, 3, "Laura: deploy en PREPRO OK"),
-        chat("6", "Despliegues", ChatKind::Bot, 0, "Desplegando v2.14.0 en PREPRO… 60 %"),
-        chat("7", "Noticias Tech", ChatKind::Channel, 0, "Consejo del día: activa la verificación…"),
-    ]
+fn ahora() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-fn escribir(stdout: &mut impl Write, mensaje: &Message) {
-    let linea = proto::encode(mensaje).expect("los mensajes propios siempre se serializan");
-    // Si el core ha cerrado la tubería no hay nada más que hacer.
-    if stdout.write_all(linea.as_bytes()).and_then(|()| stdout.flush()).is_err() {
-        std::process::exit(0);
+/// Un mensaje con la fecha de ahora. Sin `autor` es propio.
+fn mensaje_nuevo(chat: &str, autor: Option<(&str, &str)>, content: MessageContent) -> ChatMessage {
+    ChatMessage {
+        id: SIGUIENTE_ID.fetch_add(1, Ordering::Relaxed).to_string(),
+        chat_id: chat.into(),
+        sender_id: autor.map_or("yo", |(id, _)| id).into(),
+        sender_name: autor.map(|(_, nombre)| nombre.into()),
+        outgoing: autor.is_none(),
+        date: ahora(),
+        edit_date: None,
+        reply_to: None,
+        forwarded: false,
+        content,
+    }
+}
+
+/// El contacto escribe y contesta. A un zumbido contesta con otro (para probar el temblor).
+fn contestar(salida: Salida, chat: String, recibido: String) {
+    let Some((id, nombre)) = datos::quien_contesta(&chat) else { return };
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1200));
+        let escribiendo = |activo: bool| TypingEvent {
+            chat_id: chat.clone(),
+            sender_id: id.into(),
+            sender_name: Some(nombre.into()),
+            typing: activo,
+        };
+        salida.evento(events::TYPING, json!(escribiendo(true)));
+        std::thread::sleep(Duration::from_millis(2500));
+        salida.evento(events::TYPING, json!(escribiendo(false)));
+        let texto = datos::respuesta(&recibido);
+        let mensaje = mensaje_nuevo(&chat, Some((id, nombre)), MessageContent::Text { text: texto });
+        salida.evento(events::MESSAGE, json!(mensaje));
+    });
+}
+
+/// Cada `cada`, un contacto distinto manda un mensaje.
+fn mensajes_espontaneos(salida: &Salida, cada: Duration) {
+    let mut n = 0u64;
+    loop {
+        std::thread::sleep(cada);
+        let (chat, id, nombre, texto) = datos::espontaneo(n);
+        let mensaje =
+            mensaje_nuevo(chat, Some((id, nombre)), MessageContent::Text { text: FormattedText::plain(texto) });
+        salida.evento(events::MESSAGE, json!(mensaje));
+        n += 1;
     }
 }

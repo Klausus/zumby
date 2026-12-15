@@ -7517,6 +7517,7 @@ dependencies = [
 name = "zumby-mod-fake"
 version = "0.0.1"
 dependencies = [
+ "serde",
  "serde_json",
  "tokio",
  "zumby-core",

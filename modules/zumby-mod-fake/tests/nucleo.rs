@@ -1,0 +1,106 @@
+//! El núcleo con el módulo de pruebas: sincronizar, guardar, enviar y recibir.
+
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use zumby_core::nucleo::{Aviso, DescripcionCuenta, Nucleo};
+use zumby_core::protocolo::FormattedText;
+use zumby_core::supervisor::EstadoCuenta;
+
+fn cuenta(args: &[&str]) -> DescripcionCuenta {
+    DescripcionCuenta {
+        id: "fake-1".into(),
+        binario: PathBuf::from(env!("CARGO_BIN_EXE_zumby-mod-fake")),
+        args: args.iter().map(|a| a.to_string()).collect(),
+    }
+}
+
+fn carpeta(nombre: &str) -> PathBuf {
+    let c = std::env::temp_dir().join(format!("zumby-test-{nombre}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&c);
+    c
+}
+
+/// Espera a un aviso que cumpla `condicion` (descarta los demás).
+fn esperar(rx: &mpsc::Receiver<Aviso>, condicion: impl Fn(&Aviso) -> bool) -> Aviso {
+    let limite = Instant::now() + Duration::from_secs(15);
+    loop {
+        let quedan = limite.saturating_duration_since(Instant::now());
+        let aviso = rx.recv_timeout(quedan).expect("no llegó el aviso esperado");
+        if condicion(&aviso) {
+            return aviso;
+        }
+    }
+}
+
+#[test]
+fn sincroniza_envia_y_recibe() {
+    let datos = carpeta("nucleo");
+    let (tx, rx) = mpsc::channel();
+    let nucleo = Nucleo::arrancar(&datos, vec![cuenta(&[])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+
+    esperar(&rx, |a| matches!(a, Aviso::Estado { estado: EstadoCuenta::Conectada { .. }, .. }));
+    // Dos avisos de chats: tras la lista y tras el historial inicial.
+    esperar(&rx, |a| matches!(a, Aviso::Chats { .. }));
+    esperar(&rx, |a| matches!(a, Aviso::Chats { .. }));
+
+    let chats = nucleo.chats().unwrap();
+    assert_eq!(chats.len(), 7);
+    assert!(chats.iter().any(|(c, chat)| c == "fake-1" && chat.title == "Ana García" && chat.unread == 2));
+    let pagina = nucleo.historial("fake-1", "1", None, 50).unwrap();
+    assert_eq!(pagina.len(), 50);
+    assert_eq!(pagina[49].mensaje.id, "400");
+    let anterior = nucleo.historial("fake-1", "1", Some("351"), 50).unwrap();
+    assert_eq!(anterior[49].mensaje.id, "350");
+    assert_eq!(nucleo.nombre_propio("fake-1").as_deref(), Some("Joan"));
+
+    // Enviar: llega el propio y, tras "escribiendo", la respuesta (en directo).
+    nucleo.enviar_texto("fake-1", "1", FormattedText::plain("📳"));
+    let propio = esperar(&rx, |a| matches!(a, Aviso::Mensaje { mensaje, .. } if mensaje.outgoing));
+    assert!(matches!(propio, Aviso::Mensaje { nuevo: true, .. }));
+    esperar(&rx, |a| matches!(a, Aviso::Escribiendo { evento, .. } if evento.typing));
+    let respuesta = esperar(&rx, |a| matches!(a, Aviso::Mensaje { mensaje, .. } if !mensaje.outgoing));
+    let Aviso::Mensaje { mensaje, en_directo, .. } = respuesta else { unreachable!() };
+    assert!(en_directo);
+    assert_eq!(mensaje.content.text(), "📳");
+
+    // Todo queda en la base: el chat sube arriba con un no leído más.
+    let ultimos = nucleo.historial("fake-1", "1", None, 2).unwrap();
+    assert_eq!(ultimos.len(), 2);
+    assert!(ultimos[0].mensaje.outgoing && !ultimos[1].mensaje.outgoing);
+    let (_, ana) = &nucleo.chats().unwrap()[0];
+    assert_eq!((ana.title.as_str(), ana.unread), ("Ana García", 3));
+    nucleo.marcar_leido("fake-1", "1");
+    assert_eq!(nucleo.chat("fake-1", "1").unwrap().unwrap().unread, 0);
+
+    nucleo.guardar_borrador("fake-1", "1", Some("hola")).unwrap();
+    drop(nucleo);
+
+    // Al volver a abrir, lo guardado sigue ahí y no se vuelve a pedir el historial.
+    let (tx, rx) = mpsc::channel();
+    let nucleo = Nucleo::arrancar(&datos, vec![cuenta(&[])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+    assert_eq!(nucleo.historial("fake-1", "1", None, 1).unwrap()[0].mensaje.content.text(), "📳");
+    assert_eq!(nucleo.borrador("fake-1", "1").unwrap().as_deref(), Some("hola"));
+    esperar(&rx, |a| matches!(a, Aviso::Estado { estado: EstadoCuenta::Conectada { .. }, .. }));
+    drop(nucleo);
+    std::fs::remove_dir_all(&datos).unwrap();
+}
+
+#[test]
+fn mensajes_espontaneos() {
+    let datos = carpeta("espontaneos");
+    let (tx, rx) = mpsc::channel();
+    let _nucleo = Nucleo::arrancar(&datos, vec![cuenta(&["--mensajes-cada", "1"])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+    let llegado = esperar(&rx, |a| matches!(a, Aviso::Mensaje { .. }));
+    assert!(matches!(llegado, Aviso::Mensaje { en_directo: true, nuevo: true, .. }));
+}
