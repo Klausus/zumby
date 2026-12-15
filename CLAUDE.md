@@ -201,7 +201,17 @@ Lo que el webview daba hecho y aquí hay que resolver:
   - El cuadro de texto de Slint no puede subrayar, así que las palabras dudosas y sus sugerencias salen como fichas debajo del cuadro. Con muchas dudas la fila no cabe: limitar sugerencias o hacerla desplazable.
 - **Acentos con tecla muerta e IME** (chino, japonés…): `winit` los soporta, pero hay que probarlos en cada sistema.
 - **Lista virtual con alturas variables**, anclada abajo (los mensajes nuevos entran por abajo y cargar historial no debe mover el scroll), con imágenes que cargan tarde sin hacer saltar la lista.
-- **Vídeo (decidido):** en el mensaje se ve la **miniatura** (WhatsApp y Telegram la mandan) con la duración. Al pulsar, se abre el **visor en `zumby-web`**. Igual que hacen WhatsApp Desktop y Telegram Desktop.
+- **Vídeo (decidido):** en el mensaje se ve la **miniatura** (WhatsApp y Telegram la mandan) con la duración. Al pulsar se abre según el ajuste **"Abrir los vídeos"** (decidido el 15/12/2026, probado en la fase 0):
+
+  | Opción | Qué hace |
+  |---|---|
+  | **En una ventana aparte** (por defecto) | Visor de `zumby-web` en su propia ventana |
+  | **Junto al chat** | Visor de `zumby-web` sin marco, pegado al borde derecho de la ventana de chat y con su altura. Se mueve, cambia de tamaño y se oculta con ella; botón "Cerrar vídeo" en la barra de título del chat. No puede ir *dentro* de la ventana de Slint porque es otro proceso (§2). En Wayland no se pueden colocar ventanas: se usa la ventana aparte |
+  | **Con VLC** | Solo si está instalado (se busca en `/Applications`, `Program Files\VideoLAN` o el `PATH`); si no, la opción sale desactivada. Con YouTube depende del extractor de VLC, que a veces falla |
+  | **En el navegador** | YouTube por su URL; un vídeo local se abre con el navegador por defecto (no con la app asociada a `.mp4`) |
+
+  - Con **clic derecho** sobre el vídeo o la tarjeta de YouTube se puede abrir de cualquiera de las otras formas.
+  - Si una opción falla (p. ej. VLC desinstalado), se abre en ventana aparte.
 
 ### Ventanas sin marco del sistema
 
@@ -223,7 +233,9 @@ Lo que el webview daba hecho y aquí hay que resolver:
 - **El contenido web no tiene ningún puente hacia el core**: `zumby-web` no expone comandos al JavaScript de la página. Solo la app le dice qué abrir.
 - Cada página se abre en una ventana aislada, sin acceso a ficheros locales salvo el que se le pasa (vídeo o PDF).
 - Los enlaces que se pulsen dentro de una web externa se abren en el navegador del sistema.
-- Para YouTube, servir el reproductor desde un origen `https` propio de `zumby-web` para que llegue la cabecera Referer (evita el error 153, §7).
+- **YouTube (probado en la fase 0):** el reproductor (`youtube-nocookie.com/embed/<id>`) se abre directamente en la ventana con la cabecera **Referer `https://zumby.klausus.dev/`**. Metido en un iframe de una página propia (`zumbyweb://`) da el error 153 (§7).
+- La navegación solo se permite a las páginas propias y a YouTube; las ventanas nuevas (enlaces con `target=_blank`) se abren en el navegador del sistema.
+- **El vídeo lo arranca la app** (`evaluate_script`): WebKit rechaza el `play()` de la propia página aunque esté sin sonido (`NotAllowedError`), pero acepta el que lanza la app, que cuenta como acción del usuario (y lo es: acaba de pulsar el vídeo).
 - En la app nativa, el texto de los mensajes se pinta desde el modelo de entidades: no hay HTML que inyectar.
 
 ### Estilo visual (sacado del mockup)
@@ -270,6 +282,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 - `AjustesApariencia.dc.html` muestra las opciones "A la derecha (MSN clásico)" y "A la izquierda (Windows Live)". En la app real van sin esos nombres (§0).
 - `Multimedia.dc.html` y `EnlacesStickers.dc.html` muestran el vídeo y YouTube dentro del mensaje. En la app nativa se ve la miniatura dentro del mensaje y se reproduce en el visor de `zumby-web` (§5).
 - Los ajustes necesitan una sección **Rendimiento** que no está en los mockups: renderizado CPU/GPU (§2) y "Animar stickers siempre" (§5).
+- Falta en los mockups el ajuste **"Abrir los vídeos"** (ventana aparte, junto al chat, VLC o navegador, §5) y el menú contextual del vídeo.
 
 | Archivo | Pantalla |
 |---|---|
@@ -304,7 +317,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 | YouTube / TikTok | Tarjeta con miniatura (oEmbed). YouTube se reproduce **solo al pulsar**. TikTok se abre en el navegador. | Igual | Tarjeta nativa; YouTube en `zumby-web` (`youtube-nocookie.com`) |
 
 - **Vistas previas de enlaces (WhatsApp):** descargar con tiempo de espera corto, tamaño máximo y solo `http`/`https`. Desactivable por privacidad (descargar la web revela tu IP).
-- **YouTube incrustado:** YouTube exige ahora la cabecera Referer al reproductor incrustado (error 153). En `zumby-web` se sirve desde un origen `https` propio para que llegue (§5). **Por comprobar**; si falla, el clic en la tarjeta abre el vídeo en el navegador.
+- **YouTube incrustado:** YouTube exige la cabecera Referer al reproductor incrustado (error 153). **Comprobado en macOS (fase 0):** abriendo el reproductor directamente con `Referer: https://zumby.klausus.dev/` funciona; dentro de un iframe de una página propia da el error 153 (§5). Falta comprobarlo en Windows y Linux.
 - **Reproducir notas de voz (decidido): se decodifican mientras suenan** (streaming), paquete a paquete, con `ogg` + `opus-decoder`. Decodificarlas enteras de golpe tarda ~4 % de su duración (una nota de 2 minutos serían ~5 s de espera). Probado en la fase 0.
 - **Grabar notas de voz (decidido): se graba en Rust**: `cpal` para capturar el micrófono, se codifica a Opus y se empaqueta en OGG. En macOS hace falta `NSMicrophoneUsageDescription` en el `Info.plist`.
 - **Visor de vídeo en `zumby-web`:** los vídeos de WhatsApp y Telegram son MP4 H.264/AAC, que reproducen los tres webviews. Comprobar en WebKitGTK (depende de los plugins de GStreamer instalados). Si fallan, convertir en el backend.
@@ -452,6 +465,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
         - Pendiente de probar a mano: acentos con tecla muerta, IME, selección, menú contextual, arrastrar la ventana, temblor, audio. Y repetir todo en Windows y Linux.
         - **Decisiones que salen de la prueba (aprobadas el 15/12/2026 y ya aplicadas en la prueba):** renderizado CPU o GPU a elección del usuario, CPU por defecto (§2); stickers animados 3 vueltas y se paran (§5); corrector con retardo y en otro hilo (§5); notas de voz decodificadas en streaming (§7).
    2. **`zumby-web` (2–3 días).** Abrir un vídeo local y uno de YouTube desde la app nativa en macOS, Windows y Linux con Wayland. Comprobar el error 153 de YouTube y los códecs de WebKitGTK.
+      - **Resultado (15/12/2026, solo macOS): funciona.** Detalle en `docs/fase0/zumby-web.md`. Vídeo local MP4 por el protocolo interno con Range (206); YouTube con Referer propio (sin error 153); los dos arrancan solos en 1–1,5 s; el visor se abre delante al pulsar desde la app. Las cuatro formas de abrir los vídeos (§5) están en la prueba. Falta Windows y Linux (WebKitGTK, GStreamer, Wayland).
    3. **Decisión:**
       - Si la prueba 1 sale bien → plan nativo con Slint.
       - Si el texto de Slint se queda corto → repetir la prueba 1 con iced.
@@ -488,6 +502,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 - ✅ Slint 1.19 maqueta texto con entidades y selección (`StyledText`). No admite imágenes en línea, pero los emojis del paquete funcionan como fuente en mapa de bits (fase 0).
 - ✅ `spellbook` + diccionario es_ES funcionan. El cuadro de texto de Slint no puede subrayar: las sugerencias van como fichas debajo.
 - ✅ `symphonia` no decodifica Opus; `opus-decoder` (Rust puro) sí.
+- ✅ El reproductor de YouTube funciona en `zumby-web` (macOS) abriéndolo directamente con Referer propio; en un iframe da el error 153.
 
 **Sigue pendiente:**
 - Por qué los emojis de presentación de texto con U+FE0F (✈️, ☺️) salen en blanco y negro (parley).
@@ -495,7 +510,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 - Por qué Skia en macOS no dibuja las fuentes de emojis registradas por la app (§2), y si en Windows y Linux sí.
 - Si hay bindings de `rlottie` mantenidos o hay que hacerlos (o usar otra librería de Lottie).
 - Si `wry` funciona bien en una ventana propia de `tao` en Wayland, y si WebKitGTK reproduce MP4 H.264 con los plugins habituales de GStreamer (fase 0).
-- Si el reproductor incrustado de YouTube funciona desde `zumby-web` o da el error 153 (§7).
+- YouTube y vídeo local en `zumby-web` en Windows (WebView2) y Linux (WebKitGTK). En macOS funcionan (§7).
 - La licencia exacta de `presage` (su `LICENSE`); sus dependencias son AGPL-3.0.
 - El estado actual de las APIs de `whatsapp-rust` (versión 0.x, cambia a menudo), `presage` y `tdlib-rs`.
 

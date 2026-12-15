@@ -3,7 +3,7 @@
 
 import { ListView, TextEdit, Button, Palette } from "std-widgets.slint";
 
-export enum TipoMensaje { texto, sticker, nota-voz, sistema }
+export enum TipoMensaje { texto, sticker, nota-voz, video, youtube, sistema }
 
 export struct Mensaje {
     autor: string,
@@ -29,6 +29,159 @@ export global Recursos {
     in property <bool> nota-sonando;
     in property <float> nota-progreso;
     in property <image> sticker;
+    in property <image> miniatura-video;
+    in property <bool> vlc-disponible;
+}
+
+// Clic derecho sobre un vídeo: abrirlo de otra forma que la elegida en ajustes.
+component MenuAbrir inherits ContextMenuArea {
+    callback abrir(string);
+    Menu {
+        MenuItem {
+            title: "Abrir en una ventana aparte";
+            activated => {
+                root.abrir("ventana");
+            }
+        }
+
+        MenuItem {
+            title: "Abrir junto al chat";
+            activated => {
+                root.abrir("acoplado");
+            }
+        }
+
+        MenuItem {
+            title: "Abrir con VLC";
+            enabled: Recursos.vlc-disponible;
+            activated => {
+                root.abrir("vlc");
+            }
+        }
+
+        MenuItem {
+            title: "Abrir en el navegador";
+            activated => {
+                root.abrir("navegador");
+            }
+        }
+    }
+}
+
+// Círculo con el triángulo de reproducir, encima de las miniaturas.
+component BotonPlay inherits Rectangle {
+    width: 46px;
+    height: 46px;
+    border-radius: 23px;
+    background: #000000a0;
+    Path {
+        width: 16px;
+        height: 18px;
+        x: 17px;
+        y: 14px;
+        fill: #ffffff;
+        commands: "M 0 0 L 16 9 L 0 18 Z";
+    }
+}
+
+// Vídeo: miniatura con la duración. Al pulsar se abre el visor de zumby-web (CLAUDE.md §5).
+component MensajeVideo inherits Rectangle {
+    // "" = como diga el ajuste; si no, "ventana", "acoplado", "vlc" o "navegador".
+    callback abrir(string);
+    width: 256px;
+    height: 144px;
+    border-radius: 6px;
+    clip: true;
+    background: #000000;
+    Image {
+        source: Recursos.miniatura-video;
+        width: parent.width;
+        height: parent.height;
+        image-fit: cover;
+    }
+    BotonPlay {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: zona.has-hover ? #1f6fd1e0 : #000000a0;
+    }
+    Rectangle {
+        x: parent.width - self.width - 6px;
+        y: parent.height - self.height - 6px;
+        width: 40px;
+        height: 18px;
+        border-radius: 4px;
+        background: #000000b0;
+        Text {
+            text: "0:12";
+            color: #ffffff;
+            font-size: 11px;
+        }
+    }
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.abrir("");
+        }
+    }
+
+    MenuAbrir {
+        abrir(modo) => {
+            root.abrir(modo);
+        }
+    }
+}
+
+// Tarjeta de YouTube: se reproduce solo al pulsar, en zumby-web (CLAUDE.md §7).
+component TarjetaYouTube inherits Rectangle {
+    callback abrir(string);
+    width: 320px;
+    height: 74px;
+    border-radius: 6px;
+    background: zona.has-hover ? #f3f7fd : #ffffff;
+    border-color: #c9d8ec;
+    border-width: 1px;
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 10px;
+        Rectangle {
+            width: 76px;
+            border-radius: 6px;
+            background: #d93025;
+            Path {
+                width: 16px;
+                height: 18px;
+                fill: #ffffff;
+                commands: "M 0 0 L 16 9 L 0 18 Z";
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            Text {
+                text: "Reproductor incrustado de YouTube";
+                color: #16406f;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: "youtube.com · se abre en el visor";
+                color: #5b6b7f;
+                font-size: 11px;
+            }
+        }
+    }
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.abrir("");
+        }
+    }
+
+    MenuAbrir {
+        abrir(modo) => {
+            root.abrir(modo);
+        }
+    }
 }
 
 // Iconos SVG de trazo propios (CLAUDE.md §5): nada de símbolos de fuente.
@@ -248,6 +401,8 @@ component FilaMensaje inherits VerticalLayout {
     callback reproducir-nota();
     // El ratón pasa por encima del sticker: vuelve a animarse (3 vueltas).
     callback sticker-encima();
+    callback abrir-video(string);
+    callback abrir-youtube(string);
 
     padding-left: 10px;
     padding-right: 10px;
@@ -297,6 +452,26 @@ component FilaMensaje inherits VerticalLayout {
         }
     }
 
+    if root.mensaje.tipo == TipoMensaje.video: HorizontalLayout {
+        padding-left: 12px;
+        alignment: start;
+        MensajeVideo {
+            abrir(modo) => {
+                root.abrir-video(modo);
+            }
+        }
+    }
+
+    if root.mensaje.tipo == TipoMensaje.youtube: HorizontalLayout {
+        padding-left: 12px;
+        alignment: start;
+        TarjetaYouTube {
+            abrir(modo) => {
+                root.abrir-youtube(modo);
+            }
+        }
+    }
+
     if root.mensaje.tipo == TipoMensaje.nota-voz: HorizontalLayout {
         padding-left: 12px;
         alignment: start;
@@ -339,6 +514,9 @@ export component VentanaConversacion inherits Window {
     in property <length> sacudida-x;
     in property <int> segundos-espera;
     in-out property <string> borrador;
+    // Hay un vídeo abierto junto al chat (opción "acoplado").
+    in property <bool> video-acoplado;
+    callback cerrar-video();
 
     callback arrastrar();
     callback minimizar();
@@ -350,6 +528,8 @@ export component VentanaConversacion inherits Window {
     callback reproducir-nota();
     callback enlace(string);
     callback animar-sticker();
+    callback abrir-video(string);
+    callback abrir-youtube(string);
 
     // La app tiene su propio aspecto claro: no sigue el modo oscuro del sistema (de momento).
     init => {
@@ -406,6 +586,27 @@ export component VentanaConversacion inherits Window {
                     }
 
                     Rectangle { }
+
+                    if root.video-acoplado: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 22px;
+                            width: texto-cerrar-video.preferred-width + 16px;
+                            border-radius: 4px;
+                            background: zona-cerrar-video.has-hover ? #c5d9f1 : transparent;
+                            texto-cerrar-video := Text {
+                                text: "Cerrar vídeo";
+                                color: #16406f;
+                                font-size: 12px;
+                            }
+
+                            zona-cerrar-video := TouchArea {
+                                clicked => {
+                                    root.cerrar-video();
+                                }
+                            }
+                        }
+                    }
 
                     VerticalLayout {
                         alignment: center;
@@ -499,6 +700,12 @@ export component VentanaConversacion inherits Window {
                             }
                             sticker-encima => {
                                 root.animar-sticker();
+                            }
+                            abrir-video(modo) => {
+                                root.abrir-video(modo);
+                            }
+                            abrir-youtube(modo) => {
+                                root.abrir-youtube(modo);
                             }
                         }
                     }

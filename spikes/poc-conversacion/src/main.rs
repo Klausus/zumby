@@ -12,6 +12,8 @@
 //!   --desplazar           desplaza la lista sin parar a 60 pasos/s (para medir el scroll)
 //!   --revisar "TEXTO"     pasa el corrector a TEXTO, muestra el resultado y sale
 //!   --simular-escritura T escribe T en el cuadro al arrancar (prueba el corrector sin teclado)
+//!   --abrir-videos MODO   ventana (por defecto), acoplado, vlc o navegador
+//!   --pulsar-video MODO   al arrancar, abre el vídeo local con ese modo (para probar sin ratón)
 //!   --render cpu|gpu      cpu: renderizador por software (por defecto; menos RAM, más CPU)
 //!                         gpu: aceleración gráfica con OpenGL (más RAM, menos CPU)
 //!
@@ -23,6 +25,7 @@ mod corrector;
 mod datos;
 mod markdown;
 mod medios;
+mod video;
 
 use std::cell::{Cell, RefCell};
 use std::error::Error;
@@ -31,7 +34,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use slint::winit_030::WinitWindowAccessor;
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{ComponentHandle, Model, ModelRc, PhysicalPosition, SharedString, Timer, TimerMode, VecModel};
 
 /// Renderizado elegido por el usuario (CLAUDE.md §2). Se aplica al arrancar.
@@ -69,6 +72,8 @@ struct Opciones {
     desplazar: bool,
     render: Render,
     simular_escritura: Option<String>,
+    modo_video: video::ModoVideo,
+    pulsar_video: Option<String>,
 }
 
 fn opciones() -> Opciones {
@@ -85,6 +90,8 @@ fn opciones() -> Opciones {
         desplazar: false,
         render: Render::Cpu,
         simular_escritura: None,
+        modo_video: video::ModoVideo::Ventana,
+        pulsar_video: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -107,6 +114,11 @@ fn opciones() -> Opciones {
                 args.next();
             }
             "--simular-escritura" => o.simular_escritura = args.next(),
+            "--pulsar-video" => o.pulsar_video = args.next(),
+            "--abrir-videos" => {
+                o.modo_video =
+                    args.next().as_deref().and_then(video::ModoVideo::desde).unwrap_or(video::ModoVideo::Ventana)
+            }
             "--render" => {
                 o.render = match args.next().as_deref() {
                     Some("gpu") => Render::Gpu,
@@ -299,6 +311,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         });
         t
     });
+    if let Some(modo) = op.pulsar_video.clone() {
+        let v = ventanas[0].as_weak();
+        Timer::single_shot(Duration::from_millis(1000), move || {
+            if let Some(v) = v.upgrade() {
+                v.invoke_abrir_video(modo.as_str().into());
+            }
+        });
+    }
     if let Some(texto) = op.simular_escritura.clone() {
         let v = ventanas[0].as_weak();
         Timer::single_shot(Duration::from_millis(800), move || {
@@ -340,6 +360,8 @@ fn crear_ventana(
     v.window().set_position(slint::LogicalPosition::new(120.0 + desplazamiento, 70.0 + desplazamiento));
 
     let debil = v.as_weak();
+    // Visor de vídeo pegado a esta ventana (opción "acoplado").
+    let acoplado = Rc::new(video::Acoplado::default());
 
     v.on_arrastrar({
         let d = debil.clone();
@@ -361,7 +383,9 @@ fn crear_ventana(
     });
     v.on_cerrar({
         let d = debil.clone();
+        let a = acoplado.clone();
         move || {
+            a.cerrar();
             if let Some(v) = d.upgrade() {
                 let _ = v.hide();
             }
@@ -379,6 +403,50 @@ fn crear_ventana(
             }
         }
     });
+    // Vídeo y YouTube: se abren como diga el ajuste (o el menú contextual).
+    if let Ok(miniatura) = slint::Image::load_from_path(&carpeta_recursos().join("video-miniatura.png")) {
+        v.global::<Recursos>().set_miniatura_video(miniatura);
+    }
+    v.global::<Recursos>().set_vlc_disponible(video::vlc().is_some());
+    let modo_por_defecto = op.modo_video;
+    v.on_abrir_video({
+        let (d, a) = (debil.clone(), acoplado.clone());
+        move |modo| {
+            let medio = video::Medio::Local(carpeta_recursos().join("video.mp4"));
+            abrir_medio(&d, &a, video::ModoVideo::desde(&modo).unwrap_or(modo_por_defecto), &medio);
+        }
+    });
+    v.on_abrir_youtube({
+        let (d, a) = (debil.clone(), acoplado.clone());
+        move |modo| {
+            let medio = video::Medio::YouTube(VIDEO_YOUTUBE);
+            abrir_medio(&d, &a, video::ModoVideo::desde(&modo).unwrap_or(modo_por_defecto), &medio);
+        }
+    });
+    v.on_cerrar_video({
+        let (d, a) = (debil.clone(), acoplado.clone());
+        move || {
+            a.cerrar();
+            if let Some(v) = d.upgrade() {
+                v.set_video_acoplado(false);
+            }
+        }
+    });
+    // El visor acoplado sigue a la ventana de chat: se mueve, cambia de tamaño y se oculta con ella.
+    v.window().on_winit_window_event({
+        let a = acoplado.clone();
+        move |ventana, evento| {
+            match evento {
+                winit::event::WindowEvent::Moved(_) | winit::event::WindowEvent::Resized(_) if a.abierto() => {
+                    a.mover(geometria_acoplado(ventana));
+                }
+                winit::event::WindowEvent::Occluded(tapada) if a.abierto() => a.mostrar(!tapada),
+                _ => {}
+            }
+            EventResult::Propagate
+        }
+    });
+
     v.on_reproducir_nota({
         let c = compartido.clone();
         move || c.audio.alternar_nota()
@@ -461,6 +529,57 @@ fn crear_ventana(
         ir_al_final(&v);
     }
     Ok((v, animacion))
+}
+
+/// Vídeo de prueba de YouTube (el de la documentación de la IFrame API).
+const VIDEO_YOUTUBE: &str = "M7lc1UVf-VE";
+
+/// Ancho del visor acoplado, en píxeles lógicos.
+const ANCHO_ACOPLADO: f32 = 560.0;
+
+/// El visor acoplado va pegado al borde derecho de la ventana de chat, con su misma altura.
+fn geometria_acoplado(ventana: &slint::Window) -> video::Geometria {
+    let posicion = ventana.position();
+    let tamano = ventana.size();
+    video::Geometria {
+        x: posicion.x + tamano.width as i32,
+        y: posicion.y,
+        ancho: (ANCHO_ACOPLADO * ventana.scale_factor()) as u32,
+        alto: tamano.height,
+    }
+}
+
+fn abrir_medio(
+    ventana: &slint::Weak<VentanaConversacion>,
+    acoplado: &video::Acoplado,
+    modo: video::ModoVideo,
+    medio: &video::Medio,
+) {
+    use video::ModoVideo::*;
+    let Some(v) = ventana.upgrade() else { return };
+    eprintln!("[poc] abrir vídeo: {modo:?}");
+    let error = match modo {
+        Ventana => {
+            video::abrir_ventana(medio);
+            None
+        }
+        // En Wayland no se pueden colocar ventanas: ventana aparte.
+        Acoplado if std::env::var_os("WAYLAND_DISPLAY").is_some() => {
+            video::abrir_ventana(medio);
+            None
+        }
+        Acoplado => {
+            acoplado.abrir(medio, geometria_acoplado(v.window()));
+            v.set_video_acoplado(true);
+            None
+        }
+        Vlc => video::abrir_vlc(medio).err(),
+        Navegador => video::abrir_navegador(medio).err(),
+    };
+    if let Some(e) = error {
+        eprintln!("[poc] no se pudo abrir con {modo:?} ({e}); se abre en ventana aparte");
+        video::abrir_ventana(medio);
+    }
 }
 
 fn ultimo_es_propio(m: &VecModel<Mensaje>) -> bool {

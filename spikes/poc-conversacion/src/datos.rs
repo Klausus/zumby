@@ -15,6 +15,8 @@ enum Contenido {
     Texto(FormattedText),
     Sticker,
     NotaVoz,
+    Video,
+    YouTube,
     Sistema(&'static str),
 }
 
@@ -75,6 +77,8 @@ fn plantillas() -> Vec<(bool, Contenido)> {
         ),
         (ana, plano("👨‍👩‍👧‍👦 Comida familiar el domingo en casa de la abuela")),
         (yo, Contenido::NotaVoz),
+        (ana, Contenido::Video),
+        (yo, Contenido::YouTube),
         (
             ana,
             plano(
@@ -151,6 +155,8 @@ fn crear(propio: bool, hora: &str, cabecera: bool, contenido: &Contenido) -> Men
         }
         Contenido::Sticker => (TipoMensaje::Sticker, StyledText::default(), false),
         Contenido::NotaVoz => (TipoMensaje::NotaVoz, StyledText::default(), false),
+        Contenido::Video => (TipoMensaje::Video, StyledText::default(), false),
+        Contenido::YouTube => (TipoMensaje::Youtube, StyledText::default(), false),
         Contenido::Sistema(texto) => (TipoMensaje::Sistema, StyledText::from_plain_text(texto), false),
     };
     Mensaje {
