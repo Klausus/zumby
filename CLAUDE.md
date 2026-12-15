@@ -287,7 +287,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 - `AjustesApariencia.dc.html` muestra las opciones "A la derecha (MSN clásico)" y "A la izquierda (Windows Live)". En la app real van sin esos nombres (§0).
 - `Multimedia.dc.html` y `EnlacesStickers.dc.html` muestran el vídeo y YouTube dentro del mensaje. En la app nativa se ve la miniatura dentro del mensaje y se reproduce en el visor de `zumby-web` (§5).
 - Los ajustes necesitan una sección **Rendimiento** que no está en los mockups: renderizado CPU/GPU (§2) y "Animar stickers siempre" (§5).
-- Falta en los mockups el ajuste **"Abrir los vídeos"** (ventana aparte, junto al chat, VLC o navegador, §5) y el menú contextual del vídeo.
+- Falta en los mockups el ajuste **"Abrir los vídeos"** (dentro del chat, ventana aparte, VLC o navegador, §5) y el menú contextual del vídeo.
 
 | Archivo | Pantalla |
 |---|---|

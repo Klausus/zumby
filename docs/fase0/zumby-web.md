@@ -26,7 +26,8 @@ cargo run --release -p poc-conversacion -- --pulsar-video integrado --cerrar-vid
 | Autoplay con el atributo `autoplay` o con `play()` desde la página | ❌ `NotAllowedError`, incluso sin sonido |
 | `play()` lanzado por la app con `evaluate_script` | ✅ Arranca en 1 s (local) y 1,5 s (YouTube), con sonido |
 | Ventana aparte al pulsar desde la app | ✅ Se abre delante |
-| Visor "junto al chat" (sin marco, pegado a la derecha) | ✅ Visible, sigue a la ventana; se cierra al cerrar el chat o la app |
+| Visor "pegado al chat" en otro proceso (descartado) | ⚠️ Se veía, pero al arrastrar el chat iba con retraso y no cuadraba |
+| Visor dentro de la ventana de chat (`wry` como vista hija de Slint) | ✅ Se crea en 0,2 s, el vídeo arranca en 1,5 s |
 
 Lanzado desde una terminal en segundo plano, el visor queda detrás de las demás ventanas (`visibilityState: hidden`) y WebKit no reproduce. Desde la app, al pulsar, no pasa.
 
