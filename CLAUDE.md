@@ -209,7 +209,7 @@ Lo que el webview daba hecho y aquí hay que resolver:
 
   | Opción | Qué hace |
   |---|---|
-  | **Dentro del chat** (por defecto) | La ventana de chat se ensancha 560 px y a la derecha, bajo la cabecera, sale un panel con el título y una ✕; el vídeo va en el panel, como vista nativa hija de la ventana (§2). Al cerrarlo, la ventana vuelve a su ancho. En Linux se usa la ventana aparte |
+  | **Dentro del chat** (por defecto) | La ventana de chat se ensancha 560 px y a la derecha, bajo la cabecera, sale un panel con el título y tres botones: **abrir en ventana aparte**, **abrir con VLC** (solo si está instalado; icono propio, sin el logo de VLC) y **cerrar**. Al pasar por un botón, el título dice qué hace. Al sacar el vídeo a la ventana aparte o a VLC, **sigue en el segundo por el que iba**. El vídeo va en el panel como vista nativa hija de la ventana (§2). Al cerrarlo, la ventana vuelve a su ancho. En Linux se usa la ventana aparte |
   | **En una ventana aparte** | Ejecutable `zumby-web` en su propia ventana |
   | **Con VLC** | Solo si está instalado (se busca en `/Applications`, `Program Files\VideoLAN` o el `PATH`); si no, la opción sale desactivada. Con YouTube depende del extractor de VLC, que a veces falla |
   | **En el navegador** | YouTube por su URL; un vídeo local se abre con el navegador por defecto (no con la app asociada a `.mp4`) |

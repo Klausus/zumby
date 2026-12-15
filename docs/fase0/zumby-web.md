@@ -34,6 +34,7 @@ Lanzado desde una terminal en segundo plano, el visor queda detrás de las demá
 ## Formas de abrir los vídeos (ajuste, CLAUDE.md §5)
 
 1. **Dentro del chat** (por defecto): la ventana de chat se ensancha 560 px y a la derecha sale un panel (título y ✕) con un hueco negro. Rust crea encima del hueco el webview como **vista nativa hija** de la ventana de Slint: `zumby_web::preparar(...).with_bounds(hueco).build_as_child(&window.window_handle())`. El hueco se lee del `.slint` (`absolute-position`) y se recoloca al cambiar el tamaño de la ventana. Al cerrar, se destruye el webview y la ventana vuelve a su ancho. En Linux se usa la ventana aparte.
+   - Botones del panel: abrir en ventana aparte, abrir con VLC (si está) y cerrar. Al sacar el vídeo se lee su segundo con `evaluate_script` (`SCRIPT_TIEMPO`) y se sigue desde ahí: `zumby-web --desde S` (vídeo local con `#t=S`, YouTube con `&start=S`) o `VLC --start-time=S` (en macOS se lanza el ejecutable de dentro del `.app`, porque `open -a` pierde los argumentos si VLC ya está abierto). Probado: dentro del chat iba por el 1,7 s y en la ventana aparte siguió en el 1,8 s.
 2. **Ventana aparte**: el ejecutable `zumby-web`.
 3. **VLC**: `open -a VLC` en macOS; `vlc.exe` de `Program Files` en Windows; `vlc` del `PATH` en Linux. Si no está, la opción del menú sale desactivada.
 4. **Navegador**: YouTube por URL; el vídeo local con el navegador por defecto (en macOS, `NSWorkspace.URLForApplicationToOpenURL`; en la prueba con JXA).

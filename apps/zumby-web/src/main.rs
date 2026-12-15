@@ -7,6 +7,7 @@
 //!   zumby-web youtube <id> [iframe|directa]    reproductor de YouTube
 //!   zumby-web url <url-http(s)>                una web cualquiera
 //! Opciones (para pruebas):
+//!   --desde S         empieza el vídeo en el segundo S (al sacarlo del chat sigue donde iba)
 //!   --diagnostico S   imprime cada segundo, durante S s, el estado de la página
 //!   --salir-tras S    se cierra a los S s
 //!
@@ -25,16 +26,17 @@ use zumby_web::{ARRANQUE, Contenido, SCRIPT_ARRANCAR, SCRIPT_DIAGNOSTICO, id_you
 
 struct Argumentos {
     contenido: Contenido,
+    desde: f64,
     diagnostico: Option<u64>,
     salir_tras: Option<u64>,
 }
 
 fn main() -> wry::Result<()> {
-    let Argumentos { contenido, diagnostico, salir_tras } = argumentos().unwrap_or_else(|e| {
+    let Argumentos { contenido, desde, diagnostico, salir_tras } = argumentos().unwrap_or_else(|e| {
         eprintln!("[zumby-web] {e}");
         eprintln!(
             "uso: zumby-web video <ruta> | youtube <id> [iframe|directa] | url <url> \
-             [--diagnostico S] [--salir-tras S]"
+             [--desde S] [--diagnostico S] [--salir-tras S]"
         );
         std::process::exit(2);
     });
@@ -45,7 +47,7 @@ fn main() -> wry::Result<()> {
         .with_inner_size(LogicalSize::new(960.0, 560.0))
         .build(&event_loop)
         .expect("no se pudo crear la ventana");
-    let webview = construir(preparar(&contenido), &window)?;
+    let webview = construir(preparar(&contenido, desde), &window)?;
 
     // El visor se abre porque el usuario lo ha pedido: al frente.
     window.set_focus();
@@ -119,6 +121,11 @@ fn construir(builder: WebViewBuilder, window: &tao::window::Window) -> wry::Resu
 
 fn argumentos() -> Result<Argumentos, String> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut desde = 0.0;
+    if let Some(i) = args.iter().position(|a| a == "--desde") {
+        desde = args.get(i + 1).and_then(|s| s.parse().ok()).ok_or("--desde necesita segundos")?;
+        args.drain(i..=i + 1);
+    }
     let mut segundos = |opcion: &str| -> Result<Option<u64>, String> {
         let Some(i) = args.iter().position(|a| a == opcion) else { return Ok(None) };
         let valor = args.get(i + 1).and_then(|s| s.parse().ok()).ok_or(format!("{opcion} necesita segundos"))?;
@@ -141,5 +148,5 @@ fn argumentos() -> Result<Argumentos, String> {
         }
         _ => return Err("argumentos no válidos".into()),
     };
-    Ok(Argumentos { contenido, diagnostico, salir_tras })
+    Ok(Argumentos { contenido, desde, diagnostico, salir_tras })
 }

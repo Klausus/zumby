@@ -15,6 +15,7 @@
 //!   --abrir-videos MODO   integrado (dentro del chat, por defecto), ventana, vlc o navegador
 //!   --pulsar-video MODO   al arrancar, abre el vídeo local con ese modo (para probar sin ratón)
 //!   --cerrar-video S      cierra el vídeo a los S s de arrancar (para medir lo que se libera)
+//!   --sacar-video MODO    a los 4 s de arrancar, saca el vídeo del chat (ventana o vlc)
 //!   --render cpu|gpu      cpu: renderizador por software (por defecto; menos RAM, más CPU)
 //!                         gpu: aceleración gráfica con OpenGL (más RAM, menos CPU)
 //!
@@ -76,6 +77,7 @@ struct Opciones {
     modo_video: video::ModoVideo,
     pulsar_video: Option<String>,
     cerrar_video: Option<u64>,
+    sacar_video: Option<String>,
 }
 
 fn opciones() -> Opciones {
@@ -96,6 +98,7 @@ fn opciones() -> Opciones {
         modo_video: video::ModoVideo::Integrado,
         pulsar_video: None,
         cerrar_video: None,
+        sacar_video: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -119,6 +122,7 @@ fn opciones() -> Opciones {
             }
             "--simular-escritura" => o.simular_escritura = args.next(),
             "--pulsar-video" => o.pulsar_video = args.next(),
+            "--sacar-video" => o.sacar_video = args.next(),
             "--cerrar-video" => o.cerrar_video = args.next().and_then(|s| s.parse().ok()),
             "--abrir-videos" => {
                 o.modo_video =
@@ -324,6 +328,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         });
     }
+    if let Some(modo) = op.sacar_video.clone() {
+        let v = ventanas[0].as_weak();
+        Timer::single_shot(Duration::from_secs(4), move || {
+            if let Some(v) = v.upgrade() {
+                v.invoke_sacar_video(modo.as_str().into());
+            }
+        });
+    }
     if let Some(segundos) = op.cerrar_video {
         let v = ventanas[0].as_weak();
         Timer::single_shot(Duration::from_secs(segundos), move || {
@@ -440,6 +452,37 @@ fn crear_ventana(
     v.on_cerrar_video({
         let (d, a) = (debil.clone(), integrado.clone());
         move || cerrar_integrado(&d, &a)
+    });
+    // Sacar el vídeo del chat: se pregunta por qué segundo va y se sigue desde ahí.
+    v.on_sacar_video({
+        let (d, a) = (debil.clone(), integrado.clone());
+        move |modo| {
+            let d = d.clone();
+            a.tiempo(move |segundo| {
+                let modo = modo.clone();
+                let _ = d.upgrade_in_event_loop(move |v| v.invoke_continuar_fuera(modo, segundo as f32));
+            });
+        }
+    });
+    v.on_continuar_fuera({
+        let (d, a) = (debil.clone(), integrado.clone());
+        move |modo, segundo| {
+            let Some(medio) = a.medio() else { return };
+            cerrar_integrado(&d, &a);
+            let segundo = f64::from(segundo);
+            eprintln!("[poc] vídeo sacado del chat a {modo} en el segundo {segundo:.1}");
+            let error = match modo.as_str() {
+                "vlc" => video::abrir_vlc(&medio, segundo).err(),
+                _ => {
+                    video::abrir_ventana(&medio, segundo);
+                    None
+                }
+            };
+            if let Some(e) = error {
+                eprintln!("[poc] no se pudo abrir con VLC ({e}); se abre en ventana aparte");
+                video::abrir_ventana(&medio, segundo);
+            }
+        }
     });
     // Al cambiar el tamaño de la ventana, el visor se recoloca sobre su hueco. Se hace un
     // instante después, cuando Slint ya ha recalculado la disposición.
@@ -582,12 +625,12 @@ fn abrir_medio(
     eprintln!("[poc] abrir vídeo: {modo:?}");
     let error = match modo {
         Ventana => {
-            video::abrir_ventana(medio);
+            video::abrir_ventana(medio, 0.0);
             None
         }
         // Linux: las vistas hijas de WebKitGTK solo van en X11 y necesitan el bucle de GTK.
         Integrado if cfg!(target_os = "linux") => {
-            video::abrir_ventana(medio);
+            video::abrir_ventana(medio, 0.0);
             None
         }
         Integrado => {
@@ -604,17 +647,17 @@ fn abrir_medio(
                 if let Err(e) = a.abrir(v.window(), &medio, hueco_video(&v)) {
                     eprintln!("[poc] no se pudo meter el visor en el chat ({e}); se abre en ventana aparte");
                     cerrar_integrado(&d, &a);
-                    video::abrir_ventana(&medio);
+                    video::abrir_ventana(&medio, 0.0);
                 }
             });
             None
         }
-        Vlc => video::abrir_vlc(medio).err(),
+        Vlc => video::abrir_vlc(medio, 0.0).err(),
         Navegador => video::abrir_navegador(medio).err(),
     };
     if let Some(e) = error {
         eprintln!("[poc] no se pudo abrir con {modo:?} ({e}); se abre en ventana aparte");
-        video::abrir_ventana(medio);
+        video::abrir_ventana(medio, 0.0);
     }
 }
 

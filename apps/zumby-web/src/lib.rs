@@ -64,25 +64,36 @@ pub fn id_youtube_valido(id: &str) -> bool {
 }
 
 /// Prepara el webview para un contenido: protocolo interno, navegación limitada, ventanas
-/// nuevas al navegador del sistema, autoplay y la URL inicial. Falta construirlo (como vista
+/// nuevas al navegador del sistema, autoplay y la URL inicial. `desde` es el segundo por el que
+/// empieza el vídeo (para seguir donde iba al sacarlo del chat). Falta construirlo (como vista
 /// hija de una ventana o en una ventana propia).
-pub fn preparar<'a>(contenido: &Contenido) -> WebViewBuilder<'a> {
+pub fn preparar<'a>(contenido: &Contenido, desde: f64) -> WebViewBuilder<'a> {
+    let desde = if desde.is_finite() { desde.max(0.0) } else { 0.0 };
     let fichero = match contenido {
         Contenido::Video(ruta) => Some(ruta.clone()),
         _ => None,
     };
+    // `#t=` (media fragments) hace que el vídeo empiece en ese segundo.
+    let pagina_video = fichero.as_ref().map(|_| PAGINA_VIDEO.replace("{DESDE}", &format!("{desde:.1}")));
     let pagina_youtube = match contenido {
-        Contenido::YouTube { id, .. } => Some(PAGINA_YOUTUBE.replace("{ID}", id).replace("{REFERER}", REFERER)),
+        Contenido::YouTube { id, .. } => Some(
+            PAGINA_YOUTUBE
+                .replace("{ID}", id)
+                .replace("{REFERER}", REFERER)
+                .replace("{DESDE}", &(desde as u64).to_string()),
+        ),
         _ => None,
     };
     let builder = WebViewBuilder::new()
         .with_autoplay(true)
         .with_asynchronous_custom_protocol(PROTOCOLO.into(), move |_, peticion, respuesta| {
             let fichero = fichero.clone();
+            let pagina_video = pagina_video.clone();
             let pagina_youtube = pagina_youtube.clone();
             // En otro hilo: leer del disco no debe frenar la ventana.
             std::thread::spawn(move || {
-                respuesta.respond(servir(&peticion, fichero.as_deref(), pagina_youtube.as_deref()));
+                let paginas = Paginas { video: pagina_video.as_deref(), youtube: pagina_youtube.as_deref() };
+                respuesta.respond(servir(&peticion, fichero.as_deref(), paginas));
             });
         })
         .with_navigation_handler(|url| {
@@ -103,7 +114,10 @@ pub fn preparar<'a>(contenido: &Contenido) -> WebViewBuilder<'a> {
             let mut cabeceras = HeaderMap::new();
             cabeceras.insert(header::REFERER, HeaderValue::from_static(REFERER));
             builder.with_url_and_headers(
-                format!("https://www.youtube-nocookie.com/embed/{id}?autoplay=1&mute=1&playsinline=1"),
+                format!(
+                    "https://www.youtube-nocookie.com/embed/{id}?autoplay=1&mute=1&playsinline=1&start={}",
+                    desde as u64
+                ),
                 cabeceras,
             )
         }
@@ -152,10 +166,19 @@ pub fn abrir_en_navegador(url: &str) {
 type Respuesta = Response<Cow<'static, [u8]>>;
 
 /// Responde a `zumbyweb://localhost/<ruta>`: las páginas propias y el único fichero permitido.
-fn servir(peticion: &Request<Vec<u8>>, fichero: Option<&Path>, pagina_youtube: Option<&str>) -> Respuesta {
+/// Páginas propias ya rellenadas para este contenido.
+struct Paginas<'a> {
+    video: Option<&'a str>,
+    youtube: Option<&'a str>,
+}
+
+fn servir(peticion: &Request<Vec<u8>>, fichero: Option<&Path>, paginas: Paginas) -> Respuesta {
     match peticion.uri().path() {
-        "/video.html" if fichero.is_some() => pagina(PAGINA_VIDEO.to_string()),
-        "/youtube.html" => match pagina_youtube {
+        "/video.html" => match paginas.video {
+            Some(html) => pagina(html.to_string()),
+            None => estado(StatusCode::NOT_FOUND),
+        },
+        "/youtube.html" => match paginas.youtube {
             Some(html) => pagina(html.to_string()),
             None => estado(StatusCode::NOT_FOUND),
         },
@@ -255,7 +278,11 @@ const PAGINA_VIDEO: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self'; style-src 'unsafe-inline'">
 <style>html,body{margin:0;height:100%;background:#000}video{width:100%;height:100%;outline:none}</style>
-</head><body><video id="v" controls playsinline src="medio"></video></body></html>"#;
+</head><body><video id="v" controls playsinline src="medio#t={DESDE}"></video></body></html>"#;
+
+/// Segundo por el que va el vídeo (para seguir en otro sitio). Lo lanza la app.
+pub const SCRIPT_TIEMPO: &str =
+    r#"(() => { const v = document.querySelector("video"); return v ? v.currentTime : 0; })()"#;
 
 /// Arranca el vídeo de la página (el local o el de YouTube). Lo lanza la app, no la página.
 pub const SCRIPT_ARRANCAR: &str = r#"(() => {
@@ -279,7 +306,7 @@ function onYouTubeIframeAPIReady() {
   new YT.Player("p", {
     host: "https://www.youtube-nocookie.com",
     videoId: "{ID}",
-    playerVars: { autoplay: 1, mute: 1, playsinline: 1, origin: "{REFERER}" },
+    playerVars: { autoplay: 1, mute: 1, playsinline: 1, start: {DESDE}, origin: "{REFERER}" },
     events: {
       onReady: (e) => { zumbyEstado.fase = "listo"; e.target.playVideo(); },
       onStateChange: (e) => { zumbyEstado.estado = e.data; zumbyEstado.t = e.target.getCurrentTime(); },

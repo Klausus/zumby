@@ -74,9 +74,10 @@ fn binario_visor() -> Option<PathBuf> {
 }
 
 /// Opción 1: ventana aparte. Registra 15 s de diagnóstico en stderr (prueba de la fase 0).
-pub fn abrir_ventana(medio: &Medio) {
+pub fn abrir_ventana(medio: &Medio, desde: f64) {
     let Some(binario) = binario_visor() else { return };
-    match Command::new(&binario).args(medio.args_visor()).args(["--diagnostico", "15"]).spawn() {
+    let desde = format!("{desde:.1}");
+    match Command::new(&binario).args(medio.args_visor()).args(["--desde", &desde, "--diagnostico", "15"]).spawn() {
         Ok(hijo) => eprintln!("[poc] visor en ventana aparte (pid {})", hijo.id()),
         Err(e) => eprintln!("[poc] no se pudo lanzar {}: {e} (¿falta cargo build -p zumby-web?)", binario.display()),
     }
@@ -86,6 +87,7 @@ pub fn abrir_ventana(medio: &Medio) {
 #[derive(Default)]
 pub struct Integrado {
     webview: RefCell<Option<wry::WebView>>,
+    medio: RefCell<Option<Medio>>,
     arranque: slint::Timer,
 }
 
@@ -94,12 +96,13 @@ impl Integrado {
     pub fn abrir(self: &Rc<Self>, ventana: &slint::Window, medio: &Medio, hueco: wry::Rect) -> Result<(), String> {
         self.cerrar();
         let t = Instant::now();
-        let webview = zumby_web::preparar(&medio.contenido())
+        let webview = zumby_web::preparar(&medio.contenido(), 0.0)
             .with_bounds(hueco)
             .build_as_child(&ventana.window_handle())
             .map_err(|e| e.to_string())?;
         eprintln!("[poc] visor dentro del chat creado en {:?}", t.elapsed());
         *self.webview.borrow_mut() = Some(webview);
+        *self.medio.borrow_mut() = Some(medio.clone());
 
         // WebKit rechaza el play() de la página; el de la app sí vale (ver zumby-web).
         let sonando = Arc::new(AtomicBool::new(false));
@@ -123,6 +126,26 @@ impl Integrado {
         Ok(())
     }
 
+    pub fn medio(&self) -> Option<Medio> {
+        self.medio.borrow().clone()
+    }
+
+    /// Pregunta al vídeo por qué segundo va. La respuesta llega en otro momento (y quizá en
+    /// otro hilo): `al_saberlo` recibe el segundo.
+    pub fn tiempo(&self, al_saberlo: impl Fn(f64) + Send + 'static) {
+        match self.webview.borrow().as_ref() {
+            Some(webview) => {
+                let pedido = webview.evaluate_script_with_callback(zumby_web::SCRIPT_TIEMPO, move |valor| {
+                    al_saberlo(valor.trim().parse().unwrap_or(0.0));
+                });
+                if pedido.is_err() {
+                    eprintln!("[poc] no se pudo leer el tiempo del vídeo");
+                }
+            }
+            None => al_saberlo(0.0),
+        }
+    }
+
     pub fn abierto(&self) -> bool {
         self.webview.borrow().is_some()
     }
@@ -137,6 +160,7 @@ impl Integrado {
     pub fn cerrar(&self) {
         self.arranque.stop();
         self.webview.borrow_mut().take();
+        self.medio.borrow_mut().take();
     }
 }
 
@@ -160,17 +184,19 @@ pub fn vlc() -> Option<PathBuf> {
     candidatas.into_iter().find(|p| p.exists())
 }
 
-/// Opción 3: VLC. Con YouTube, VLC usa su propio extractor, que a veces deja de funcionar.
-pub fn abrir_vlc(medio: &Medio) -> Result<(), String> {
+/// Opción 3: VLC, empezando en el segundo `desde`. Con YouTube, VLC usa su propio extractor,
+/// que a veces deja de funcionar.
+pub fn abrir_vlc(medio: &Medio, desde: f64) -> Result<(), String> {
     let vlc = vlc().ok_or("VLC no está instalado")?;
-    let mut orden = if cfg!(target_os = "macos") {
-        let mut c = Command::new("open");
-        c.arg("-a").arg(&vlc);
-        c
-    } else {
-        Command::new(&vlc)
-    };
-    orden.arg(medio.destino()).spawn().map(|_| ()).map_err(|e| e.to_string())
+    // En macOS se lanza el ejecutable de dentro del .app: con `open -a` los argumentos
+    // (como --start-time) se pierden si VLC ya estaba abierto.
+    let ejecutable = if cfg!(target_os = "macos") { vlc.join("Contents/MacOS/VLC") } else { vlc };
+    Command::new(ejecutable)
+        .arg(format!("--start-time={desde:.1}"))
+        .arg(medio.destino())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Opción 4: navegador. Un fichero local se abre con el navegador por defecto (no con la

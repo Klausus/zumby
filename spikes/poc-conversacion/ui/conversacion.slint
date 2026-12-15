@@ -187,6 +187,7 @@ component TarjetaYouTube inherits Rectangle {
 // Iconos SVG de trazo propios (CLAUDE.md §5): nada de símbolos de fuente.
 component BotonVentana inherits Rectangle {
     in property <string> icono;
+    out property <bool> encima: zona.has-hover;
     callback clicked();
     width: 30px;
     height: 22px;
@@ -519,6 +520,10 @@ export component VentanaConversacion inherits Window {
     in property <bool> video-integrado;
     in property <string> titulo-video;
     callback cerrar-video();
+    // Botones del panel: sacar el vídeo a una ventana aparte o a VLC, siguiendo donde iba.
+    callback sacar-video(string);
+    // La respuesta de sacar-video: el modo y el segundo por el que iba (lo llama Rust).
+    callback continuar-fuera(string, float);
     out property <length> hueco-x: hueco.absolute-position.x;
     out property <length> hueco-y: hueco.absolute-position.y;
     out property <length> hueco-ancho: hueco.width;
@@ -839,9 +844,13 @@ export component VentanaConversacion inherits Window {
                         spacing: 4px;
                         HorizontalLayout {
                             height: 26px;
+                            // Al pasar por un botón, el título dice qué hace.
                             Text {
-                                text: root.titulo-video;
-                                color: #16406f;
+                                text: boton-ventana.encima ? "Abrir en una ventana aparte"
+                                    : boton-vlc.encima ? "Abrir con VLC"
+                                    : boton-cerrar.encima ? "Cerrar el vídeo"
+                                    : root.titulo-video;
+                                color: boton-ventana.encima || boton-vlc.encima || boton-cerrar.encima ? #4f5f73 : #16406f;
                                 font-weight: 600;
                                 vertical-alignment: center;
                                 overflow: elide;
@@ -850,7 +859,31 @@ export component VentanaConversacion inherits Window {
 
                             VerticalLayout {
                                 alignment: center;
-                                BotonVentana {
+                                // Cuadro con una flecha hacia fuera.
+                                boton-ventana := BotonVentana {
+                                    icono: "M 4 1.5 L 1.5 1.5 L 1.5 8.5 L 8.5 8.5 L 8.5 6 M 5.5 1.5 L 8.5 1.5 L 8.5 4.5 M 8.5 1.5 L 4.5 5.5";
+                                    clicked => {
+                                        root.sacar-video("ventana");
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                // Pantalla con el triángulo de reproducir (sin el logo de VLC).
+                                boton-vlc := BotonVentana {
+                                    visible: Recursos.vlc-disponible;
+                                    width: Recursos.vlc-disponible ? 30px : 0px;
+                                    icono: "M 0.8 1.2 L 9.2 1.2 L 9.2 7.2 L 0.8 7.2 Z M 3.5 9.2 L 6.5 9.2 M 4.1 2.9 L 6.4 4.2 L 4.1 5.5 Z";
+                                    clicked => {
+                                        root.sacar-video("vlc");
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                boton-cerrar := BotonVentana {
                                     icono: "M 1.5 1.5 L 8.5 8.5 M 8.5 1.5 L 1.5 8.5";
                                     clicked => {
                                         root.cerrar-video();
