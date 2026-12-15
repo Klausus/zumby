@@ -51,6 +51,19 @@ Con clic derecho sobre el vídeo o la tarjeta de YouTube se elige cualquiera de 
 
 El visor se crea en 0,2 s y el vídeo arranca en 1,5 s.
 
+**Abrir y cerrar muchas veces** (`--ciclos-video 30`: 3 s abierto y 2 s cerrado, medido 1,6 s después de cada cierre; script en `herramientas/medir_ciclos.py`):
+
+| Tras cerrar el vídeo… | App | WebKit (2 procesos) |
+|---|---|---|
+| (antes de ninguno) | 59 MB | n/a |
+| 1 | 100 MB | 26 MB |
+| 5 | 101 MB | 26 MB |
+| 10 | 101 MB | 29 MB |
+| 20 | 101 MB | 29 MB |
+| 30 | 101 MB | 28 MB |
+
+**No hay fuga.** El primer vídeo deja unos 40 MB fijos en la app (WebKit cargado dentro del proceso) y los siguientes no suman. Los 30 vídeos arrancaron solos.
+
 ### Descartado: visor pegado al chat en otro proceso
 
 Se probó una ventana sin marco de `zumby-web` pegada al borde derecho del chat, con su mismo estilo, que el chat movía al moverse. Al arrastrar se notaba el retraso y las dos ventanas no cuadraban. Meter el webview dentro de la ventana lo resuelve.
@@ -58,7 +71,6 @@ Se probó una ventana sin marco de `zumby-web` pegada al borde derecho del chat,
 ## Pendiente
 
 - Probar a mano: arrastrar y redimensionar el chat con el vídeo dentro, VLC y navegador.
-- Ver si abrir y cerrar vídeos muchas veces hace crecer la memoria de la app.
 - Windows (WebView2) y Linux (WebKitGTK: códecs de GStreamer, Wayland).
 - Linux X11: meter el visor dentro de la ventana (hay que atender el bucle de GTK desde el de Slint).
 - Navegador por defecto en Windows y Linux (en la prueba, Edge y `xdg-settings`, sin probar).

@@ -16,6 +16,8 @@
 //!   --pulsar-video MODO   al arrancar, abre el vídeo local con ese modo (para probar sin ratón)
 //!   --cerrar-video S      cierra el vídeo a los S s de arrancar (para medir lo que se libera)
 //!   --sacar-video MODO    a los 4 s de arrancar, saca el vídeo del chat (ventana o vlc)
+//!   --ciclos-video N      abre el vídeo dentro del chat N veces: 3 s abierto y 2 s cerrado
+//!                         (para medir si la memoria crece)
 //!   --render cpu|gpu      cpu: renderizador por software (por defecto; menos RAM, más CPU)
 //!                         gpu: aceleración gráfica con OpenGL (más RAM, menos CPU)
 //!
@@ -78,6 +80,7 @@ struct Opciones {
     pulsar_video: Option<String>,
     cerrar_video: Option<u64>,
     sacar_video: Option<String>,
+    ciclos_video: Option<u32>,
 }
 
 fn opciones() -> Opciones {
@@ -99,6 +102,7 @@ fn opciones() -> Opciones {
         pulsar_video: None,
         cerrar_video: None,
         sacar_video: None,
+        ciclos_video: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -123,6 +127,7 @@ fn opciones() -> Opciones {
             "--simular-escritura" => o.simular_escritura = args.next(),
             "--pulsar-video" => o.pulsar_video = args.next(),
             "--sacar-video" => o.sacar_video = args.next(),
+            "--ciclos-video" => o.ciclos_video = args.next().and_then(|s| s.parse().ok()),
             "--cerrar-video" => o.cerrar_video = args.next().and_then(|s| s.parse().ok()),
             "--abrir-videos" => {
                 o.modo_video =
@@ -328,6 +333,34 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         });
     }
+    let _ciclos = op.ciclos_video.map(|total| {
+        let v = ventanas[0].as_weak();
+        let paso = Cell::new(0u32);
+        let inicio = Instant::now();
+        let t = Timer::default();
+        // Cada segundo: en el 0 de cada ciclo de 5 s se abre, en el 3 se cierra.
+        t.start(TimerMode::Repeated, Duration::from_secs(1), move || {
+            let Some(v) = v.upgrade() else { return };
+            let n = paso.get();
+            paso.set(n + 1);
+            let (ciclo, segundo) = (n / 5, n % 5);
+            if ciclo >= total {
+                if segundo == 0 {
+                    eprintln!("[poc] ciclos terminados a los {:?}", inicio.elapsed());
+                }
+                return;
+            }
+            match segundo {
+                0 => v.invoke_abrir_video("integrado".into()),
+                3 => {
+                    v.invoke_cerrar_video();
+                    eprintln!("[poc] ciclo {} cerrado a los {:.0?}", ciclo + 1, inicio.elapsed());
+                }
+                _ => {}
+            }
+        });
+        t
+    });
     if let Some(modo) = op.sacar_video.clone() {
         let v = ventanas[0].as_weak();
         Timer::single_shot(Duration::from_secs(4), move || {

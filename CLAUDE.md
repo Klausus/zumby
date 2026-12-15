@@ -1,7 +1,7 @@
 # Zumby: Chat con Zumbidos
 
 > Cliente de mensajería multiprotocolo estilo MSN Messenger.
-> Memoria del proyecto: decisiones tomadas en la fase de diseño (diciembre de 2026), revisadas el 14/12/2026.
+> Memoria del proyecto: decisiones tomadas en la fase de diseño (diciembre de 2026), revisadas el 14/12/2026 y completadas con la fase 0 (15/12/2026).
 > Idioma del proyecto: español (textos de la UI traducibles, ver §9).
 
 ## 0. Nombre y marca
@@ -40,7 +40,9 @@ Zumby es una app de escritorio para usar **WhatsApp, Telegram y Signal** (y más
 
 ## 2. Stack
 
-### Plan actual (provisional, pendiente de la prueba de la fase 0): interfaz nativa en Rust
+### Plan decidido: interfaz nativa en Rust con Slint
+
+**Decidido el 15/12/2026, tras la fase 0 (§13): Slint es el stack definitivo.** Cumple todos los criterios en macOS; falta repetir las pruebas en Windows y Linux. iced y el plan B (Tauri) quedan solo como referencia.
 
 - **Todo en Rust.** La interfaz se hace con **Slint**, sin webview.
   - Motivo: con Tauri cada ventana es un proceso de webview (30–60 MB cada una; en macOS, WKWebView crea un proceso WebContent por vista). Con varias conversaciones abiertas en modo clásico, eso pesa. Con Slint la app entera con 5 conversaciones debería quedar en unos **40–80 MB sin contar los módulos**, con la CPU prácticamente a cero en reposo.
@@ -55,7 +57,7 @@ Zumby es una app de escritorio para usar **WhatsApp, Telegram y Signal** (y más
 - **Por qué no Tauri "solo para algunas pantallas":** Tauri controla el bucle de eventos (`tao`) y Slint usa otro (`winit`). En macOS solo puede haber un bucle de eventos en el hilo principal, así que no pueden convivir en el mismo proceso.
 - **`wry` sí se puede meter dentro de una ventana de Slint (comprobado en la fase 0, macOS, 15/12/2026):** `wry` no necesita su propio bucle de eventos; se crea como vista nativa hija con `build_as_child(window.window_handle())` (feature `raw-window-handle-06` de Slint). Así va el vídeo **dentro del chat** (§5). Límites:
   - **Linux:** las vistas hijas de WebKitGTK solo funcionan en X11 (no en Wayland) y necesitan atender el bucle de GTK. En Linux se usa el ejecutable `zumby-web` en ventana aparte.
-  - **Memoria:** el webview vive en el proceso de la app. WebKit libera sus procesos al cerrar el vídeo, pero la app se queda con unos 30 MB más (medido: 47 MB → 65 MB con el vídeo → 77 MB tras cerrarlo). Mientras está abierto, WebKit suma ~115 MB en sus procesos auxiliares (contenido, GPU y red), igual que con el proceso aparte.
+  - **Memoria:** el webview vive en el proceso de la app. El **primer** vídeo deja unos 30–40 MB fijos en la app (WebKit se carga en el proceso y no se descarga); los siguientes no suman: **30 aperturas y cierres seguidos, sin crecimiento** (100 → 101 MB). Mientras está abierto, WebKit suma ~115 MB en sus procesos auxiliares (contenido, GPU y red), igual que con el proceso aparte; al cerrarlo bajan a ~25 MB.
   - Las páginas web ya corren en procesos aparte de WebKit/WebView2, así que un fallo de la página no tumba la app.
 - **Rust puro sin webview para todo:** descartado, porque el vídeo y el contenido web no tienen una solución nativa razonable.
 - **Renderizado: lo elige el usuario (decidido el 15/12/2026).** En Ajustes › Rendimiento:
@@ -471,10 +473,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
         - **Decisiones que salen de la prueba (aprobadas el 15/12/2026 y ya aplicadas en la prueba):** renderizado CPU o GPU a elección del usuario, CPU por defecto (§2); stickers animados 3 vueltas y se paran (§5); corrector con retardo y en otro hilo (§5); notas de voz decodificadas en streaming (§7).
    2. **`zumby-web` (2–3 días).** Abrir un vídeo local y uno de YouTube desde la app nativa en macOS, Windows y Linux con Wayland. Comprobar el error 153 de YouTube y los códecs de WebKitGTK.
       - **Resultado (15/12/2026, solo macOS): funciona.** Detalle en `docs/fase0/zumby-web.md`. Vídeo local MP4 por el protocolo interno con Range (206); YouTube con Referer propio (sin error 153); los dos arrancan solos en 1–1,5 s; el visor se abre delante al pulsar desde la app. Las cuatro formas de abrir los vídeos (§5) están en la prueba, con el vídeo **dentro de la ventana de chat** por defecto (`wry` como vista hija de Slint, §2). Falta Windows y Linux (WebKitGTK, GStreamer, Wayland).
-   3. **Decisión:**
-      - Si la prueba 1 sale bien → plan nativo con Slint.
-      - Si el texto de Slint se queda corto → repetir la prueba 1 con iced.
-      - Si las dos fallan → plan B con Tauri (Anexo A).
+   3. **Decisión: Slint (15/12/2026).** Las pruebas 1 y 2 salen bien en macOS → plan nativo con Slint (§2). Queda repetirlas en Windows y Linux cuando haya un PC; si algo fallara allí, se resolvería en la interfaz, porque el core no depende de ella.
 1. **Core:** workspace de Cargo, `zumby-core` como librería, `zumby-app` con la ventana principal, crate `zumby-protocol` (JSON-RPC, `hello` con versión), supervisor de procesos con espera exponencial, modelo de datos en SQLite y **`zumby-mod-fake`**.
    - **Hecho (15/12/2026), el esqueleto:** workspace con los 5 crates; protocolo con tipos y tests; `zumby-core` con `es_zumbido` y la conexión con un módulo (`modulo.rs`: arrancar, `hello`, peticiones y eventos); `zumby-mod-fake` con datos de los mockups y test de punta a punta; `zumby-app` con la lista de contactos en Slint rellenada desde el módulo de pruebas; `zumby-web` que abre una URL. Falta: supervisor con reinicios, SQLite y el resto.
    - **Medida de referencia** (macOS, Apple Silicon, `--release`, solo la lista de contactos): `zumby-app` **48 MB de huella física** (lo que muestra el Monitor de Actividad; el RSS da 98 MB porque cuenta las librerías compartidas del sistema), CPU en reposo 0 %. `zumby-mod-fake`: 1,6 MB. Binarios: app 11 MB, `zumby-web` 1 MB. Para comparar con el umbral de la fase 0, usar siempre la huella física.
@@ -487,7 +486,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 8. **Módulo Signal.**
 9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.
 
-**Siguiente tarea:** la prueba de concepto de la conversación en Slint (fase 0.1), sobre el esqueleto ya creado. Después, el módulo de Telegram. La UI se desarrolla contra `zumby-mod-fake`.
+**Siguiente tarea (15/12/2026):** fase 1, el core: supervisor de módulos con reinicios, SQLite con el modelo común y la conversación de la prueba pasada a `zumby-app`. Después, el módulo de Telegram. La UI se desarrolla contra `zumby-mod-fake`.
 
 ### Sistemas soportados (decidido)
 
@@ -556,7 +555,6 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
 
 ### Decisiones pendientes (las toma el propietario del proyecto)
 
-- **Stack definitivo:** Slint, iced o Tauri, según la fase 0 (§13).
 - **Licencia libre concreta**, antes de la v1.0 (§12).
 - **Botones de ventana en macOS:** los nativos (semáforo) o los dibujados en la app.
 - **Telegram y la base de mensajes de TDLib:** duplicar en el core o pedir a TDLib bajo demanda (§3).
