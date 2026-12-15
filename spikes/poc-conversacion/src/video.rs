@@ -1,21 +1,23 @@
 //! Cómo se abren los vídeos (ajuste del usuario, CLAUDE.md §5):
-//! 1. En una ventana aparte de `zumby-web`.
-//! 2. Acoplado: `zumby-web` sin marco, pegado al borde derecho de la ventana de chat, que lo
-//!    mueve y lo redimensiona con ella. En Wayland no se pueden colocar ventanas: se usa el 1.
+//! 1. Dentro del chat (por defecto): la ventana se ensancha y el visor (`wry`) va dentro, como
+//!    vista nativa hija de la ventana de Slint. En Linux se usa el 2 (las vistas hijas de
+//!    WebKitGTK solo funcionan en X11 y necesitan el bucle de GTK).
+//! 2. En una ventana aparte: el ejecutable `zumby-web`.
 //! 3. Con VLC, si está instalado.
 //! 4. En el navegador del sistema.
 
 use std::cell::RefCell;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command};
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ModoVideo {
+    Integrado,
     Ventana,
-    Acoplado,
     Vlc,
     Navegador,
 }
@@ -23,8 +25,8 @@ pub enum ModoVideo {
 impl ModoVideo {
     pub fn desde(texto: &str) -> Option<Self> {
         match texto {
+            "integrado" => Some(Self::Integrado),
             "ventana" => Some(Self::Ventana),
-            "acoplado" => Some(Self::Acoplado),
             "vlc" => Some(Self::Vlc),
             "navegador" => Some(Self::Navegador),
             _ => None,
@@ -32,12 +34,24 @@ impl ModoVideo {
     }
 }
 
+#[derive(Clone)]
 pub enum Medio {
     Local(PathBuf),
     YouTube(&'static str),
 }
 
 impl Medio {
+    fn contenido(&self) -> zumby_web::Contenido {
+        match self {
+            Medio::Local(ruta) => zumby_web::Contenido::Video(ruta.clone()),
+            Medio::YouTube(id) => zumby_web::Contenido::YouTube { id: (*id).into(), directa: true },
+        }
+    }
+
+    pub fn titulo(&self) -> String {
+        self.contenido().titulo()
+    }
+
     fn args_visor(&self) -> Vec<String> {
         match self {
             Medio::Local(ruta) => vec!["video".into(), ruta.to_string_lossy().into_owned()],
@@ -51,21 +65,6 @@ impl Medio {
             Medio::Local(ruta) => ruta.to_string_lossy().into_owned(),
             Medio::YouTube(id) => format!("https://www.youtube.com/watch?v={id}"),
         }
-    }
-}
-
-/// Posición y tamaño en píxeles físicos.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Geometria {
-    pub x: i32,
-    pub y: i32,
-    pub ancho: u32,
-    pub alto: u32,
-}
-
-impl std::fmt::Display for Geometria {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {} {} {}", self.x, self.y, self.ancho, self.alto)
     }
 }
 
@@ -83,83 +82,61 @@ pub fn abrir_ventana(medio: &Medio) {
     }
 }
 
-/// Opción 2: el visor pegado a una ventana de chat. Uno por ventana.
+/// Opción 1: el visor dentro de la ventana de chat. Uno por ventana.
 #[derive(Default)]
-pub struct Acoplado {
-    visor: RefCell<Option<(Child, ChildStdin)>>,
-    vigilancia: slint::Timer,
+pub struct Integrado {
+    webview: RefCell<Option<wry::WebView>>,
+    arranque: slint::Timer,
 }
 
-impl Acoplado {
-    /// Avisa cuando el visor se cierra por su cuenta (con su ✕).
-    pub fn vigilar(self: &Rc<Self>, al_cerrarse: impl Fn() + 'static) {
+impl Integrado {
+    /// Crea el webview como vista hija de la ventana, en el rectángulo `hueco` (lógico).
+    pub fn abrir(self: &Rc<Self>, ventana: &slint::Window, medio: &Medio, hueco: wry::Rect) -> Result<(), String> {
+        self.cerrar();
+        let t = Instant::now();
+        let webview = zumby_web::preparar(&medio.contenido())
+            .with_bounds(hueco)
+            .build_as_child(&ventana.window_handle())
+            .map_err(|e| e.to_string())?;
+        eprintln!("[poc] visor dentro del chat creado en {:?}", t.elapsed());
+        *self.webview.borrow_mut() = Some(webview);
+
+        // WebKit rechaza el play() de la página; el de la app sí vale (ver zumby-web).
+        let sonando = Arc::new(AtomicBool::new(false));
         let debil = Rc::downgrade(self);
-        self.vigilancia.start(slint::TimerMode::Repeated, Duration::from_millis(300), move || {
-            let Some(acoplado) = debil.upgrade() else { return };
-            if !acoplado.abierto() {
-                acoplado.vigilancia.stop();
-                al_cerrarse();
+        let inicio = Instant::now();
+        self.arranque.start(slint::TimerMode::Repeated, Duration::from_millis(500), move || {
+            let Some(integrado) = debil.upgrade() else { return };
+            if sonando.load(Ordering::Relaxed) || inicio.elapsed() > zumby_web::ARRANQUE {
+                integrado.arranque.stop();
+                return;
+            }
+            if let Some(webview) = integrado.webview.borrow().as_ref() {
+                let sonando = sonando.clone();
+                let _ = webview.evaluate_script_with_callback(zumby_web::SCRIPT_ARRANCAR, move |estado| {
+                    if estado.contains("sonando") && !sonando.swap(true, Ordering::Relaxed) {
+                        eprintln!("[poc] vídeo en marcha a los {:?}", inicio.elapsed());
+                    }
+                });
             }
         });
-    }
-
-    pub fn abrir(&self, medio: &Medio, g: Geometria) {
-        self.cerrar();
-        let Some(binario) = binario_visor() else { return };
-        let hijo = Command::new(&binario)
-            .args(medio.args_visor())
-            .arg("--acoplado")
-            .args(g.to_string().split(' '))
-            .args(["--diagnostico", "15"])
-            .stdin(Stdio::piped())
-            .spawn();
-        match hijo {
-            Ok(mut hijo) => {
-                eprintln!("[poc] visor acoplado (pid {}) en {g}", hijo.id());
-                let entrada = hijo.stdin.take().expect("stdin con tubería");
-                *self.visor.borrow_mut() = Some((hijo, entrada));
-            }
-            Err(e) => eprintln!("[poc] no se pudo lanzar {}: {e}", binario.display()),
-        }
+        Ok(())
     }
 
     pub fn abierto(&self) -> bool {
-        let mut visor = self.visor.borrow_mut();
-        let sigue = visor.as_mut().is_some_and(|(hijo, _)| matches!(hijo.try_wait(), Ok(None)));
-        if !sigue {
-            *visor = None;
-        }
-        sigue
+        self.webview.borrow().is_some()
     }
 
-    fn enviar(&self, orden: &str) {
-        if let Some((_, entrada)) = self.visor.borrow_mut().as_mut() {
-            let _ = writeln!(entrada, "{orden}");
+    pub fn colocar(&self, hueco: wry::Rect) {
+        if let Some(webview) = self.webview.borrow().as_ref() {
+            let _ = webview.set_bounds(hueco);
         }
     }
 
-    pub fn mover(&self, g: Geometria) {
-        self.enviar(&format!("mover {g}"));
-    }
-
-    pub fn mostrar(&self, visible: bool) {
-        self.enviar(if visible { "mostrar" } else { "ocultar" });
-    }
-
+    /// Destruye el webview (no se oculta: así deja de gastar).
     pub fn cerrar(&self) {
-        if let Some((mut hijo, entrada)) = self.visor.borrow_mut().take() {
-            // Al cerrar stdin el visor se cierra solo; se espera en otro hilo.
-            drop(entrada);
-            std::thread::spawn(move || {
-                let _ = hijo.wait();
-            });
-        }
-    }
-}
-
-impl Drop for Acoplado {
-    fn drop(&mut self) {
-        self.cerrar();
+        self.arranque.stop();
+        self.webview.borrow_mut().take();
     }
 }
 

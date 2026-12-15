@@ -38,16 +38,16 @@ component MenuAbrir inherits ContextMenuArea {
     callback abrir(string);
     Menu {
         MenuItem {
-            title: "Abrir en una ventana aparte";
+            title: "Abrir dentro del chat";
             activated => {
-                root.abrir("ventana");
+                root.abrir("integrado");
             }
         }
 
         MenuItem {
-            title: "Abrir junto al chat";
+            title: "Abrir en una ventana aparte";
             activated => {
-                root.abrir("acoplado");
+                root.abrir("ventana");
             }
         }
 
@@ -86,7 +86,7 @@ component BotonPlay inherits Rectangle {
 
 // Vídeo: miniatura con la duración. Al pulsar se abre el visor de zumby-web (CLAUDE.md §5).
 component MensajeVideo inherits Rectangle {
-    // "" = como diga el ajuste; si no, "ventana", "acoplado", "vlc" o "navegador".
+    // "" = como diga el ajuste; si no, "integrado", "ventana", "vlc" o "navegador".
     callback abrir(string);
     width: 256px;
     height: 144px;
@@ -502,7 +502,7 @@ export component VentanaConversacion inherits Window {
     background: transparent;
     preferred-width: 660px;
     preferred-height: 580px;
-    min-width: 440px;
+    min-width: root.video-integrado ? 1000px : 440px;
     min-height: 380px;
     default-font-family: "Segoe UI";
     default-font-size: 13px;
@@ -514,9 +514,15 @@ export component VentanaConversacion inherits Window {
     in property <length> sacudida-x;
     in property <int> segundos-espera;
     in-out property <string> borrador;
-    // Hay un vídeo abierto junto al chat (opción "acoplado"): las esquinas derechas se
-    // cuadran para que el visor, pegado a la derecha, parezca parte de esta ventana.
-    in property <bool> video-acoplado;
+    // Vídeo dentro del chat (opción "integrado"): la ventana se ensancha y a la derecha sale el
+    // panel del vídeo. El webview es una vista nativa que Rust coloca sobre `hueco`.
+    in property <bool> video-integrado;
+    in property <string> titulo-video;
+    callback cerrar-video();
+    out property <length> hueco-x: hueco.absolute-position.x;
+    out property <length> hueco-y: hueco.absolute-position.y;
+    out property <length> hueco-ancho: hueco.width;
+    out property <length> hueco-alto: hueco.height;
 
     callback arrastrar();
     callback minimizar();
@@ -554,8 +560,6 @@ export component VentanaConversacion inherits Window {
         width: root.width;
         height: root.height;
         border-radius: 8px;
-        border-top-right-radius: root.video-acoplado ? 0px : 8px;
-        border-bottom-right-radius: root.video-acoplado ? 0px : 8px;
         border-width: 1px;
         border-color: #7f9fc8;
         background: #ffffff;
@@ -812,6 +816,53 @@ export component VentanaConversacion inherits Window {
                         iniciales: "JC";
                         fondo: #cfe2f7;
                         tinta: #1a4a7a;
+                    }
+                }
+
+                // Panel del vídeo (CLAUDE.md §5). Siempre existe para que `hueco` tenga medidas;
+                // sin vídeo mide 0 de ancho.
+                Rectangle {
+                    visible: root.video-integrado;
+                    width: root.video-integrado ? 560px : 0px;
+                    background: @linear-gradient(180deg, #e3eefb 0%, #f7fafe 100%);
+                    Rectangle {
+                        x: 0px;
+                        width: 1px;
+                        background: #c9d8ec;
+                    }
+
+                    VerticalLayout {
+                        padding-left: 9px;
+                        padding-right: 8px;
+                        padding-top: 4px;
+                        padding-bottom: 8px;
+                        spacing: 4px;
+                        HorizontalLayout {
+                            height: 26px;
+                            Text {
+                                text: root.titulo-video;
+                                color: #16406f;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                BotonVentana {
+                                    icono: "M 1.5 1.5 L 8.5 8.5 M 8.5 1.5 L 1.5 8.5";
+                                    clicked => {
+                                        root.cerrar-video();
+                                    }
+                                }
+                            }
+                        }
+
+                        hueco := Rectangle {
+                            vertical-stretch: 1;
+                            background: #000000;
+                        }
                     }
                 }
             }

@@ -14,8 +14,10 @@ image = { version = "0.25.10", default-features = false, features = ["webp", "pn
 ogg = "0.9.2"
 opus-decoder = "0.1.1"
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav"] }
-slint = { version = "1.19.1", features = ["unstable-fontique-012", "unstable-winit-030"] }
+slint = { version = "1.19.1", features = ["unstable-fontique-012", "unstable-winit-030", "raw-window-handle-06"] }
 spellbook = "0.4.2"
+wry = "0.58.2"
+zumby-web = { version = "0.0.1", path = "../../apps/zumby-web" }
 zumby-protocol = { version = "0.0.1", path = "../../crates/zumby-protocol" }
 
 [build-dependencies]

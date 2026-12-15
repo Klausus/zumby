@@ -47,12 +47,16 @@ Zumby es una app de escritorio para usar **WhatsApp, Telegram y Signal** (y más
   - Por qué Slint: es la que menos memoria y CPU gasta, su lenguaje declarativo (`.slint`) va bien para copiar el estilo del mockup (degradados, bordes, radios), admite varias ventanas, tiene accesibilidad con AccessKit y su licencia gratuita permite apps de escritorio (ver §12).
   - **Alternativa: iced** (con cosmic-text su texto es mejor; gasta más GPU y memoria con wgpu y su API cambia en cada versión). Se prueba si el texto de Slint se queda corto.
 - **En nativo:** lista de contactos, ajustes, vincular cuenta, aviso emergente, estados y **conversaciones** (la parte con más riesgo, ver §5).
-- **Webview solo bajo demanda, en un proceso aparte: `zumby-web`** (con `wry` y `tao`, los crates que hay dentro de Tauri). Se abre en su propia ventana para:
+- **Webview solo bajo demanda: `zumby-web`** (con `wry`, el crate que hay dentro de Tauri). Es una librería y un ejecutable (§3). Se usa para:
   - Visor de vídeo.
   - YouTube, TikTok y webs incrustadas.
   - Juegos web o contenido web en general.
   - PDF (o se abre con la aplicación del sistema).
-- **Por qué no Tauri "solo para algunas pantallas":** Tauri controla el bucle de eventos (`tao`) y Slint usa otro (`winit`). En macOS solo puede haber un bucle de eventos en el hilo principal, así que no pueden convivir en el mismo proceso. Incrustar `wry` dentro de una ventana de Slint tampoco sirve: en Linux, los webviews hijos de otra ventana solo funcionan en X11, no en Wayland. Un proceso aparte evita los dos problemas, solo gasta memoria mientras está abierto y, si se cuelga, no arrastra a la app.
+- **Por qué no Tauri "solo para algunas pantallas":** Tauri controla el bucle de eventos (`tao`) y Slint usa otro (`winit`). En macOS solo puede haber un bucle de eventos en el hilo principal, así que no pueden convivir en el mismo proceso.
+- **`wry` sí se puede meter dentro de una ventana de Slint (comprobado en la fase 0, macOS, 15/12/2026):** `wry` no necesita su propio bucle de eventos; se crea como vista nativa hija con `build_as_child(window.window_handle())` (feature `raw-window-handle-06` de Slint). Así va el vídeo **dentro del chat** (§5). Límites:
+  - **Linux:** las vistas hijas de WebKitGTK solo funcionan en X11 (no en Wayland) y necesitan atender el bucle de GTK. En Linux se usa el ejecutable `zumby-web` en ventana aparte.
+  - **Memoria:** el webview vive en el proceso de la app. WebKit libera sus procesos al cerrar el vídeo, pero la app se queda con unos 30 MB más (medido: 47 MB → 65 MB con el vídeo → 77 MB tras cerrarlo). Mientras está abierto, WebKit suma ~115 MB en sus procesos auxiliares (contenido, GPU y red), igual que con el proceso aparte.
+  - Las páginas web ya corren en procesos aparte de WebKit/WebView2, así que un fallo de la página no tumba la app.
 - **Rust puro sin webview para todo:** descartado, porque el vídeo y el contenido web no tienen una solución nativa razonable.
 - **Renderizado: lo elige el usuario (decidido el 15/12/2026).** En Ajustes › Rendimiento:
 
@@ -101,7 +105,7 @@ Si la prueba de la fase 0 (§13) sale mal con Slint y con iced, se vuelve a este
   - Varias cuentas sin compartir estado.
   - Aislamiento ante fallos: si un proceso cae, el supervisor lo reinicia y el resto sigue.
   - Posibilidad de escribir módulos en otros lenguajes (Go para los puentes futuros).
-- **`zumby-web`** es otro proceso hijo, pero no es una cuenta: se lanza al abrir contenido web o un vídeo y se cierra al cerrar su última ventana. Habla con la app por el mismo tipo de JSON-RPC por stdio (abrir URL o fichero, cerrar, eventos de ventana cerrada).
+- **`zumby-web`** es una **librería** (prepara el webview: protocolo interno, navegación limitada, YouTube) y un **ejecutable**. La app usa la librería para meter el visor dentro de la ventana de chat; el ejecutable es otro proceso hijo (no es una cuenta) para la ventana aparte y para Linux: se lanza al abrir contenido web o un vídeo y se cierra al cerrar su última ventana. Hablará con la app por el mismo tipo de JSON-RPC por stdio (abrir URL o fichero, cerrar, eventos de ventana cerrada).
 - **Supervisor de procesos:**
   - Reinicia con **espera exponencial** y un **máximo de intentos**. Al superarlo, la cuenta pasa a "pausada" y se avisa al usuario.
   - Motivo: un módulo de WhatsApp o Signal que se cae y reconecta en bucle parece actividad sospechosa y puede acabar en baneo.
@@ -205,8 +209,8 @@ Lo que el webview daba hecho y aquí hay que resolver:
 
   | Opción | Qué hace |
   |---|---|
-  | **Junto al chat** (por defecto) | Visor de `zumby-web` pegado al borde derecho de la ventana de chat, con su altura y **su mismo estilo**: borde `#7f9fc8`, barra de título en degradado con ✕ y fondo de la cabecera; el chat cuadra sus esquinas derechas y los dos comparten la línea del borde, así que parecen una sola ventana más ancha. Se mueve, cambia de tamaño y se oculta con el chat. No puede ir *dentro* de la ventana de Slint porque es otro proceso (§2). En Wayland no se pueden colocar ventanas: se usa la ventana aparte |
-  | **En una ventana aparte** | Visor de `zumby-web` en su propia ventana |
+  | **Dentro del chat** (por defecto) | La ventana de chat se ensancha 560 px y a la derecha, bajo la cabecera, sale un panel con el título y una ✕; el vídeo va en el panel, como vista nativa hija de la ventana (§2). Al cerrarlo, la ventana vuelve a su ancho. En Linux se usa la ventana aparte |
+  | **En una ventana aparte** | Ejecutable `zumby-web` en su propia ventana |
   | **Con VLC** | Solo si está instalado (se busca en `/Applications`, `Program Files\VideoLAN` o el `PATH`); si no, la opción sale desactivada. Con YouTube depende del extractor de VLC, que a veces falla |
   | **En el navegador** | YouTube por su URL; un vídeo local se abre con el navegador por defecto (no con la app asociada a `.mp4`) |
 
@@ -235,7 +239,7 @@ Lo que el webview daba hecho y aquí hay que resolver:
 - Los enlaces que se pulsen dentro de una web externa se abren en el navegador del sistema.
 - **YouTube (probado en la fase 0):** el reproductor (`youtube-nocookie.com/embed/<id>`) se abre directamente en la ventana con la cabecera **Referer `https://zumby.klausus.dev/`**. Metido en un iframe de una página propia (`zumbyweb://`) da el error 153 (§7).
 - La navegación solo se permite a las páginas propias y a YouTube; las ventanas nuevas (enlaces con `target=_blank`) se abren en el navegador del sistema.
-- **Visor acoplado:** ventana transparente sin marco con dos vistas: detrás, una página propia que dibuja el marco (el ✕ es un enlace a `cerrar` que se intercepta en la navegación, sin IPC; esa página no tiene contenido de terceros); delante, el contenido (vídeo o YouTube) como vista hija.
+- **Descartado: visor "pegado" al chat** (otra ventana sin marco, de otro proceso, colocada junto al chat). Al arrastrar el chat se notaba el retraso y no cuadraban (probado el 15/12/2026). Se cambió por el visor dentro de la ventana.
 - **El vídeo lo arranca la app** (`evaluate_script`): WebKit rechaza el `play()` de la propia página aunque esté sin sonido (`NotAllowedError`), pero acepta el que lanza la app, que cuenta como acción del usuario (y lo es: acaba de pulsar el vídeo).
 - En la app nativa, el texto de los mensajes se pinta desde el modelo de entidades: no hay HTML que inyectar.
 
@@ -466,7 +470,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
         - Pendiente de probar a mano: acentos con tecla muerta, IME, selección, menú contextual, arrastrar la ventana, temblor, audio. Y repetir todo en Windows y Linux.
         - **Decisiones que salen de la prueba (aprobadas el 15/12/2026 y ya aplicadas en la prueba):** renderizado CPU o GPU a elección del usuario, CPU por defecto (§2); stickers animados 3 vueltas y se paran (§5); corrector con retardo y en otro hilo (§5); notas de voz decodificadas en streaming (§7).
    2. **`zumby-web` (2–3 días).** Abrir un vídeo local y uno de YouTube desde la app nativa en macOS, Windows y Linux con Wayland. Comprobar el error 153 de YouTube y los códecs de WebKitGTK.
-      - **Resultado (15/12/2026, solo macOS): funciona.** Detalle en `docs/fase0/zumby-web.md`. Vídeo local MP4 por el protocolo interno con Range (206); YouTube con Referer propio (sin error 153); los dos arrancan solos en 1–1,5 s; el visor se abre delante al pulsar desde la app. Las cuatro formas de abrir los vídeos (§5) están en la prueba. Falta Windows y Linux (WebKitGTK, GStreamer, Wayland).
+      - **Resultado (15/12/2026, solo macOS): funciona.** Detalle en `docs/fase0/zumby-web.md`. Vídeo local MP4 por el protocolo interno con Range (206); YouTube con Referer propio (sin error 153); los dos arrancan solos en 1–1,5 s; el visor se abre delante al pulsar desde la app. Las cuatro formas de abrir los vídeos (§5) están en la prueba, con el vídeo **dentro de la ventana de chat** por defecto (`wry` como vista hija de Slint, §2). Falta Windows y Linux (WebKitGTK, GStreamer, Wayland).
    3. **Decisión:**
       - Si la prueba 1 sale bien → plan nativo con Slint.
       - Si el texto de Slint se queda corto → repetir la prueba 1 con iced.

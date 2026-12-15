@@ -4355,7 +4355,9 @@ dependencies = [
  "slint",
  "slint-build",
  "spellbook",
+ "wry",
  "zumby-protocol",
+ "zumby-web",
 ]
 
 [[package]]
@@ -5051,6 +5053,7 @@ dependencies = [
  "i-slint-renderer-software",
  "once_cell",
  "pin-weak",
+ "raw-window-handle",
  "slint-macros",
  "vtable",
 ]

@@ -12,8 +12,9 @@
 //!   --desplazar           desplaza la lista sin parar a 60 pasos/s (para medir el scroll)
 //!   --revisar "TEXTO"     pasa el corrector a TEXTO, muestra el resultado y sale
 //!   --simular-escritura T escribe T en el cuadro al arrancar (prueba el corrector sin teclado)
-//!   --abrir-videos MODO   acoplado (junto al chat, por defecto), ventana, vlc o navegador
+//!   --abrir-videos MODO   integrado (dentro del chat, por defecto), ventana, vlc o navegador
 //!   --pulsar-video MODO   al arrancar, abre el vídeo local con ese modo (para probar sin ratón)
+//!   --cerrar-video S      cierra el vídeo a los S s de arrancar (para medir lo que se libera)
 //!   --render cpu|gpu      cpu: renderizador por software (por defecto; menos RAM, más CPU)
 //!                         gpu: aceleración gráfica con OpenGL (más RAM, menos CPU)
 //!
@@ -74,6 +75,7 @@ struct Opciones {
     simular_escritura: Option<String>,
     modo_video: video::ModoVideo,
     pulsar_video: Option<String>,
+    cerrar_video: Option<u64>,
 }
 
 fn opciones() -> Opciones {
@@ -91,8 +93,9 @@ fn opciones() -> Opciones {
         render: Render::Cpu,
         simular_escritura: None,
         // Por defecto, junto al chat (decidido el 15/12/2026).
-        modo_video: video::ModoVideo::Acoplado,
+        modo_video: video::ModoVideo::Integrado,
         pulsar_video: None,
+        cerrar_video: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -116,9 +119,10 @@ fn opciones() -> Opciones {
             }
             "--simular-escritura" => o.simular_escritura = args.next(),
             "--pulsar-video" => o.pulsar_video = args.next(),
+            "--cerrar-video" => o.cerrar_video = args.next().and_then(|s| s.parse().ok()),
             "--abrir-videos" => {
                 o.modo_video =
-                    args.next().as_deref().and_then(video::ModoVideo::desde).unwrap_or(video::ModoVideo::Acoplado)
+                    args.next().as_deref().and_then(video::ModoVideo::desde).unwrap_or(video::ModoVideo::Integrado)
             }
             "--render" => {
                 o.render = match args.next().as_deref() {
@@ -320,6 +324,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         });
     }
+    if let Some(segundos) = op.cerrar_video {
+        let v = ventanas[0].as_weak();
+        Timer::single_shot(Duration::from_secs(segundos), move || {
+            if let Some(v) = v.upgrade() {
+                v.invoke_cerrar_video();
+                eprintln!("[poc] vídeo cerrado");
+            }
+        });
+    }
     if let Some(texto) = op.simular_escritura.clone() {
         let v = ventanas[0].as_weak();
         Timer::single_shot(Duration::from_millis(800), move || {
@@ -361,8 +374,8 @@ fn crear_ventana(
     v.window().set_position(slint::LogicalPosition::new(120.0 + desplazamiento, 70.0 + desplazamiento));
 
     let debil = v.as_weak();
-    // Visor de vídeo pegado a esta ventana (opción "acoplado").
-    let acoplado = Rc::new(video::Acoplado::default());
+    // Visor de vídeo dentro de esta ventana (opción "integrado").
+    let integrado = Rc::new(video::Integrado::default());
 
     v.on_arrastrar({
         let d = debil.clone();
@@ -384,7 +397,7 @@ fn crear_ventana(
     });
     v.on_cerrar({
         let d = debil.clone();
-        let a = acoplado.clone();
+        let a = integrado.clone();
         move || {
             a.cerrar();
             if let Some(v) = d.upgrade() {
@@ -411,29 +424,35 @@ fn crear_ventana(
     v.global::<Recursos>().set_vlc_disponible(video::vlc().is_some());
     let modo_por_defecto = op.modo_video;
     v.on_abrir_video({
-        let (d, a) = (debil.clone(), acoplado.clone());
+        let (d, a) = (debil.clone(), integrado.clone());
         move |modo| {
             let medio = video::Medio::Local(carpeta_recursos().join("video.mp4"));
             abrir_medio(&d, &a, video::ModoVideo::desde(&modo).unwrap_or(modo_por_defecto), &medio);
         }
     });
     v.on_abrir_youtube({
-        let (d, a) = (debil.clone(), acoplado.clone());
+        let (d, a) = (debil.clone(), integrado.clone());
         move |modo| {
             let medio = video::Medio::YouTube(VIDEO_YOUTUBE);
             abrir_medio(&d, &a, video::ModoVideo::desde(&modo).unwrap_or(modo_por_defecto), &medio);
         }
     });
-    // El visor acoplado sigue a la ventana de chat: se mueve, cambia de tamaño y se oculta con ella.
+    v.on_cerrar_video({
+        let (d, a) = (debil.clone(), integrado.clone());
+        move || cerrar_integrado(&d, &a)
+    });
+    // Al cambiar el tamaño de la ventana, el visor se recoloca sobre su hueco. Se hace un
+    // instante después, cuando Slint ya ha recalculado la disposición.
     v.window().on_winit_window_event({
-        let a = acoplado.clone();
-        move |ventana, evento| {
-            match evento {
-                winit::event::WindowEvent::Moved(_) | winit::event::WindowEvent::Resized(_) if a.abierto() => {
-                    a.mover(geometria_acoplado(ventana));
-                }
-                winit::event::WindowEvent::Occluded(tapada) if a.abierto() => a.mostrar(!tapada),
-                _ => {}
+        let (d, a) = (debil.clone(), integrado.clone());
+        move |_, evento| {
+            if matches!(evento, winit::event::WindowEvent::Resized(_)) && a.abierto() {
+                let (d, a) = (d.clone(), a.clone());
+                Timer::single_shot(Duration::ZERO, move || {
+                    if let Some(v) = d.upgrade() {
+                        a.colocar(hueco_video(&v));
+                    }
+                });
             }
             EventResult::Propagate
         }
@@ -526,24 +545,35 @@ fn crear_ventana(
 /// Vídeo de prueba de YouTube (el de la documentación de la IFrame API).
 const VIDEO_YOUTUBE: &str = "M7lc1UVf-VE";
 
-/// Ancho del visor acoplado, en píxeles lógicos.
-const ANCHO_ACOPLADO: f32 = 560.0;
+/// Lo que se ensancha la ventana al abrir un vídeo dentro (igual que el panel en el `.slint`).
+const ANCHO_PANEL_VIDEO: f32 = 560.0;
 
-/// El visor acoplado va pegado al borde derecho de la ventana de chat, con su misma altura.
-fn geometria_acoplado(ventana: &slint::Window) -> video::Geometria {
-    let posicion = ventana.position();
-    let tamano = ventana.size();
-    video::Geometria {
-        x: posicion.x + tamano.width as i32,
-        y: posicion.y,
-        ancho: (ANCHO_ACOPLADO * ventana.scale_factor()) as u32,
-        alto: tamano.height,
+/// Dónde va el webview: el hueco negro del panel de vídeo, en píxeles lógicos.
+fn hueco_video(v: &VentanaConversacion) -> wry::Rect {
+    wry::Rect {
+        position: wry::dpi::LogicalPosition::new(v.get_hueco_x(), v.get_hueco_y()).into(),
+        size: wry::dpi::LogicalSize::new(v.get_hueco_ancho().max(1.0), v.get_hueco_alto().max(1.0)).into(),
+    }
+}
+
+fn ensanchar(v: &VentanaConversacion, cuanto: f32) {
+    let tamano = v.window().size().to_logical(v.window().scale_factor());
+    v.window().set_size(slint::LogicalSize::new(tamano.width + cuanto, tamano.height));
+}
+
+fn cerrar_integrado(ventana: &slint::Weak<VentanaConversacion>, integrado: &video::Integrado) {
+    integrado.cerrar();
+    if let Some(v) = ventana.upgrade()
+        && v.get_video_integrado()
+    {
+        v.set_video_integrado(false);
+        ensanchar(&v, -ANCHO_PANEL_VIDEO);
     }
 }
 
 fn abrir_medio(
     ventana: &slint::Weak<VentanaConversacion>,
-    acoplado: &Rc<video::Acoplado>,
+    integrado: &Rc<video::Integrado>,
     modo: video::ModoVideo,
     medio: &video::Medio,
 ) {
@@ -555,18 +585,26 @@ fn abrir_medio(
             video::abrir_ventana(medio);
             None
         }
-        // En Wayland no se pueden colocar ventanas: ventana aparte.
-        Acoplado if std::env::var_os("WAYLAND_DISPLAY").is_some() => {
+        // Linux: las vistas hijas de WebKitGTK solo van en X11 y necesitan el bucle de GTK.
+        Integrado if cfg!(target_os = "linux") => {
             video::abrir_ventana(medio);
             None
         }
-        Acoplado => {
-            acoplado.abrir(medio, geometria_acoplado(v.window()));
-            v.set_video_acoplado(true);
-            let ventana = ventana.clone();
-            acoplado.vigilar(move || {
-                if let Some(v) = ventana.upgrade() {
-                    v.set_video_acoplado(false);
+        Integrado => {
+            v.set_titulo_video(medio.titulo().into());
+            if !v.get_video_integrado() {
+                v.set_video_integrado(true);
+                ensanchar(&v, ANCHO_PANEL_VIDEO);
+            }
+            // Se crea cuando Slint ya ha dispuesto el panel (su hueco tiene medidas).
+            let (d, a) = (ventana.clone(), integrado.clone());
+            let medio = medio.clone();
+            Timer::single_shot(Duration::from_millis(50), move || {
+                let Some(v) = d.upgrade() else { return };
+                if let Err(e) = a.abrir(v.window(), &medio, hueco_video(&v)) {
+                    eprintln!("[poc] no se pudo meter el visor en el chat ({e}); se abre en ventana aparte");
+                    cerrar_integrado(&d, &a);
+                    video::abrir_ventana(&medio);
                 }
             });
             None

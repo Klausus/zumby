@@ -1,6 +1,6 @@
 # Fase 0.2 · `zumby-web`: vídeo y YouTube
 
-Código: `apps/zumby-web` y, para abrirlo desde la conversación, `spikes/poc-conversacion/src/video.rs`. Fecha: 15/12/2026. Solo macOS (WKWebView), `--release`, wry 0.58 + tao 0.38.
+Código: `apps/zumby-web` (librería y ejecutable) y, para abrirlo desde la conversación, `spikes/poc-conversacion/src/video.rs`. Fecha: 15/12/2026. Solo macOS (WKWebView), `--release`, wry 0.58 + tao 0.38.
 
 ## Cómo se ejecuta
 
@@ -10,8 +10,8 @@ cargo build --release -p zumby-web -p poc-conversacion
 ./target/release/zumby-web youtube M7lc1UVf-VE directa --diagnostico 10
 ./target/release/zumby-web youtube M7lc1UVf-VE iframe --diagnostico 10     # da el error 153
 cargo run --release -p poc-conversacion -- --mensajes 13                   # mensajes de vídeo y YouTube al final
-cargo run --release -p poc-conversacion -- --abrir-videos acoplado         # modo por defecto
-cargo run --release -p poc-conversacion -- --pulsar-video acoplado         # lo abre solo al arrancar
+cargo run --release -p poc-conversacion -- --abrir-videos ventana          # cambiar el modo por defecto
+cargo run --release -p poc-conversacion -- --pulsar-video integrado --cerrar-video 6   # abre y cierra solo
 ```
 
 `--diagnostico S` imprime cada segundo el estado de la página (visibilidad, vídeo, tiempo, errores) leyéndolo con `evaluate_script_with_callback`, que solo puede iniciar la app: la página no tiene ningún puente hacia Zumby.
@@ -32,17 +32,31 @@ Lanzado desde una terminal en segundo plano, el visor queda detrás de las demá
 
 ## Formas de abrir los vídeos (ajuste, CLAUDE.md §5)
 
-1. **Junto al chat** (por defecto): con el mismo estilo que la ventana de chat. `zumby-web --acoplado X Y ANCHO ALTO` (píxeles físicos) crea una ventana transparente sin marco con dos vistas: una página propia que dibuja el borde, la barra de título y la ✕ (mismas medidas y colores que el `.slint`), y encima el contenido como vista hija. El chat cuadra sus esquinas derechas mientras tanto. Recibe por stdin `mover`, `mostrar`, `ocultar` y `cerrar`. La conversación escucha los eventos de winit (`Moved`, `Resized`, `Occluded`) y se los manda. Al cerrar stdin (la app se cierra) el visor se cierra. En Wayland se usa la ventana aparte.
-2. **Ventana aparte**.
+1. **Dentro del chat** (por defecto): la ventana de chat se ensancha 560 px y a la derecha sale un panel (título y ✕) con un hueco negro. Rust crea encima del hueco el webview como **vista nativa hija** de la ventana de Slint: `zumby_web::preparar(...).with_bounds(hueco).build_as_child(&window.window_handle())`. El hueco se lee del `.slint` (`absolute-position`) y se recoloca al cambiar el tamaño de la ventana. Al cerrar, se destruye el webview y la ventana vuelve a su ancho. En Linux se usa la ventana aparte.
+2. **Ventana aparte**: el ejecutable `zumby-web`.
 3. **VLC**: `open -a VLC` en macOS; `vlc.exe` de `Program Files` en Windows; `vlc` del `PATH` en Linux. Si no está, la opción del menú sale desactivada.
 4. **Navegador**: YouTube por URL; el vídeo local con el navegador por defecto (en macOS, `NSWorkspace.URLForApplicationToOpenURL`; en la prueba con JXA).
 
 Con clic derecho sobre el vídeo o la tarjeta de YouTube se elige cualquiera de las cuatro.
 
+### Memoria del vídeo dentro del chat (macOS, renderizado por CPU)
+
+| Momento | App | Procesos de WebKit |
+|---|---|---|
+| Sin vídeo | 47 MB | n/a |
+| Con el vídeo dentro | 65 MB | 74 + 33 + 7 MB (contenido, GPU, red) |
+| 8 s después de cerrarlo | 77 MB | 17 + 6 MB |
+
+El visor se crea en 0,2 s y el vídeo arranca en 1,5 s.
+
+### Descartado: visor pegado al chat en otro proceso
+
+Se probó una ventana sin marco de `zumby-web` pegada al borde derecho del chat, con su mismo estilo, que el chat movía al moverse. Al arrastrar se notaba el retraso y las dos ventanas no cuadraban. Meter el webview dentro de la ventana lo resuelve.
+
 ## Pendiente
 
-- Probar a mano: arrastrar y redimensionar el chat con el visor acoplado, minimizar, VLC y navegador.
+- Probar a mano: arrastrar y redimensionar el chat con el vídeo dentro, VLC y navegador.
+- Ver si abrir y cerrar vídeos muchas veces hace crecer la memoria de la app.
 - Windows (WebView2) y Linux (WebKitGTK: códecs de GStreamer, Wayland).
-- En el modo acoplado, al pulsar el chat el visor no sube con él si otra ventana lo tapa (son dos procesos). Valorarlo al usarlo.
-- Las órdenes por stdin son texto simple; en la app serán JSON-RPC (§3).
+- Linux X11: meter el visor dentro de la ventana (hay que atender el bucle de GTK desde el de Slint).
 - Navegador por defecto en Windows y Linux (en la prueba, Edge y `xdg-settings`, sin probar).
