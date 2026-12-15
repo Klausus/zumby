@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use zumby_core::clave::Clave;
 use zumby_core::nucleo::{Aviso, DescripcionCuenta, Nucleo};
 use zumby_core::protocolo::FormattedText;
 use zumby_core::supervisor::EstadoCuenta;
@@ -37,8 +38,9 @@ fn esperar(rx: &mpsc::Receiver<Aviso>, condicion: impl Fn(&Aviso) -> bool) -> Av
 #[test]
 fn sincroniza_envia_y_recibe() {
     let datos = carpeta("nucleo");
+    let clave = Clave::generar().unwrap();
     let (tx, rx) = mpsc::channel();
-    let nucleo = Nucleo::arrancar(&datos, vec![cuenta(&[])], move |a| {
+    let nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&[])], move |a| {
         let _ = tx.send(a);
     })
     .unwrap();
@@ -82,7 +84,7 @@ fn sincroniza_envia_y_recibe() {
 
     // Al volver a abrir, lo guardado sigue ahí y no se vuelve a pedir el historial.
     let (tx, rx) = mpsc::channel();
-    let nucleo = Nucleo::arrancar(&datos, vec![cuenta(&[])], move |a| {
+    let nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&[])], move |a| {
         let _ = tx.send(a);
     })
     .unwrap();
@@ -97,10 +99,11 @@ fn sincroniza_envia_y_recibe() {
 fn mensajes_espontaneos() {
     let datos = carpeta("espontaneos");
     let (tx, rx) = mpsc::channel();
-    let _nucleo = Nucleo::arrancar(&datos, vec![cuenta(&["--mensajes-cada", "1"])], move |a| {
-        let _ = tx.send(a);
-    })
-    .unwrap();
+    let _nucleo =
+        Nucleo::arrancar(&datos, &Clave::generar().unwrap(), vec![cuenta(&["--mensajes-cada", "1"])], move |a| {
+            let _ = tx.send(a);
+        })
+        .unwrap();
     let llegado = esperar(&rx, |a| matches!(a, Aviso::Mensaje { .. }));
     assert!(matches!(llegado, Aviso::Mensaje { en_directo: true, nuevo: true, .. }));
 }

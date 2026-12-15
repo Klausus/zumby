@@ -4,6 +4,7 @@
 //! y, si algún día se cambia de interfaz, se reutiliza tal cual.
 
 pub mod almacen;
+pub mod clave;
 pub mod modulo;
 pub mod nucleo;
 pub mod supervisor;

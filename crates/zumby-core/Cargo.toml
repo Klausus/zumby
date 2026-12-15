@@ -5,8 +5,16 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-rusqlite = { version = "0.44.0", features = ["bundled"] }
+getrandom = "0.4.4"
+keyring = "4.2.0"
+# SQLite con cifrado (SQLCipher). En macOS cifra con CommonCrypto (del sistema) y en Linux con
+# la libcrypto del sistema; en Windows se compila OpenSSL con la app (ver más abajo).
+rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["process", "io-util", "rt-multi-thread", "macros", "sync", "time"] }
 zumby-protocol = { version = "0.0.1", path = "../zumby-protocol" }
+
+[target.'cfg(windows)'.dependencies]
+# En Windows no hay libcrypto del sistema: se compila OpenSSL (hace falta Perl para compilar).
+rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher-vendored-openssl"] }

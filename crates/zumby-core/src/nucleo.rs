@@ -25,6 +25,7 @@ use zumby_protocol::{
 };
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
+use crate::clave::Clave;
 use crate::modulo::ModuloError;
 use crate::supervisor::{ConfigCuenta, Cuenta, EstadoCuenta, Evento, EventoCuenta, Politica};
 
@@ -126,9 +127,11 @@ pub struct Nucleo {
 impl Nucleo {
     /// Abre las bases de las cuentas y arranca sus módulos. `carpeta` es la carpeta de datos de
     /// la app; cada cuenta usa `carpeta/cuentas/<id>/` (`zumby.sqlite` para el core y `modulo/`
-    /// para la sesión del módulo). `avisar` se llama desde otro hilo.
+    /// para la sesión del módulo). Las bases se cifran con `clave`. `avisar` se llama desde otro
+    /// hilo.
     pub fn arrancar(
         carpeta: &Path,
+        clave: &Clave,
         cuentas: Vec<DescripcionCuenta>,
         avisar: impl Fn(Aviso) + Send + Sync + 'static,
     ) -> Result<Self, NucleoError> {
@@ -147,7 +150,7 @@ impl Nucleo {
                 let carpeta_cuenta = carpeta.join("cuentas").join(&d.id);
                 let carpeta_modulo = carpeta_cuenta.join("modulo");
                 std::fs::create_dir_all(&carpeta_modulo)?;
-                let almacen = Almacen::abrir(&carpeta_cuenta.join("zumby.sqlite"))?;
+                let almacen = Almacen::abrir(&carpeta_cuenta.join("zumby.sqlite"), clave)?;
                 let config =
                     ConfigCuenta { id: d.id.clone(), binario: d.binario, args: d.args, carpeta_datos: carpeta_modulo };
                 let cuenta = Cuenta::lanzar(config, Politica::default(), tx.clone());

@@ -6,7 +6,8 @@
 //! - Las ventanas piden el historial por páginas: `historial(chat, antes, limite)`.
 //! - Búsqueda con FTS5, sin distinguir mayúsculas ni acentos.
 //!
-//! Pendiente: cifrar la base con SQLCipher y la clave del llavero del sistema (§3).
+//! - Cifrada con SQLCipher (AES-256) y la clave del llavero (`clave.rs`). Como la clave ya es
+//!   aleatoria de 256 bits, se pasa en bruto (`x'…'`) y SQLCipher no gasta tiempo derivándola.
 //!
 //! `rusqlite::Connection` no se puede compartir entre hilos a la vez: el core lo usará desde
 //! una sola tarea (o tras un `Mutex`).
@@ -14,6 +15,8 @@
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::clave::Clave;
 use zumby_protocol::{ChatKind, ChatMessage, ChatSummary, MessageContent};
 
 #[derive(Debug, thiserror::Error)]
@@ -24,6 +27,10 @@ pub enum AlmacenError {
     Json(#[from] serde_json::Error),
     #[error("la base es de una versión más nueva de Zumby ({0})")]
     VersionFutura(i64),
+    #[error("la clave no abre la base (¿es de otra instalación?)")]
+    ClaveIncorrecta,
+    #[error("error al cifrar la base antigua: {0}")]
+    Migracion(#[from] std::io::Error),
 }
 
 /// Migraciones, en orden. La versión de la base es `PRAGMA user_version` (= cuántas se han aplicado).
@@ -105,11 +112,22 @@ pub struct Almacen {
 
 impl Almacen {
     /// Abre (o crea) la base de una cuenta y aplica las migraciones pendientes.
-    pub fn abrir(ruta: &Path) -> Result<Self, AlmacenError> {
-        Self::preparar(Connection::open(ruta)?)
+    ///
+    /// Si encuentra una base sin cifrar (de antes de usar SQLCipher), la cifra en el sitio.
+    pub fn abrir(ruta: &Path, clave: &Clave) -> Result<Self, AlmacenError> {
+        if es_sqlite_sin_cifrar(ruta) {
+            cifrar_base_antigua(ruta, clave)?;
+        }
+        let db = Connection::open(ruta)?;
+        poner_clave(&db, clave)?;
+        // Con una clave equivocada, SQLCipher no falla al poner la clave sino al leer.
+        if db.query_row("SELECT count(*) FROM sqlite_master", [], |f| f.get::<_, i64>(0)).is_err() {
+            return Err(AlmacenError::ClaveIncorrecta);
+        }
+        Self::preparar(db)
     }
 
-    /// Base en memoria, para tests.
+    /// Base en memoria, sin cifrar, para tests.
     pub fn en_memoria() -> Result<Self, AlmacenError> {
         Self::preparar(Connection::open_in_memory()?)
     }
@@ -321,6 +339,38 @@ impl Almacen {
         })?;
         Ok(filas.collect::<Result<_, _>>()?)
     }
+}
+
+fn poner_clave(db: &Connection, clave: &Clave) -> Result<(), AlmacenError> {
+    db.execute_batch(&format!("PRAGMA key = \"x'{}'\";", clave.hex()))?;
+    Ok(())
+}
+
+/// Una base SQLite normal empieza por esta cabecera; una de SQLCipher no (va cifrada entera).
+fn es_sqlite_sin_cifrar(ruta: &Path) -> bool {
+    use std::io::Read;
+    let mut cabecera = [0u8; 16];
+    std::fs::File::open(ruta).and_then(|mut f| f.read_exact(&mut cabecera)).is_ok() && &cabecera == b"SQLite format 3\0"
+}
+
+/// Copia una base sin cifrar a una cifrada (`sqlcipher_export`) y la sustituye.
+fn cifrar_base_antigua(ruta: &Path, clave: &Clave) -> Result<(), AlmacenError> {
+    let cifrada = ruta.with_extension("cifrando");
+    let _ = std::fs::remove_file(&cifrada);
+    {
+        let db = Connection::open(ruta)?;
+        // Vuelca el WAL en la base antes de copiarla.
+        db.pragma_update(None, "journal_mode", "DELETE")?;
+        db.execute(&format!("ATTACH DATABASE ?1 AS cifrada KEY \"x'{}'\"", clave.hex()), [cifrada.to_string_lossy()])?;
+        db.query_row("SELECT sqlcipher_export('cifrada')", [], |_| Ok(()))?;
+        let version: i64 = db.pragma_query_value(None, "user_version", |f| f.get(0))?;
+        db.execute_batch(&format!("PRAGMA cifrada.user_version = {version}; DETACH DATABASE cifrada;"))?;
+    }
+    std::fs::rename(&cifrada, ruta)?;
+    for sufijo in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{sufijo}", ruta.display()));
+    }
+    Ok(())
 }
 
 /// Guarda un mensaje dentro de una transacción ya abierta.
@@ -613,18 +663,52 @@ mod tests {
         assert_eq!(vista_previa(&MessageContent::Voice { file: MediaFile::default(), duration: 3 }), "🎤 Nota de voz");
     }
 
+    fn carpeta(nombre: &str) -> std::path::PathBuf {
+        let c = std::env::temp_dir().join(format!("zumby-almacen-{nombre}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&c);
+        std::fs::create_dir_all(&c).unwrap();
+        c
+    }
+
     #[test]
-    fn reabrir_no_repite_migraciones() {
-        let carpeta = std::env::temp_dir().join(format!("zumby-almacen-{}", std::process::id()));
-        std::fs::create_dir_all(&carpeta).unwrap();
+    fn cifrada_reabre_con_su_clave_y_no_con_otra() {
+        let carpeta = carpeta("cifrada");
+        let ruta = carpeta.join("cuenta.sqlite");
+        let clave = Clave::generar().unwrap();
+        {
+            let mut a = Almacen::abrir(&ruta, &clave).unwrap();
+            a.guardar_mensaje(&texto("1", "1", 10, "mensaje secreto")).unwrap();
+        }
+        // En el disco no hay nada legible.
+        let bytes = std::fs::read(&ruta).unwrap();
+        assert!(!bytes.starts_with(b"SQLite format 3"));
+        assert!(!bytes.windows(15).any(|v| v == b"mensaje secreto"));
+
+        let a = Almacen::abrir(&ruta, &clave).unwrap();
+        assert_eq!(a.historial("1", None, 10).unwrap().len(), 1);
+        assert_eq!(a.buscar("secreto", 10).unwrap().len(), 1, "FTS5 funciona con SQLCipher");
+        drop(a);
+        assert!(matches!(Almacen::abrir(&ruta, &Clave::generar().unwrap()), Err(AlmacenError::ClaveIncorrecta)));
+        std::fs::remove_dir_all(&carpeta).unwrap();
+    }
+
+    #[test]
+    fn una_base_antigua_sin_cifrar_se_cifra_al_abrir() {
+        let carpeta = carpeta("antigua");
         let ruta = carpeta.join("cuenta.sqlite");
         {
-            let mut a = Almacen::abrir(&ruta).unwrap();
-            a.guardar_mensaje(&texto("1", "1", 10, "persistente")).unwrap();
+            // Como las bases de antes de SQLCipher.
+            let mut a = Almacen::preparar(Connection::open(&ruta).unwrap()).unwrap();
+            a.guardar_mensaje(&texto("1", "1", 10, "de antes")).unwrap();
         }
-        let a = Almacen::abrir(&ruta).unwrap();
-        assert_eq!(a.historial("1", None, 10).unwrap().len(), 1);
+        assert!(es_sqlite_sin_cifrar(&ruta));
+        let clave = Clave::generar().unwrap();
+        let a = Almacen::abrir(&ruta, &clave).unwrap();
+        assert_eq!(a.historial("1", None, 10).unwrap()[0].mensaje.content.text(), "de antes");
+        assert_eq!(a.buscar("antes", 10).unwrap().len(), 1);
         drop(a);
+        assert!(!es_sqlite_sin_cifrar(&ruta));
+        assert!(!carpeta.join("cuenta.cifrando").exists());
         std::fs::remove_dir_all(&carpeta).unwrap();
     }
 }

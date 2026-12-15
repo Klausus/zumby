@@ -24,7 +24,10 @@ fn main() {
     let carpeta = std::env::temp_dir().join(format!("zumby-medir-{}", std::process::id()));
     std::fs::create_dir_all(&carpeta).unwrap();
     let ruta = carpeta.join("cuenta.sqlite");
-    let mut a = Almacen::abrir(&ruta).unwrap();
+    let clave = zumby_core::clave::Clave::generar().unwrap();
+    let inicio = Instant::now();
+    let mut a = Almacen::abrir(&ruta, &clave).unwrap();
+    println!("abrir la base cifrada: {:.1?}", inicio.elapsed());
 
     let lista: Vec<ChatSummary> = (0..chats)
         .map(|c| ChatSummary {

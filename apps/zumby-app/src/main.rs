@@ -8,6 +8,9 @@
 //!                         gpu: aceleración gráfica con OpenGL (más RAM, menos CPU)
 //!   --datos RUTA          carpeta de datos (por defecto, datos-dev/app en el repositorio o
 //!                         la carpeta de datos del sistema)
+//!   --llavero             guarda la clave de cifrado en el llavero del sistema también al
+//!                         desarrollar (por defecto, al desarrollar va en un fichero de la carpeta
+//!                         de datos: con firma ad hoc, macOS pediría permiso tras cada compilación)
 //!   --mensajes-cada S     el módulo de pruebas manda un mensaje cada S s (0: nunca; 45 por defecto)
 //!   --abrir CHATS         abre esas conversaciones al arrancar (p. ej. 1 o 1,2,3,4,5)
 //!   --captura RUTA.png    guarda una captura de la conversación abierta con --abrir y sale
@@ -35,6 +38,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use slint::{Color, ComponentHandle, ModelRc, Timer, VecModel};
+use zumby_core::clave::Clave;
 use zumby_core::nucleo::{Aviso, DescripcionCuenta, Nucleo};
 use zumby_core::supervisor::EstadoCuenta;
 
@@ -46,6 +50,7 @@ const CUENTA_PRUEBAS: &str = "fake-1";
 struct Opciones {
     render_gpu: bool,
     datos: Option<PathBuf>,
+    llavero: bool,
     mensajes_cada: u64,
     abrir: Option<String>,
     captura: Option<PathBuf>,
@@ -58,6 +63,7 @@ fn opciones() -> Opciones {
     let mut o = Opciones {
         render_gpu: false,
         datos: None,
+        llavero: false,
         mensajes_cada: 45,
         abrir: None,
         captura: None,
@@ -70,6 +76,7 @@ fn opciones() -> Opciones {
         match arg.as_str() {
             "--render" => o.render_gpu = args.next().as_deref() == Some("gpu"),
             "--datos" => o.datos = args.next().map(PathBuf::from),
+            "--llavero" => o.llavero = true,
             "--mensajes-cada" => o.mensajes_cada = args.next().and_then(|s| s.parse().ok()).unwrap_or(45),
             "--abrir" => o.abrir = args.next(),
             "--captura" => o.captura = args.next().map(PathBuf::from),
@@ -122,14 +129,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     };
 
-    let datos = op.datos.clone().unwrap_or_else(carpeta_datos);
+    let (datos, desarrollo) = match &op.datos {
+        Some(d) => (d.clone(), true),
+        None => carpeta_datos(),
+    };
     eprintln!("[zumby] datos en {}", datos.display());
+    // La clave que cifra las bases (§3): del llavero, salvo al desarrollar.
+    let clave =
+        if desarrollo && !op.llavero { Clave::de_fichero(&datos.join("clave-dev")) } else { Clave::del_llavero() }
+            .map_err(|e| format!("no se pudo obtener la clave de cifrado: {e}"))?;
     let cuentas = vec![DescripcionCuenta {
         id: CUENTA_PRUEBAS.into(),
         binario: ruta_modulo("zumby-mod-fake"),
         args: vec!["--mensajes-cada".into(), op.mensajes_cada.to_string()],
     }];
-    let nucleo = Nucleo::arrancar(&datos, cuentas, |aviso| {
+    let nucleo = Nucleo::arrancar(&datos, &clave, cuentas, |aviso| {
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(app) = APP.with(|a| a.borrow().clone()) {
                 app.atender(aviso);
@@ -463,14 +477,14 @@ fn repositorio() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Datos de la app: `datos-dev/app` mientras se desarrolla (el módulo de pruebas no debe
-/// mezclarse con cuentas reales); si no, la carpeta de datos del sistema.
-fn carpeta_datos() -> PathBuf {
+/// Datos de la app y si son de desarrollo: `datos-dev/app` mientras se desarrolla (el módulo de
+/// pruebas no debe mezclarse con cuentas reales); si no, la carpeta de datos del sistema.
+fn carpeta_datos() -> (PathBuf, bool) {
     let desarrollo = repositorio().join("datos-dev");
     if desarrollo.is_dir() {
-        return desarrollo.join("app");
+        return (desarrollo.join("app"), true);
     }
-    dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("dev.klausus.zumby")
+    (dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("dev.klausus.zumby"), false)
 }
 
 /// Fuente de emojis y diccionario. Aún no van con la app: se descargan en `datos-dev/descargas`.
