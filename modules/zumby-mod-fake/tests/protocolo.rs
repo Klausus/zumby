@@ -12,7 +12,7 @@ fn binario() -> &'static Path {
 
 #[tokio::test]
 async fn saludo_lista_de_chats_y_eventos() {
-    let (modulo, mut eventos) = Modulo::arrancar(binario(), &[]).unwrap();
+    let (modulo, mut eventos) = Modulo::arrancar(binario(), &[], "fake-1").unwrap();
 
     let hola = modulo.saludar("fake-1", &std::env::temp_dir()).await.unwrap();
     assert_eq!(hola.module, "fake");
@@ -32,7 +32,7 @@ async fn saludo_lista_de_chats_y_eventos() {
 
 #[tokio::test]
 async fn metodo_desconocido_devuelve_error() {
-    let (modulo, _eventos) = Modulo::arrancar(binario(), &[]).unwrap();
+    let (modulo, _eventos) = Modulo::arrancar(binario(), &[], "fake-1").unwrap();
     let error = modulo.llamar("no_existe", Value::Null).await.unwrap_err();
     assert!(matches!(error, ModuloError::Rpc(e) if e.code == -32601));
 }

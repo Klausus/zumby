@@ -1,7 +1,6 @@
 //! Conexión con un módulo (un proceso hijo por cuenta) por JSON-RPC sobre stdio.
 //!
-//! Es la base del supervisor de procesos (CLAUDE.md §3). Falta: reinicio con espera
-//! exponencial, máximo de intentos y pasar la cuenta a "pausada".
+//! Es la base del supervisor (`supervisor.rs`), que lo arranca, lo vigila y lo reinicia.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -11,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use zumby_protocol::{
     self as proto, HelloParams, HelloResult, Message, Notification, PROTOCOL_VERSION, Request, Response, RpcError,
     methods,
@@ -32,44 +31,64 @@ pub enum ModuloError {
     Json(#[from] serde_json::Error),
     #[error("versión de protocolo incompatible: core {core}, módulo {modulo}")]
     Version { core: u32, modulo: u32 },
+    #[error("la cuenta no está conectada")]
+    NoConectada,
 }
 
 type Pendientes = Arc<Mutex<HashMap<u64, oneshot::Sender<Response>>>>;
 
 /// Un módulo en marcha. Al soltarlo se mata el proceso.
 pub struct Modulo {
-    hijo: Child,
+    hijo: Mutex<Child>,
     stdin: Mutex<ChildStdin>,
     siguiente_id: AtomicU64,
     pendientes: Pendientes,
+    /// Pasa a `true` cuando el módulo cierra su salida (ha terminado o se ha caído).
+    cerrado: watch::Receiver<bool>,
 }
 
 impl Modulo {
     /// Arranca el binario del módulo. Devuelve el módulo y el canal por el que llegan sus eventos.
+    /// `etiqueta` (normalmente el id de la cuenta) encabeza sus registros.
     ///
     /// Hay que llamarlo dentro de un runtime de tokio.
     pub fn arrancar(
         binario: &Path,
         args: &[&str],
+        etiqueta: &str,
     ) -> Result<(Self, mpsc::UnboundedReceiver<Notification>), ModuloError> {
         let mut hijo = Command::new(binario)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            // Los registros del módulo van por stderr; de momento se heredan tal cual.
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .map_err(ModuloError::Arranque)?;
 
         let stdin = hijo.stdin.take().expect("stdin configurado como pipe");
         let stdout = hijo.stdout.take().expect("stdout configurado como pipe");
+        let stderr = hijo.stderr.take().expect("stderr configurado como pipe");
         let pendientes: Pendientes = Arc::default();
         let (tx_eventos, rx_eventos) = mpsc::unbounded_channel();
-        tokio::spawn(leer(stdout, pendientes.clone(), tx_eventos));
+        let (tx_cerrado, cerrado) = watch::channel(false);
+        tokio::spawn(leer(stdout, pendientes.clone(), tx_eventos, tx_cerrado));
+        tokio::spawn(registros(stderr, etiqueta.to_string()));
 
-        let modulo = Self { hijo, stdin: Mutex::new(stdin), siguiente_id: AtomicU64::new(1), pendientes };
+        let modulo = Self {
+            hijo: Mutex::new(hijo),
+            stdin: Mutex::new(stdin),
+            siguiente_id: AtomicU64::new(1),
+            pendientes,
+            cerrado,
+        };
         Ok((modulo, rx_eventos))
+    }
+
+    /// Espera a que el módulo termine (por sí solo, porque se cae o porque se le para).
+    pub async fn esperar_cierre(&self) {
+        let mut cerrado = self.cerrado.clone();
+        let _ = cerrado.wait_for(|c| *c).await;
     }
 
     /// Envía un comando y espera su respuesta.
@@ -106,8 +125,8 @@ impl Modulo {
     }
 
     /// Mata el proceso y espera a que termine.
-    pub async fn parar(mut self) -> Result<(), ModuloError> {
-        self.hijo.kill().await?;
+    pub async fn parar(&self) -> Result<(), ModuloError> {
+        self.hijo.lock().await.kill().await?;
         Ok(())
     }
 
@@ -121,7 +140,12 @@ impl Modulo {
 }
 
 /// Lee las líneas del módulo: las respuestas despiertan a quien las espera y los eventos van al canal.
-async fn leer(stdout: ChildStdout, pendientes: Pendientes, eventos: mpsc::UnboundedSender<Notification>) {
+async fn leer(
+    stdout: ChildStdout,
+    pendientes: Pendientes,
+    eventos: mpsc::UnboundedSender<Notification>,
+    cerrado: watch::Sender<bool>,
+) {
     let mut lineas = BufReader::new(stdout).lines();
     while let Ok(Some(linea)) = lineas.next_line().await {
         match proto::decode(&linea) {
@@ -141,4 +165,13 @@ async fn leer(stdout: ChildStdout, pendientes: Pendientes, eventos: mpsc::Unboun
     }
     // El módulo ha terminado: quien espere una respuesta recibe `ModuloError::Cerrado`.
     pendientes.lock().await.clear();
+    let _ = cerrado.send(true);
+}
+
+/// Los registros del módulo (su stderr), con la etiqueta delante. Más adelante irán a un fichero.
+async fn registros(stderr: ChildStderr, etiqueta: String) {
+    let mut lineas = BufReader::new(stderr).lines();
+    while let Ok(Some(linea)) = lineas.next_line().await {
+        eprintln!("[{etiqueta}] {linea}");
+    }
 }

@@ -7,5 +7,5 @@ publish.workspace = true
 [dependencies]
 serde_json = "1.0.157"
 slint = "1.19.1"
-tokio = { version = "1.54.2", features = ["rt-multi-thread"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "sync"] }
 zumby-core = { version = "0.0.1", path = "../../crates/zumby-core" }

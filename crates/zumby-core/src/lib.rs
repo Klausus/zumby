@@ -4,6 +4,7 @@
 //! y, si algún día se cambia de interfaz, se reutiliza tal cual.
 
 pub mod modulo;
+pub mod supervisor;
 pub mod zumbido;
 
 pub use zumby_protocol as protocolo;

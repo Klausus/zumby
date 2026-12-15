@@ -2,6 +2,10 @@
 //!
 //! Sirve para desarrollar la interfaz y el supervisor sin arriesgar cuentas reales (CLAUDE.md §3).
 //! Termina cuando se cierra su stdin (es decir, cuando el core se cierra o lo suelta).
+//!
+//! Opciones para probar el supervisor:
+//!   --caer-tras MS        termina con error a los MS milisegundos (simula una caída)
+//!   --version-protocolo N responde al saludo con otra versión del protocolo
 
 use std::io::{self, BufRead, Write};
 
@@ -12,6 +16,20 @@ use zumby_protocol::{
 };
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let opcion = |nombre: &str| -> Option<u64> {
+        let i = args.iter().position(|a| a == nombre)?;
+        args.get(i + 1)?.parse().ok()
+    };
+    if let Some(ms) = opcion("--caer-tras") {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            eprintln!("[mod-fake] caída simulada");
+            std::process::exit(1);
+        });
+    }
+    let version = opcion("--version-protocolo").map_or(PROTOCOL_VERSION, |v| v as u32);
+
     let stdin = io::stdin();
     let mut stdout = io::stdout().lock();
 
@@ -26,7 +44,7 @@ fn main() {
             }
         };
 
-        let respuesta = match atender(&peticion.method, peticion.params) {
+        let respuesta = match atender(&peticion.method, peticion.params, version) {
             Ok(resultado) => Response::ok(peticion.id, resultado),
             Err(error) => Response::err(peticion.id, error),
         };
@@ -39,14 +57,14 @@ fn main() {
     }
 }
 
-fn atender(metodo: &str, params: Value) -> Result<Value, RpcError> {
+fn atender(metodo: &str, params: Value, version: u32) -> Result<Value, RpcError> {
     match metodo {
         methods::HELLO => {
             let hola: HelloParams =
                 serde_json::from_value(params).map_err(|e| RpcError::new(RpcError::INVALID_PARAMS, e.to_string()))?;
             eprintln!("[mod-fake] hola, cuenta {} (protocolo v{})", hola.account_id, hola.protocol_version);
             Ok(json!(HelloResult {
-                protocol_version: PROTOCOL_VERSION,
+                protocol_version: version,
                 module: "fake".into(),
                 module_version: env!("CARGO_PKG_VERSION").into(),
                 capabilities: capacidades(),
