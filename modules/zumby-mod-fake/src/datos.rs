@@ -4,10 +4,13 @@
 //! enlaces, emojis, mensajes largos y algún zumbido. Las fechas acaban una hora antes de que
 //! arranque el módulo.
 
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use zumby_protocol::{ChatKind, ChatMessage, ChatSummary, EntityKind, FormattedText, MessageContent, TextEntity};
+use zumby_protocol::{
+    ChatKind, ChatMessage, ChatSummary, EntityKind, FormattedText, MediaFile, MessageContent, TextEntity,
+};
 
 pub const NOMBRE_PROPIO: &str = "Joan";
 
@@ -38,6 +41,59 @@ const CHATS: &[Chat] = &[
     ("6", "Despliegues", ChatKind::Bot, 0, &[("bot", "Despliegues")], 40),
     ("7", "Noticias Tech", ChatKind::Channel, 0, &[("canal", "Noticias Tech")], 30),
 ];
+
+/// Carpeta con multimedia de prueba (`--medios`): `foto.png`, `sticker.webp`, `nota.ogg`,
+/// `video.mp4` y `video-miniatura.png`. Sin ella, el historial es solo de texto.
+pub static MEDIOS: OnceLock<PathBuf> = OnceLock::new();
+
+/// Los últimos mensajes del chat con Ana, con `--medios`: foto, sticker, nota de voz, vídeo y
+/// documento. Los ficheros no vienen descargados: se piden con `download_file` (el id es el
+/// nombre del fichero dentro de la carpeta).
+fn multimedia(n: u32) -> Option<MessageContent> {
+    MEDIOS.get()?;
+    let f = |id: &str, mime: &str, ancho, alto| MediaFile {
+        id: id.into(),
+        mime: Some(mime.into()),
+        width: ancho,
+        height: alto,
+        ..MediaFile::default()
+    };
+    Some(match 400 - n {
+        8 => MessageContent::Photo {
+            file: f("foto.png", "image/png", Some(960), Some(540)),
+            caption: FormattedText::plain("Mira qué atardecer 🌅"),
+        },
+        6 => MessageContent::Sticker {
+            file: f("sticker.webp", "image/webp", Some(512), Some(512)),
+            emoji: Some("😺".into()),
+        },
+        4 => MessageContent::Voice {
+            file: MediaFile {
+                waveform: Some((0..60).map(|i| ((i * 7) % 31) as u8).collect()),
+                ..f("nota.ogg", "audio/ogg", None, None)
+            },
+            duration: 3,
+        },
+        2 => MessageContent::Video {
+            file: MediaFile {
+                thumbnail_id: Some("video-miniatura.png".into()),
+                ..f("video.mp4", "video/mp4", Some(1280), Some(720))
+            },
+            caption: FormattedText::default(),
+            duration: 12,
+            round: false,
+        },
+        1 => MessageContent::Document {
+            file: MediaFile {
+                file_name: Some("presupuesto.pdf".into()),
+                size: Some(245_760),
+                ..f("foto.png", "application/pdf", None, None)
+            },
+            caption: FormattedText::default(),
+        },
+        _ => return None,
+    })
+}
 
 /// Una hora antes de arrancar: ahí acaba el historial.
 fn base() -> i64 {
@@ -229,7 +285,7 @@ fn mensaje(chat: &str, n: u32) -> ChatMessage {
         edit_date: None,
         reply_to: None,
         forwarded: false,
-        content: MessageContent::Text { text: texto },
+        content: (if chat == "1" { multimedia(n) } else { None }).unwrap_or(MessageContent::Text { text: texto }),
     }
 }
 

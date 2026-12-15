@@ -21,10 +21,10 @@ use tdlib_rs::{enums, functions, types};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use zumby_protocol::{
-    self as proto, Capabilities, ChatKind, ChatSummary, CheckPasswordParams, GetHistoryParams, HelloParams,
-    HelloResult, LoggedInEvent, MarkReadParams, Message, MessageDeletedEvent, MessageEditedEvent, Notification,
-    PROTOCOL_VERSION, PasswordNeededEvent, QrCodeEvent, Response, RpcError, SendTextParams, TypingEvent, events,
-    methods,
+    self as proto, Capabilities, ChatKind, ChatSummary, CheckPasswordParams, DownloadFileParams, DownloadFileResult,
+    GetHistoryParams, HelloParams, HelloResult, LoggedInEvent, MarkReadParams, Message, MessageDeletedEvent,
+    MessageEditedEvent, Notification, PROTOCOL_VERSION, PasswordNeededEvent, QrCodeEvent, Response, RpcError,
+    SendTextParams, TypingEvent, events, methods,
 };
 
 /// Chats que se cargan de la lista principal (los más recientes).
@@ -251,6 +251,18 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
             Ok(Value::Null)
         }
         methods::SET_TYPING => Ok(Value::Null),
+        methods::DOWNLOAD_FILE => {
+            let p: DownloadFileParams = parametros(params)?;
+            let id =
+                p.file_id.parse().map_err(|_| RpcError::new(RpcError::INVALID_PARAMS, "id de fichero no válido"))?;
+            // Síncrona: TDLib contesta cuando el fichero está entero (o ya lo estaba).
+            let enums::File::File(f) =
+                functions::download_file(id, 16, 0, 0, true, m.cliente).await.map_err(error_td)?;
+            if !f.local.is_downloading_completed || f.local.path.is_empty() {
+                return Err(RpcError::new(1000, "Telegram: la descarga no se ha completado"));
+            }
+            Ok(json!(DownloadFileResult { path: f.local.path }))
+        }
         otro => Err(RpcError::method_not_found(otro)),
     }
 }

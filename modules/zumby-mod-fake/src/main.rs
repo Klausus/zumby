@@ -16,14 +16,16 @@
 mod datos;
 
 use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use zumby_protocol::{
-    self as proto, Capabilities, ChatMessage, FormattedText, GetHistoryParams, HelloParams, HelloResult, Message,
-    MessageContent, Notification, PROTOCOL_VERSION, Response, RpcError, SendTextParams, TypingEvent, events, methods,
+    self as proto, Capabilities, ChatMessage, DownloadFileParams, DownloadFileResult, FormattedText, GetHistoryParams,
+    HelloParams, HelloResult, Message, MessageContent, Notification, PROTOCOL_VERSION, Response, RpcError,
+    SendTextParams, TypingEvent, events, methods,
 };
 
 /// La salida es compartida: responden el bucle principal y los hilos que simulan al contacto.
@@ -60,6 +62,12 @@ fn main() {
             eprintln!("[mod-fake] caída simulada");
             std::process::exit(1);
         });
+    }
+    // Multimedia de prueba: `--medios CARPETA` o la variable ZUMBY_FAKE_MEDIOS (la app la pasa
+    // tal cual a sus módulos).
+    let medios = args.iter().position(|a| a == "--medios").and_then(|i| args.get(i + 1)).map(PathBuf::from);
+    if let Some(carpeta) = medios.or_else(|| std::env::var_os("ZUMBY_FAKE_MEDIOS").map(PathBuf::from)) {
+        let _ = datos::MEDIOS.set(carpeta);
     }
     let version = opcion("--version-protocolo").map_or(PROTOCOL_VERSION, |v| v as u32);
     let salida = Salida(Arc::new(Mutex::new(io::stdout())));
@@ -120,6 +128,21 @@ fn atender(metodo: &str, params: Value, version: u32, salida: &Salida) -> Result
             let enviado = mensaje_nuevo(&p.chat_id, None, MessageContent::Text { text: p.text.clone() });
             contestar(salida.clone(), p.chat_id, p.text.text);
             Ok(json!(enviado))
+        }
+        methods::DOWNLOAD_FILE => {
+            let p: DownloadFileParams = parametros(params)?;
+            let carpeta = datos::MEDIOS.get().ok_or_else(|| RpcError::new(1000, "sin multimedia de prueba"))?;
+            // Solo nombres de fichero, nada de rutas.
+            if p.file_id.contains(['/', '\\']) || p.file_id.starts_with('.') {
+                return Err(RpcError::new(RpcError::INVALID_PARAMS, "id no válido"));
+            }
+            let ruta = carpeta.join(&p.file_id);
+            if !ruta.exists() {
+                return Err(RpcError::new(1000, format!("no existe {}", ruta.display())));
+            }
+            // Como si bajara de la red.
+            std::thread::sleep(Duration::from_millis(300));
+            Ok(json!(DownloadFileResult { path: ruta.display().to_string() }))
         }
         otro => Err(RpcError::method_not_found(otro)),
     }

@@ -6,22 +6,32 @@
 //! - Los mensajes nuevos entran por abajo. Si el usuario estaba al final, la lista baja con ellos;
 //!   si estaba leyendo más arriba, no se le mueve.
 //! - Zumbidos: línea traducida, temblor y sonido (§8).
+//! - Multimedia: cada foto, sticker o miniatura se descarga y se decodifica cuando su fila
+//!   aparece en pantalla, en un hueco ya reservado (la lista no salta). Los stickers animados
+//!   dan 3 vueltas y se paran; vuelven a animarse al pasar el ratón (§5).
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use chrono::{Local, TimeZone};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{
-    Color, ComponentHandle, Model, ModelRc, PhysicalPosition, SharedString, StyledText, Timer, TimerMode, VecModel,
+    Color, ComponentHandle, Image, Model, ModelRc, PhysicalPosition, SharedString, StyledText, Timer, TimerMode,
+    VecModel,
 };
 use zumby_core::almacen::MensajeGuardado;
-use zumby_core::protocolo::{ChatKind, ChatMessage, ChatSummary, FormattedText, MessageContent, TypingEvent};
+use zumby_core::protocolo::{
+    ChatKind, ChatMessage, ChatSummary, FormattedText, MediaFile, MessageContent, TypingEvent,
+};
 use zumby_core::zumbido::es_zumbido;
 
 use crate::markdown::a_markdown;
-use crate::{App, Dudosa, Mensaje, TipoMensaje, VentanaConversacion, corrector};
+use crate::medios::{Decodificada, Peticion};
+use crate::video::{self, ModoVideo};
+use crate::{App, Dudosa, Mensaje, Recursos, TipoMensaje, VentanaConversacion, corrector};
 
 /// Mensajes por página de historial.
 const PAGINA: u32 = 50;
@@ -37,8 +47,15 @@ const ESCRIBIENDO_MAXIMO: Duration = Duration::from_secs(6);
 /// Colores de nombre de los participantes de un grupo (sacados de los mockups).
 const COLORES_AUTOR: &[u32] = &[0x7a2358, 0xa42a25, 0x1f6f6a, 0x8a5200, 0x5a46b0, 0x2c7a2c];
 const COLOR_PROPIO: u32 = 0x1d4f91;
+/// Memoria máxima de las imágenes decodificadas de una ventana (§5: caché con límite). Al
+/// pasarse se sueltan las más antiguas; si su fila vuelve a verse, se decodifican otra vez.
+const LIMITE_IMAGENES: usize = 32 << 20;
+/// Lo que se ensancha la ventana con el vídeo dentro (§5).
+const ANCHO_PANEL_VIDEO: f32 = 560.0;
+/// Vueltas de un sticker animado antes de pararse (§5).
+const VUELTAS_STICKER: u32 = 3;
 
-/// Lo que hace falta de cada fila para decidir la cabecera de la siguiente.
+/// Lo que hace falta de cada fila para decidir la cabecera de la siguiente y para su multimedia.
 #[derive(Clone)]
 struct InfoFila {
     id: String,
@@ -46,6 +63,52 @@ struct InfoFila {
     fecha: i64,
     /// Línea de sistema (zumbido): la fila siguiente lleva cabecera.
     sistema: bool,
+    medio: Option<Medio>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum TipoMedio {
+    Foto,
+    Sticker,
+    Video,
+    Voz,
+    Documento,
+}
+
+/// Un fichero del servicio: su id y, si ya está en disco, la ruta.
+#[derive(Clone, Debug)]
+struct Fichero {
+    id: String,
+    ruta: Option<PathBuf>,
+}
+
+/// La multimedia de un mensaje.
+#[derive(Clone, Debug)]
+struct Medio {
+    tipo: TipoMedio,
+    /// Lo que se dibuja en el hueco (la foto, el sticker o la miniatura del vídeo).
+    imagen: Option<Fichero>,
+    /// Si la imagen es un sticker WebP, que puede ser animado.
+    animable: bool,
+    /// El fichero entero: lo que se abre o se reproduce.
+    fichero: Fichero,
+    /// Lo que se escribe si no hay imagen (el emoji de un sticker).
+    alternativo: String,
+}
+
+/// Para qué se espera una descarga.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Para {
+    Imagen,
+    /// Abrir el fichero; en un vídeo, de esta forma (o la de los ajustes).
+    Abrir(Option<ModoVideo>),
+    Reproducir,
+}
+
+struct Animacion {
+    fotogramas: Vec<Image>,
+    indice: usize,
+    vueltas: u32,
 }
 
 pub struct Conversacion {
@@ -63,6 +126,18 @@ pub struct Conversacion {
     espera_zumbido: Rc<Timer>,
     espera_corrector: Timer,
     escribiendo: Timer,
+    /// Imagen que se ve de cada mensaje (por id), para no decodificarla otra vez.
+    imagenes: RefCell<HashMap<String, Image>>,
+    /// Mensajes cuya imagen ya se ha pedido.
+    pedidas: RefCell<HashSet<String>>,
+    /// Descargas en espera: fichero → (mensaje, para qué).
+    pendientes: RefCell<HashMap<String, Vec<(String, Para)>>>,
+    animaciones: RefCell<HashMap<String, Animacion>>,
+    reloj_animaciones: Rc<Timer>,
+    /// Orden en que se decodificaron y lo que ocupa cada una (bytes), para el límite.
+    memoria_imagenes: RefCell<std::collections::VecDeque<(String, usize)>>,
+    /// El vídeo dentro del chat.
+    video: Rc<video::Integrado>,
 }
 
 impl Conversacion {
@@ -109,6 +184,13 @@ impl Conversacion {
             espera_zumbido: Rc::default(),
             espera_corrector: Timer::default(),
             escribiendo: Timer::default(),
+            imagenes: RefCell::default(),
+            pedidas: RefCell::default(),
+            pendientes: RefCell::default(),
+            animaciones: RefCell::default(),
+            reloj_animaciones: Rc::default(),
+            memoria_imagenes: RefCell::default(),
+            video: Rc::default(),
         });
 
         let t = Instant::now();
@@ -164,6 +246,63 @@ impl Conversacion {
             move || con(&|c, app| app.cerrar_conversacion(&c.cuenta, &c.chat))
         });
         v.on_enlace(|url| crate::abrir_enlace(&url));
+        v.on_necesita_medio({
+            let con = con.clone();
+            move |id| con(&|c, app| c.necesita_medio(app, &id))
+        });
+        v.on_abrir_medio({
+            let con = con.clone();
+            move |id| con(&|c, app| c.abrir_medio(app, &id))
+        });
+        v.on_reproducir({
+            let con = con.clone();
+            move |id| con(&|c, app| c.reproducir(app, &id))
+        });
+        v.global::<Recursos>().set_vlc_disponible(video::vlc().is_some());
+        v.on_abrir_como({
+            let con = con.clone();
+            move |id, modo| con(&|c, app| c.abrir_medio_como(app, &id, ModoVideo::desde(&modo)))
+        });
+        v.on_cerrar_video({
+            let con = con.clone();
+            move || con(&|c, _| c.cerrar_video())
+        });
+        // Sacar el vídeo del chat: se pregunta por qué segundo va y se sigue desde ahí.
+        v.on_sacar_video({
+            let con = con.clone();
+            move |modo| {
+                con(&|c, _| {
+                    let v = c.ventana.as_weak();
+                    let modo = modo.clone();
+                    c.video.tiempo(move |segundo| {
+                        let modo = modo.clone();
+                        let _ = v.upgrade_in_event_loop(move |v| v.invoke_continuar_fuera(modo, segundo as f32));
+                    });
+                })
+            }
+        });
+        v.on_continuar_fuera({
+            let con = con.clone();
+            move |modo, segundo| {
+                con(&|c, _| {
+                    let Some(ruta) = c.video.ruta() else { return };
+                    c.cerrar_video();
+                    let segundo = f64::from(segundo);
+                    if modo == "vlc"
+                        && let Err(e) = video::abrir_vlc(&ruta, segundo)
+                    {
+                        eprintln!("[zumby] no se pudo abrir con VLC ({e}); se abre en ventana aparte");
+                    } else if modo == "vlc" {
+                        return;
+                    }
+                    video::abrir_ventana(&ruta, segundo);
+                })
+            }
+        });
+        v.on_sticker_encima({
+            let con = con.clone();
+            move |id| con(&|c, _| c.animar(&id))
+        });
         v.on_cargar_anteriores({
             let con = con.clone();
             move || con(&|c, app| c.cargar_anteriores(app))
@@ -224,6 +363,20 @@ impl Conversacion {
         v.window().on_winit_window_event({
             let con = con.clone();
             move |_, evento| {
+                // Al cambiar el tamaño, el visor de vídeo se recoloca sobre su hueco cuando Slint
+                // ya ha recalculado la disposición.
+                if matches!(evento, winit::event::WindowEvent::Resized(_)) {
+                    con(&|c, _| {
+                        if c.video.abierto() {
+                            let (v, video) = (c.ventana.as_weak(), c.video.clone());
+                            Timer::single_shot(Duration::ZERO, move || {
+                                if let Some(v) = v.upgrade() {
+                                    video.colocar(hueco_video(&v));
+                                }
+                            });
+                        }
+                    });
+                }
                 if let winit::event::WindowEvent::Focused(enfocada) = evento {
                     let enfocada = *enfocada;
                     con(&|c, app| {
@@ -395,7 +548,9 @@ impl Conversacion {
         let autor = crate::texto::una_linea(&autor);
         let texto = m.content.text();
         let zumbido = !g.borrado && matches!(m.content, MessageContent::Text { .. }) && es_zumbido(texto);
-        let mut info = InfoFila { id: m.id.clone(), autor: m.sender_id.clone(), fecha: m.date, sistema: zumbido };
+        let mut info =
+            InfoFila { id: m.id.clone(), autor: m.sender_id.clone(), fecha: m.date, sistema: zumbido, medio: None };
+        let mut multimedia = Multimedia::default();
 
         // TODO(i18n): las líneas se traducirán con Fluent (§9).
         let (tipo, cuerpo, solo_emojis) = if g.borrado {
@@ -419,9 +574,19 @@ impl Conversacion {
                     });
                     (TipoMensaje::Texto, cuerpo, es_solo_emojis(&text.text))
                 }
-                otro => (TipoMensaje::Aviso, StyledText::from_plain_text(&descripcion(otro)), false),
+                MessageContent::Unsupported { .. } => {
+                    (TipoMensaje::Aviso, StyledText::from_plain_text(&descripcion(&m.content)), false)
+                }
+                otro => {
+                    let (tipo, medio, datos) = multimedia_de(otro);
+                    info.medio = Some(medio);
+                    multimedia = datos;
+                    (tipo, StyledText::default(), false)
+                }
             }
         };
+        // La imagen, si ya se decodificó (al recargar la fila no se pierde).
+        let imagen = self.imagenes.borrow().get(&m.id).cloned();
         let cabecera = !zumbido && lleva_cabecera(anterior, &info);
         if g.borrado {
             info.sistema = false;
@@ -444,8 +609,301 @@ impl Conversacion {
             cuerpo,
             solo_emojis,
             editado: m.edit_date.is_some() && !g.borrado,
+            id: m.id.as_str().into(),
+            necesita_medio: info.medio.as_ref().is_some_and(|m| m.imagen.is_some()) && imagen.is_none(),
+            hay_imagen: imagen.is_some(),
+            imagen: imagen.unwrap_or_default(),
+            ancho_medio: multimedia.ancho,
+            alto_medio: multimedia.alto,
+            redondo: multimedia.redondo,
+            duracion: multimedia.duracion.into(),
+            hay_pie: multimedia.pie.is_some(),
+            pie: multimedia.pie.unwrap_or_default(),
+            estado_medio: multimedia.estado.into(),
+            onda: ModelRc::new(VecModel::from(multimedia.onda)),
+            sonando: false,
+            progreso: 0.0,
+            nombre_fichero: multimedia.nombre.into(),
         };
         (fila, info)
+    }
+
+    // ───────────────────────────── Multimedia ─────────────────────────────
+
+    fn medio(&self, id: &str) -> Option<Medio> {
+        self.filas.borrow().iter().find(|f| f.id == id).and_then(|f| f.medio.clone())
+    }
+
+    /// Cambia la fila del mensaje `id` (si sigue en la lista).
+    fn cambiar_fila(&self, id: &str, cambio: impl FnOnce(&mut Mensaje)) {
+        let Some(i) = self.filas.borrow().iter().position(|f| f.id == id) else { return };
+        if let Some(mut fila) = self.modelo.row_data(i) {
+            cambio(&mut fila);
+            self.modelo.set_row_data(i, fila);
+        }
+    }
+
+    /// La fila del mensaje se ve y le falta su imagen.
+    fn necesita_medio(&self, app: &App, id: &str) {
+        if self.imagenes.borrow().contains_key(id) || !self.pedidas.borrow_mut().insert(id.to_string()) {
+            return;
+        }
+        let Some(medio) = self.medio(id) else { return };
+        let Some(imagen) = medio.imagen else { return };
+        match imagen.ruta {
+            Some(ruta) => self.decodificar(app, id, ruta, medio.animable),
+            None => self.esperar(app, &imagen.id, id, Para::Imagen),
+        }
+    }
+
+    fn esperar(&self, app: &App, fichero: &str, id: &str, para: Para) {
+        let mut pendientes = self.pendientes.borrow_mut();
+        let lista = pendientes.entry(fichero.to_string()).or_default();
+        if !lista.iter().any(|(i, p)| i == id && *p == para) {
+            lista.push((id.to_string(), para));
+        }
+        drop(pendientes);
+        if para != Para::Imagen {
+            self.cambiar_fila(id, |f| f.estado_medio = "Descargando…".into());
+        }
+        app.nucleo.descargar(&self.cuenta, fichero);
+    }
+
+    fn decodificar(&self, app: &App, id: &str, ruta: PathBuf, animable: bool) {
+        // El lado mayor del hueco, en píxeles de la pantalla.
+        let fila = self.filas.borrow().iter().position(|f| f.id == id).and_then(|i| self.modelo.row_data(i));
+        let lado = fila.map_or(320.0, |f| f.ancho_medio.max(f.alto_medio));
+        let lado = (lado * self.ventana.window().scale_factor()).ceil() as u32;
+        let peticion =
+            Peticion { cuenta: self.cuenta.clone(), chat: self.chat.clone(), id: id.into(), ruta, lado, animable };
+        let _ = app.imagenes.send(peticion);
+    }
+
+    /// Ha terminado una descarga de esta cuenta. Si no era de esta ventana, no hace nada.
+    pub fn descargado(&self, app: &App, fichero: &str, ruta: &Result<PathBuf, String>) {
+        let Some(esperando) = self.pendientes.borrow_mut().remove(fichero) else { return };
+        // Se apunta la ruta para no volver a pedirla.
+        if let Ok(r) = ruta {
+            for f in self.filas.borrow_mut().iter_mut() {
+                let Some(m) = f.medio.as_mut() else { continue };
+                for fich in m.imagen.iter_mut().chain(std::iter::once(&mut m.fichero)) {
+                    if fich.id == fichero {
+                        fich.ruta = Some(r.clone());
+                    }
+                }
+            }
+        }
+        for (id, para) in esperando {
+            let Ok(r) = ruta else {
+                self.cambiar_fila(&id, |f| f.estado_medio = "No se pudo descargar".into());
+                continue;
+            };
+            if para != Para::Imagen {
+                self.cambiar_fila(&id, |f| f.estado_medio = SharedString::new());
+            }
+            match para {
+                Para::Imagen => {
+                    let animable = self.medio(&id).is_some_and(|m| m.animable);
+                    self.decodificar(app, &id, r.clone(), animable);
+                }
+                Para::Abrir(modo) => self.abrir_fichero(&id, r, modo),
+                Para::Reproducir => app.alternar_nota(&self.cuenta, &self.chat, &id, r),
+            }
+        }
+    }
+
+    /// La imagen del mensaje ya está decodificada.
+    pub fn imagen_lista(&self, id: &str, imagen: Option<Decodificada>) {
+        let Some(imagen) = imagen else {
+            let alternativo = self.medio(id).map(|m| m.alternativo).filter(|a| !a.is_empty());
+            let estado = alternativo.unwrap_or_else(|| "No se puede mostrar".into());
+            self.cambiar_fila(id, |f| {
+                f.estado_medio = estado.into();
+                f.necesita_medio = false;
+            });
+            return;
+        };
+        let bytes = match &imagen {
+            Decodificada::Fija(b) => b.as_bytes().len(),
+            Decodificada::Animada { fotogramas, .. } => fotogramas.iter().map(|f| f.as_bytes().len()).sum(),
+        };
+        let primera = match imagen {
+            Decodificada::Fija(b) => Image::from_rgba8(b),
+            Decodificada::Animada { fotogramas, retardo } => {
+                let fotogramas: Vec<Image> = fotogramas.into_iter().map(Image::from_rgba8).collect();
+                let primera = fotogramas[0].clone();
+                self.animaciones
+                    .borrow_mut()
+                    .insert(id.to_string(), Animacion { fotogramas, indice: 0, vueltas: VUELTAS_STICKER });
+                self.arrancar_animaciones(retardo);
+                primera
+            }
+        };
+        self.imagenes.borrow_mut().insert(id.to_string(), primera.clone());
+        self.cambiar_fila(id, |f| {
+            f.imagen = primera;
+            f.hay_imagen = true;
+            f.necesita_medio = false;
+        });
+        self.memoria_imagenes.borrow_mut().push_back((id.to_string(), bytes));
+        self.respetar_limite();
+    }
+
+    /// Suelta las imágenes más antiguas mientras se pase de [`LIMITE_IMAGENES`].
+    fn respetar_limite(&self) {
+        loop {
+            let mut memoria = self.memoria_imagenes.borrow_mut();
+            let total: usize = memoria.iter().map(|(_, b)| b).sum();
+            // La última (la que acaba de llegar) se queda siempre.
+            if total <= LIMITE_IMAGENES || memoria.len() <= 1 {
+                return;
+            }
+            let Some((id, _)) = memoria.pop_front() else { return };
+            drop(memoria);
+            self.imagenes.borrow_mut().remove(&id);
+            self.animaciones.borrow_mut().remove(&id);
+            self.pedidas.borrow_mut().remove(&id);
+            self.cambiar_fila(&id, |f| {
+                f.imagen = Image::default();
+                f.hay_imagen = false;
+                f.necesita_medio = true;
+            });
+        }
+    }
+
+    /// El ratón pasa por un sticker animado parado: otras 3 vueltas.
+    fn animar(self: &Rc<Self>, id: &str) {
+        let mut animaciones = self.animaciones.borrow_mut();
+        let Some(a) = animaciones.get_mut(id) else { return };
+        if a.vueltas == 0 {
+            a.vueltas = VUELTAS_STICKER;
+            drop(animaciones);
+            self.arrancar_animaciones(Duration::from_millis(40));
+        }
+    }
+
+    fn arrancar_animaciones(&self, retardo: Duration) {
+        if self.reloj_animaciones.running() {
+            return;
+        }
+        let ventana = self.ventana.as_weak();
+        let reloj = Rc::downgrade(&self.reloj_animaciones);
+        let (cuenta, chat) = (self.cuenta.clone(), self.chat.clone());
+        self.reloj_animaciones.start(TimerMode::Repeated, retardo, move || {
+            let Some(app) = crate::APP.with(|a| a.borrow().clone()) else { return };
+            let c = app.conversaciones.borrow().get(&(cuenta.clone(), chat.clone())).cloned();
+            let (Some(c), Some(_v)) = (c, ventana.upgrade()) else { return };
+            // Con la ventana minimizada no se dibuja nada (§5).
+            if c.ventana.window().is_minimized() {
+                return;
+            }
+            let mut cambios = Vec::new();
+            let mut activas = false;
+            for (id, a) in c.animaciones.borrow_mut().iter_mut().filter(|(_, a)| a.vueltas > 0) {
+                a.indice += 1;
+                if a.indice >= a.fotogramas.len() {
+                    a.indice = 0;
+                    a.vueltas -= 1;
+                }
+                activas |= a.vueltas > 0;
+                cambios.push((id.clone(), a.fotogramas[a.indice].clone()));
+            }
+            for (id, imagen) in cambios {
+                c.cambiar_fila(&id, |f| f.imagen = imagen);
+            }
+            if !activas && let Some(r) = reloj.upgrade() {
+                r.stop();
+            }
+        });
+    }
+
+    /// Pulsar una foto, un vídeo o un documento: se descarga entero (si falta) y se abre.
+    fn abrir_medio(&self, app: &App, id: &str) {
+        self.abrir_medio_como(app, id, None);
+    }
+
+    /// Abre el fichero del mensaje; si es un vídeo, de la forma `modo` (o la de los ajustes).
+    fn abrir_medio_como(&self, app: &App, id: &str, modo: Option<ModoVideo>) {
+        let Some(medio) = self.medio(id) else { return };
+        match medio.tipo {
+            TipoMedio::Sticker => {}
+            TipoMedio::Voz => self.reproducir(app, id),
+            _ => match &medio.fichero.ruta {
+                Some(ruta) => self.abrir_fichero(id, ruta, modo),
+                None => self.esperar(app, &medio.fichero.id, id, Para::Abrir(modo)),
+            },
+        }
+    }
+
+    fn abrir_fichero(&self, id: &str, ruta: &Path, modo: Option<ModoVideo>) {
+        if self.medio(id).is_some_and(|m| m.tipo == TipoMedio::Video) {
+            self.abrir_video(ruta, modo.unwrap_or_else(video::modo_por_defecto));
+        } else if let Err(e) = crate::abrir_con_sistema(ruta) {
+            eprintln!("[zumby] no se pudo abrir {}: {e}", ruta.display());
+        }
+    }
+
+    fn abrir_video(&self, ruta: &Path, modo: ModoVideo) {
+        let modo = if cfg!(target_os = "linux") && modo == ModoVideo::Integrado { ModoVideo::Ventana } else { modo };
+        let error = match modo {
+            // Linux: las vistas hijas de WebKitGTK solo van en X11 y necesitan el bucle de GTK.
+            ModoVideo::Ventana => {
+                video::abrir_ventana(ruta, 0.0);
+                None
+            }
+            ModoVideo::Integrado => {
+                let v = &self.ventana;
+                v.set_titulo_video(video::titulo(ruta).into());
+                if !v.get_video_integrado() {
+                    v.set_video_integrado(true);
+                    ensanchar(v, ANCHO_PANEL_VIDEO);
+                }
+                // Se crea cuando Slint ya ha dispuesto el panel (su hueco tiene medidas).
+                let (debil, integrado, ruta) = (v.as_weak(), self.video.clone(), ruta.to_path_buf());
+                Timer::single_shot(Duration::from_millis(50), move || {
+                    let Some(v) = debil.upgrade() else { return };
+                    if let Err(e) = integrado.abrir(v.window(), &ruta, hueco_video(&v)) {
+                        eprintln!("[zumby] no se pudo meter el vídeo en el chat ({e}); se abre en ventana aparte");
+                        integrado.cerrar();
+                        v.set_video_integrado(false);
+                        ensanchar(&v, -ANCHO_PANEL_VIDEO);
+                        video::abrir_ventana(&ruta, 0.0);
+                    }
+                });
+                None
+            }
+            ModoVideo::Vlc => video::abrir_vlc(ruta, 0.0).err(),
+            ModoVideo::Navegador => video::abrir_navegador(ruta).err(),
+        };
+        if let Some(e) = error {
+            eprintln!("[zumby] no se pudo abrir el vídeo con {modo:?} ({e}); se abre en ventana aparte");
+            video::abrir_ventana(ruta, 0.0);
+        }
+    }
+
+    /// Cierra el vídeo de dentro del chat y la ventana vuelve a su ancho.
+    fn cerrar_video(&self) {
+        self.video.cerrar();
+        if self.ventana.get_video_integrado() {
+            self.ventana.set_video_integrado(false);
+            ensanchar(&self.ventana, -ANCHO_PANEL_VIDEO);
+        }
+    }
+
+    fn reproducir(&self, app: &App, id: &str) {
+        let Some(medio) = self.medio(id) else { return };
+        match &medio.fichero.ruta {
+            Some(ruta) => app.alternar_nota(&self.cuenta, &self.chat, id, ruta),
+            None => self.esperar(app, &medio.fichero.id, id, Para::Reproducir),
+        }
+    }
+
+    /// Pinta cómo va la nota de voz `id`.
+    pub fn estado_nota(&self, id: &str, sonando: bool, progreso: f32) {
+        self.cambiar_fila(id, |f| {
+            f.sonando = sonando;
+            f.progreso = progreso;
+        });
     }
 
     /// Baja al final. Se repite unas veces porque la lista virtual va ajustando su altura
@@ -528,6 +986,18 @@ impl Conversacion {
     }
 }
 
+fn hueco_video(v: &VentanaConversacion) -> wry::Rect {
+    wry::Rect {
+        position: wry::dpi::LogicalPosition::new(v.get_hueco_x(), v.get_hueco_y()).into(),
+        size: wry::dpi::LogicalSize::new(v.get_hueco_ancho().max(1.0), v.get_hueco_alto().max(1.0)).into(),
+    }
+}
+
+fn ensanchar(v: &VentanaConversacion, cuanto: f32) {
+    let tamano = v.window().size().to_logical(v.window().scale_factor());
+    v.window().set_size(slint::LogicalSize::new(tamano.width + cuanto, tamano.height));
+}
+
 fn lleva_cabecera(anterior: Option<&InfoFila>, actual: &InfoFila) -> bool {
     match anterior {
         None => true,
@@ -560,6 +1030,162 @@ fn subtitulo(tipo: ChatKind) -> &'static str {
 }
 
 /// Lo que se muestra de un contenido que aún no se dibuja (la multimedia llega en la fase 5).
+/// Lo que la fila necesita de un mensaje con multimedia.
+#[derive(Default)]
+struct Multimedia {
+    ancho: f32,
+    alto: f32,
+    redondo: bool,
+    duracion: String,
+    pie: Option<StyledText>,
+    estado: String,
+    onda: Vec<i32>,
+    nombre: String,
+}
+
+/// Barras de la onda de una nota de voz.
+const BARRAS_ONDA: usize = 32;
+
+fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia) {
+    let fichero = |f: &MediaFile| Fichero { id: f.id.clone(), ruta: f.path.as_ref().map(PathBuf::from) };
+    // La miniatura: ya descargada (ruta) o por descargar (id).
+    let miniatura = |f: &MediaFile| match (&f.thumbnail, &f.thumbnail_id) {
+        (Some(ruta), _) => Some(Fichero { id: String::new(), ruta: Some(PathBuf::from(ruta)) }),
+        (None, Some(id)) => Some(Fichero { id: id.clone(), ruta: None }),
+        _ => None,
+    };
+    let pie = |t: &FormattedText| {
+        (!t.text.trim().is_empty()).then(|| {
+            let md = crate::texto::para_mostrar(&a_markdown(t));
+            StyledText::from_markdown(&md).unwrap_or_else(|_| StyledText::from_plain_text(&t.text))
+        })
+    };
+    let mut datos = Multimedia::default();
+    let (tipo, medio) = match contenido {
+        MessageContent::Photo { file, caption } => {
+            (datos.ancho, datos.alto) = encajar(file, 320.0, 260.0, (240.0, 180.0));
+            datos.pie = pie(caption);
+            let medio = Medio {
+                tipo: TipoMedio::Foto,
+                imagen: Some(fichero(file)),
+                animable: false,
+                fichero: fichero(file),
+                alternativo: String::new(),
+            };
+            (TipoMensaje::Foto, medio)
+        }
+        MessageContent::Video { file, caption, duration, round } => {
+            (datos.ancho, datos.alto) =
+                if *round { (200.0, 200.0) } else { encajar(file, 320.0, 260.0, (256.0, 144.0)) };
+            datos.redondo = *round;
+            datos.duracion = duracion(*duration);
+            datos.pie = pie(caption);
+            let medio = Medio {
+                tipo: TipoMedio::Video,
+                imagen: miniatura(file),
+                animable: false,
+                fichero: fichero(file),
+                alternativo: String::new(),
+            };
+            (TipoMensaje::Video, medio)
+        }
+        MessageContent::Sticker { file, emoji } => {
+            (datos.ancho, datos.alto) = encajar(file, 140.0, 140.0, (140.0, 140.0));
+            let alternativo = emoji.clone().unwrap_or_else(|| "🏷️".into());
+            // WebP se dibuja (y se anima); de TGS y WebM, de momento, la imagen fija.
+            let webp = matches!(file.mime.as_deref(), None | Some("image/webp"));
+            let imagen = if webp { Some(fichero(file)) } else { miniatura(file) };
+            if imagen.is_none() {
+                datos.estado = alternativo.clone();
+            }
+            let medio = Medio { tipo: TipoMedio::Sticker, imagen, animable: webp, fichero: fichero(file), alternativo };
+            (TipoMensaje::Sticker, medio)
+        }
+        MessageContent::Voice { file, duration } => {
+            datos.duracion = duracion(*duration);
+            datos.onda = onda(file.waveform.as_deref());
+            let medio = Medio {
+                tipo: TipoMedio::Voz,
+                imagen: None,
+                animable: false,
+                fichero: fichero(file),
+                alternativo: String::new(),
+            };
+            (TipoMensaje::Voz, medio)
+        }
+        MessageContent::Audio { file, duration, title } => {
+            datos.nombre = title.clone().or_else(|| file.file_name.clone()).unwrap_or_else(|| "Audio".into());
+            datos.duracion = duracion(*duration);
+            let medio = Medio {
+                tipo: TipoMedio::Documento,
+                imagen: None,
+                animable: false,
+                fichero: fichero(file),
+                alternativo: String::new(),
+            };
+            (TipoMensaje::Documento, medio)
+        }
+        MessageContent::Document { file, caption } => {
+            datos.nombre = file.file_name.clone().unwrap_or_else(|| "Documento".into());
+            datos.duracion = file.size.map(tamano).unwrap_or_default();
+            datos.pie = pie(caption);
+            let medio = Medio {
+                tipo: TipoMedio::Documento,
+                imagen: None,
+                animable: false,
+                fichero: fichero(file),
+                alternativo: String::new(),
+            };
+            (TipoMensaje::Documento, medio)
+        }
+        MessageContent::Text { .. } | MessageContent::Unsupported { .. } => {
+            unreachable!("multimedia_de solo recibe multimedia")
+        }
+    };
+    (tipo, medio, datos)
+}
+
+/// Tamaño del hueco: las medidas del fichero encajadas en `max_ancho`×`max_alto` (o `defecto`
+/// si no se conocen).
+fn encajar(f: &MediaFile, max_ancho: f32, max_alto: f32, defecto: (f32, f32)) -> (f32, f32) {
+    let (Some(ancho), Some(alto)) = (f.width, f.height) else { return defecto };
+    if ancho == 0 || alto == 0 {
+        return defecto;
+    }
+    let (ancho, alto) = (ancho as f32, alto as f32);
+    let escala = (max_ancho / ancho).min(max_alto / alto).min(1.0);
+    ((ancho * escala).round().max(48.0), (alto * escala).round().max(48.0))
+}
+
+/// "0:12", "3:05", "1:02:00".
+fn duracion(segundos: u32) -> String {
+    let (h, m, s) = (segundos / 3600, segundos / 60 % 60, segundos % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+/// "340 KB", "2,4 MB".
+fn tamano(bytes: u64) -> String {
+    // TODO(i18n): separador decimal según el idioma (§9).
+    match bytes {
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / f64::from(1 << 20)).replace('.', ","),
+        b => format!("{} KB", b.div_ceil(1024)),
+    }
+}
+
+/// La onda del servicio (valores de 0 a 31) reducida a [`BARRAS_ONDA`] barras, en píxeles de
+/// alto (de 2 a 24). Sin onda, una plana.
+fn onda(valores: Option<&[u8]>) -> Vec<i32> {
+    let Some(valores) = valores.filter(|v| !v.is_empty()) else { return vec![6; BARRAS_ONDA] };
+    (0..BARRAS_ONDA)
+        .map(|i| {
+            let desde = i * valores.len() / BARRAS_ONDA;
+            let hasta = ((i + 1) * valores.len() / BARRAS_ONDA).max(desde + 1).min(valores.len());
+            let maximo = valores[desde..hasta].iter().copied().max().unwrap_or(0);
+            2 + i32::from(maximo) * 22 / 31
+        })
+        .collect()
+}
+
 fn descripcion(contenido: &MessageContent) -> String {
     let (icono, nombre) = match contenido {
         MessageContent::Photo { .. } => ("📷", "Foto"),
@@ -614,11 +1240,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn huecos_duraciones_y_ondas() {
+        let f = |w, h| MediaFile { width: Some(w), height: Some(h), ..MediaFile::default() };
+        // Se encaja sin agrandar y manteniendo la proporción.
+        assert_eq!(encajar(&f(1280, 720), 320.0, 260.0, (1.0, 1.0)), (320.0, 180.0));
+        assert_eq!(encajar(&f(720, 1280), 320.0, 260.0, (1.0, 1.0)), (146.0, 260.0));
+        assert_eq!(encajar(&f(100, 80), 320.0, 260.0, (1.0, 1.0)), (100.0, 80.0));
+        assert_eq!(encajar(&MediaFile::default(), 320.0, 260.0, (256.0, 144.0)), (256.0, 144.0));
+        assert_eq!(duracion(3), "0:03");
+        assert_eq!(duracion(185), "3:05");
+        assert_eq!(duracion(3720), "1:02:00");
+        assert_eq!(tamano(245_760), "240 KB");
+        assert_eq!(tamano(2_516_582), "2,4 MB");
+        let o = onda(Some(&[0, 31, 31, 0]));
+        assert_eq!(o.len(), BARRAS_ONDA);
+        assert_eq!((o[0], *o.iter().max().unwrap()), (2, 24));
+        assert_eq!(onda(None), vec![6; BARRAS_ONDA]);
+    }
+
+    #[test]
     fn iniciales_y_cabeceras() {
         assert_eq!(iniciales("Ana García"), "AG");
         assert_eq!(iniciales("Mamá"), "M");
         assert_eq!(iniciales("Equipo Backend de Zumby"), "EB");
-        let fila = |autor: &str, fecha| InfoFila { id: String::new(), autor: autor.into(), fecha, sistema: false };
+        let fila = |autor: &str, fecha| InfoFila {
+            id: String::new(),
+            autor: autor.into(),
+            fecha,
+            sistema: false,
+            medio: None,
+        };
         assert!(lleva_cabecera(None, &fila("ana", 0)));
         assert!(!lleva_cabecera(Some(&fila("ana", 0)), &fila("ana", 60)));
         assert!(lleva_cabecera(Some(&fila("ana", 0)), &fila("yo", 60)));

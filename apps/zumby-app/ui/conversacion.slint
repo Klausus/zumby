@@ -8,8 +8,8 @@ import { ListView, TextEdit, Button, Palette } from "std-widgets.slint";
 import { BotonVentana, Etiqueta, Avatar } from "comunes.slint";
 
 // texto: mensaje normal. sistema: línea de color (zumbidos). aviso: gris en cursiva
-// (mensaje borrado, contenido que aún no se puede mostrar).
-export enum TipoMensaje { texto, sistema, aviso }
+// (mensaje borrado, contenido que aún no se puede mostrar). El resto, multimedia.
+export enum TipoMensaje { texto, sistema, aviso, foto, sticker, video, voz, documento }
 
 export struct Mensaje {
     autor: string,
@@ -23,6 +23,27 @@ export struct Mensaje {
     // Mensajes de 1 a 3 emojis: se ven en grande.
     solo-emojis: bool,
     editado: bool,
+    // ── Multimedia ──
+    id: string,
+    // La fila se acaba de crear (está en pantalla) y le falta su fichero: Rust lo descarga.
+    necesita-medio: bool,
+    imagen: image,
+    hay-imagen: bool,
+    // Tamaño reservado desde el principio (con las medidas del mensaje): al llegar la imagen
+    // la lista no salta.
+    ancho-medio: length,
+    alto-medio: length,
+    // Vídeo circular (videomensaje).
+    redondo: bool,
+    duracion: string,
+    pie: styled-text,
+    hay-pie: bool,
+    // "Descargando…", "No se pudo descargar"…
+    estado-medio: string,
+    onda: [int],
+    sonando: bool,
+    progreso: float,
+    nombre-fichero: string,
 }
 
 export struct Dudosa {
@@ -106,9 +127,252 @@ component CuerpoTexto inherits Rectangle {
     }
 }
 
+// Datos de la app que no cambian por mensaje.
+export global Recursos {
+    in property <bool> vlc-disponible;
+}
+
+// Clic derecho sobre un vídeo: abrirlo de otra forma que la elegida en ajustes (§5).
+component MenuAbrir inherits ContextMenuArea {
+    callback abrir(string);
+    Menu {
+        MenuItem {
+            title: "Abrir dentro del chat";
+            activated => {
+                root.abrir("integrado");
+            }
+        }
+
+        MenuItem {
+            title: "Abrir en una ventana aparte";
+            activated => {
+                root.abrir("ventana");
+            }
+        }
+
+        MenuItem {
+            title: "Abrir con VLC";
+            enabled: Recursos.vlc-disponible;
+            activated => {
+                root.abrir("vlc");
+            }
+        }
+
+        MenuItem {
+            title: "Abrir en el navegador";
+            activated => {
+                root.abrir("navegador");
+            }
+        }
+    }
+}
+
+// Círculo con el triángulo de reproducir, encima de las miniaturas de vídeo.
+component BotonPlay inherits Rectangle {
+    in property <bool> encima;
+    width: 46px;
+    height: 46px;
+    border-radius: 23px;
+    background: root.encima ? #1f6fd1e0 : #000000a0;
+    Path {
+        width: 16px;
+        height: 18px;
+        x: 17px;
+        y: 14px;
+        fill: #ffffff;
+        commands: "M 0 0 L 16 9 L 0 18 Z";
+    }
+}
+
+// Foto, sticker o miniatura de vídeo en su hueco.
+component MedioImagen inherits Rectangle {
+    in property <Mensaje> mensaje;
+    callback abrir();
+    callback abrir-como(string);
+    callback encima();
+    property <bool> sticker: root.mensaje.tipo == TipoMensaje.sticker;
+    width: root.mensaje.ancho-medio;
+    height: root.mensaje.alto-medio;
+    border-radius: root.mensaje.redondo ? self.width / 2 : (root.sticker ? 0 : 6px);
+    clip: true;
+    background: root.sticker ? transparent : (root.mensaje.tipo == TipoMensaje.video && !root.mensaje.hay-imagen ? #1b2633 : #e9eef5);
+
+    if root.mensaje.hay-imagen: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.mensaje.imagen;
+        image-fit: root.sticker ? contain : cover;
+    }
+    if !root.mensaje.hay-imagen && root.mensaje.tipo != TipoMensaje.video: Text {
+        text: root.mensaje.estado-medio != "" ? root.mensaje.estado-medio : (root.sticker ? "" : "📷");
+        color: #7a8797;
+        font-size: root.sticker ? 56px : 12px;
+    }
+    if root.mensaje.tipo == TipoMensaje.video: BotonPlay {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        encima: zona.has-hover;
+    }
+    if root.mensaje.tipo == TipoMensaje.video && root.mensaje.duracion != "": Rectangle {
+        x: parent.width - self.width - 6px;
+        y: parent.height - self.height - 6px;
+        width: duracion.preferred-width + 10px;
+        height: 18px;
+        border-radius: 4px;
+        background: #000000b0;
+        duracion := Text {
+            text: root.mensaje.estado-medio != "" ? root.mensaje.estado-medio : root.mensaje.duracion;
+            color: #ffffff;
+            font-size: 11px;
+        }
+    }
+    zona := TouchArea {
+        mouse-cursor: root.sticker ? default : pointer;
+        clicked => {
+            root.abrir();
+        }
+        changed has-hover => {
+            if (self.has-hover) {
+                root.encima();
+            }
+        }
+    }
+
+    if root.mensaje.tipo == TipoMensaje.video: MenuAbrir {
+        abrir(modo) => {
+            root.abrir-como(modo);
+        }
+    }
+}
+
+// Nota de voz: botón, onda (la de Telegram) y duración.
+component NotaVoz inherits Rectangle {
+    in property <Mensaje> mensaje;
+    callback clicked();
+    width: 300px;
+    height: 40px;
+    border-radius: 20px;
+    background: #eef5fd;
+    border-color: #c9d8ec;
+    border-width: 1px;
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 12px;
+        spacing: 8px;
+        alignment: start;
+        Rectangle {
+            width: 28px;
+            height: 28px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 14px;
+            background: zona.has-hover ? #1a5fb5 : #1f6fd1;
+            if !root.mensaje.sonando: Path {
+                width: 10px;
+                height: 12px;
+                x: 10px;
+                y: 8px;
+                fill: #ffffff;
+                commands: "M 0 0 L 10 6 L 0 12 Z";
+            }
+            if root.mensaje.sonando: Path {
+                width: 10px;
+                height: 12px;
+                x: 9px;
+                y: 8px;
+                fill: #ffffff;
+                commands: "M 0 0 L 3.5 0 L 3.5 12 L 0 12 Z M 6.5 0 L 10 0 L 10 12 L 6.5 12 Z";
+            }
+            zona := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.clicked();
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 2px;
+            alignment: center;
+            for h[i] in root.mensaje.onda: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 3px;
+                    height: max(2px, h * 0.8px);
+                    border-radius: 1px;
+                    background: i < root.mensaje.progreso * root.mensaje.onda.length ? #1f6fd1 : #9fbbe0;
+                }
+            }
+        }
+
+        Text {
+            text: root.mensaje.estado-medio != "" ? root.mensaje.estado-medio : root.mensaje.duracion;
+            color: #4f5f73;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Documento o audio: tarjeta con el nombre; al pulsar se abre con la aplicación del sistema.
+component Documento inherits Rectangle {
+    in property <Mensaje> mensaje;
+    callback clicked();
+    width: min(320px, fila.preferred-width + 20px);
+    height: 44px;
+    border-radius: 6px;
+    background: zona.has-hover ? #e3eefb : #eef5fd;
+    border-color: #c9d8ec;
+    border-width: 1px;
+    fila := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        Text {
+            text: "📄";
+            font-size: 20px;
+            vertical-alignment: center;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.mensaje.nombre-fichero;
+                color: #16406f;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.mensaje.estado-medio != "" ? root.mensaje.estado-medio : root.mensaje.duracion;
+                color: #5b6b7f;
+                font-size: 11px;
+                visible: self.text != "";
+            }
+        }
+    }
+
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 component FilaMensaje inherits VerticalLayout {
     in property <Mensaje> mensaje;
     callback enlace(string);
+    callback necesita-medio(string);
+    callback abrir-medio(string);
+    callback abrir-como(string, string);
+    callback reproducir(string);
+    callback sticker-encima(string);
+
+    // La lista solo crea las filas que se ven: es el momento de descargar lo que falte.
+    init => {
+        if (root.mensaje.necesita-medio) {
+            root.necesita-medio(root.mensaje.id);
+        }
+    }
 
     padding-left: 10px;
     padding-right: 10px;
@@ -142,6 +406,60 @@ component FilaMensaje inherits VerticalLayout {
         }
     }
 
+    if root.mensaje.tipo == TipoMensaje.foto || root.mensaje.tipo == TipoMensaje.sticker || root.mensaje.tipo == TipoMensaje.video: HorizontalLayout {
+        padding-left: 12px;
+        padding-top: 2px;
+        alignment: start;
+        MedioImagen {
+            mensaje: root.mensaje;
+            abrir => {
+                root.abrir-medio(root.mensaje.id);
+            }
+            abrir-como(modo) => {
+                root.abrir-como(root.mensaje.id, modo);
+            }
+            encima => {
+                if (root.mensaje.tipo == TipoMensaje.sticker) {
+                    root.sticker-encima(root.mensaje.id);
+                }
+            }
+        }
+    }
+
+    if root.mensaje.tipo == TipoMensaje.voz: HorizontalLayout {
+        padding-left: 12px;
+        padding-top: 2px;
+        alignment: start;
+        NotaVoz {
+            mensaje: root.mensaje;
+            clicked => {
+                root.reproducir(root.mensaje.id);
+            }
+        }
+    }
+
+    if root.mensaje.tipo == TipoMensaje.documento: HorizontalLayout {
+        padding-left: 12px;
+        padding-top: 2px;
+        alignment: start;
+        Documento {
+            mensaje: root.mensaje;
+            clicked => {
+                root.abrir-medio(root.mensaje.id);
+            }
+        }
+    }
+
+    if root.mensaje.hay-pie: CuerpoTexto {
+        texto: root.mensaje.pie;
+        propio: root.mensaje.propio;
+        grande: false;
+        editado: false;
+        enlace(e) => {
+            root.enlace(e);
+        }
+    }
+
     if root.mensaje.tipo == TipoMensaje.aviso: HorizontalLayout {
         padding-left: 12px;
         alignment: start;
@@ -170,7 +488,7 @@ export component VentanaConversacion inherits Window {
     background: transparent;
     preferred-width: 660px;
     preferred-height: 580px;
-    min-width: 440px;
+    min-width: root.video-integrado ? 1000px : 440px;
     min-height: 380px;
     default-font-family: "Segoe UI";
     default-font-size: 13px;
@@ -208,6 +526,28 @@ export component VentanaConversacion inherits Window {
     callback texto-cambiado(string);
     callback reemplazar(string, string);
     callback enlace(string);
+    // Multimedia: la fila del mensaje `id` se ve y le falta su fichero; abrirlo (foto, vídeo,
+    // documento); reproducir o pausar la nota de voz; el ratón pasa por un sticker animado.
+    callback necesita-medio(string);
+    callback abrir-medio(string);
+    callback reproducir(string);
+    callback sticker-encima(string);
+    // Clic derecho en un vídeo: "integrado", "ventana", "vlc" o "navegador".
+    callback abrir-como(string, string);
+
+    // Vídeo dentro del chat (§5): la ventana se ensancha y a la derecha sale el panel del vídeo.
+    // El webview es una vista nativa que Rust coloca sobre `hueco`.
+    in property <bool> video-integrado;
+    in property <string> titulo-video;
+    callback cerrar-video();
+    // Botones del panel: sacar el vídeo a una ventana aparte o a VLC, siguiendo donde iba.
+    callback sacar-video(string);
+    // La respuesta de sacar-video: el modo y el segundo por el que iba (la llama Rust).
+    callback continuar-fuera(string, float);
+    out property <length> hueco-x: hueco.absolute-position.x;
+    out property <length> hueco-y: hueco.absolute-position.y;
+    out property <length> hueco-ancho: hueco.width;
+    out property <length> hueco-alto: hueco.height;
     // El usuario ha llegado cerca del principio de la lista.
     callback cargar-anteriores();
 
@@ -356,6 +696,21 @@ export component VentanaConversacion inherits Window {
                             enlace(e) => {
                                 root.enlace(e);
                             }
+                            necesita-medio(id) => {
+                                root.necesita-medio(id);
+                            }
+                            abrir-medio(id) => {
+                                root.abrir-medio(id);
+                            }
+                            abrir-como(id, modo) => {
+                                root.abrir-como(id, modo);
+                            }
+                            reproducir(id) => {
+                                root.reproducir(id);
+                            }
+                            sticker-encima(id) => {
+                                root.sticker-encima(id);
+                            }
                         }
                     }
 
@@ -490,6 +845,81 @@ export component VentanaConversacion inherits Window {
                         iniciales: root.iniciales-propias;
                         fondo: #cfe2f7;
                         tinta: #1a4a7a;
+                    }
+                }
+
+                // Panel del vídeo (§5). Siempre existe para que `hueco` tenga medidas; sin vídeo
+                // mide 0 de ancho.
+                Rectangle {
+                    visible: root.video-integrado;
+                    width: root.video-integrado ? 560px : 0px;
+                    background: @linear-gradient(180deg, #e3eefb 0%, #f7fafe 100%);
+                    Rectangle {
+                        x: 0px;
+                        width: 1px;
+                        background: #c9d8ec;
+                    }
+
+                    VerticalLayout {
+                        padding-left: 9px;
+                        padding-right: 8px;
+                        padding-top: 4px;
+                        padding-bottom: 8px;
+                        spacing: 4px;
+                        HorizontalLayout {
+                            height: 26px;
+                            // Al pasar por un botón, el título dice qué hace.
+                            Text {
+                                text: boton-ventana.encima ? "Abrir en una ventana aparte"
+                                    : boton-vlc.encima ? "Abrir con VLC"
+                                    : boton-cerrar.encima ? "Cerrar el vídeo"
+                                    : root.titulo-video;
+                                color: boton-ventana.encima || boton-vlc.encima || boton-cerrar.encima ? #4f5f73 : #16406f;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                // Cuadro con una flecha hacia fuera.
+                                boton-ventana := BotonVentana {
+                                    icono: "M 4 1.5 L 1.5 1.5 L 1.5 8.5 L 8.5 8.5 L 8.5 6 M 5.5 1.5 L 8.5 1.5 L 8.5 4.5 M 8.5 1.5 L 4.5 5.5";
+                                    clicked => {
+                                        root.sacar-video("ventana");
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                // Pantalla con el triángulo de reproducir (sin el logo de VLC).
+                                boton-vlc := BotonVentana {
+                                    visible: Recursos.vlc-disponible;
+                                    width: Recursos.vlc-disponible ? 30px : 0px;
+                                    icono: "M 0.8 1.2 L 9.2 1.2 L 9.2 7.2 L 0.8 7.2 Z M 3.5 9.2 L 6.5 9.2 M 4.1 2.9 L 6.4 4.2 L 4.1 5.5 Z";
+                                    clicked => {
+                                        root.sacar-video("vlc");
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                boton-cerrar := BotonVentana {
+                                    icono: "M 1.5 1.5 L 8.5 8.5 M 8.5 1.5 L 1.5 8.5";
+                                    clicked => {
+                                        root.cerrar-video();
+                                    }
+                                }
+                            }
+                        }
+
+                        hueco := Rectangle {
+                            vertical-stretch: 1;
+                            background: #000000;
+                        }
                     }
                 }
             }

@@ -38,8 +38,10 @@ pub fn contenido(c: &enums::MessageContent) -> MessageContent {
         C::MessageText(t) => MessageContent::Text { text: texto(&t.text) },
         C::MessageAnimatedEmoji(e) => MessageContent::Text { text: FormattedText::plain(e.emoji.clone()) },
         C::MessagePhoto(p) => {
-            // El tamaño más grande es el último.
-            let file = p.photo.sizes.last().map_or_else(MediaFile::default, |t| MediaFile {
+            // Para el chat basta un tamaño de hasta 1280 px (los tamaños van de menor a mayor).
+            let tamano =
+                p.photo.sizes.iter().rev().find(|t| t.width.max(t.height) <= 1280).or_else(|| p.photo.sizes.first());
+            let file = tamano.map_or_else(MediaFile::default, |t| MediaFile {
                 width: positivo(t.width),
                 height: positivo(t.height),
                 mime: Some("image/jpeg".into()),
@@ -53,10 +55,12 @@ pub fn contenido(c: &enums::MessageContent) -> MessageContent {
                 width: positivo(v.video.width),
                 height: positivo(v.video.height),
                 file_name: no_vacio(&v.video.file_name),
+                thumbnail_id: miniatura(v.video.thumbnail.as_ref()),
                 ..archivo(&v.video.video)
             },
             caption: texto(&v.caption),
             duration: v.video.duration.max(0) as u32,
+            round: false,
         },
         // Los GIF de Telegram son vídeos MP4 sin sonido.
         C::MessageAnimation(a) => MessageContent::Video {
@@ -65,23 +69,31 @@ pub fn contenido(c: &enums::MessageContent) -> MessageContent {
                 width: positivo(a.animation.width),
                 height: positivo(a.animation.height),
                 file_name: no_vacio(&a.animation.file_name),
+                thumbnail_id: miniatura(a.animation.thumbnail.as_ref()),
                 ..archivo(&a.animation.animation)
             },
             caption: texto(&a.caption),
             duration: a.animation.duration.max(0) as u32,
+            round: false,
         },
         C::MessageVideoNote(v) => MessageContent::Video {
             file: MediaFile {
                 width: positivo(v.video_note.length),
                 height: positivo(v.video_note.length),
                 mime: Some("video/mp4".into()),
+                thumbnail_id: miniatura(v.video_note.thumbnail.as_ref()),
                 ..archivo(&v.video_note.video)
             },
             caption: FormattedText::default(),
             duration: v.video_note.duration.max(0) as u32,
+            round: true,
         },
         C::MessageVoiceNote(v) => MessageContent::Voice {
-            file: MediaFile { mime: no_vacio(&v.voice_note.mime_type), ..archivo(&v.voice_note.voice) },
+            file: MediaFile {
+                mime: no_vacio(&v.voice_note.mime_type),
+                waveform: onda(&v.voice_note.waveform),
+                ..archivo(&v.voice_note.voice)
+            },
             duration: v.voice_note.duration.max(0) as u32,
         },
         C::MessageAudio(a) => MessageContent::Audio {
@@ -108,6 +120,16 @@ pub fn contenido(c: &enums::MessageContent) -> MessageContent {
             file: MediaFile {
                 width: positivo(s.sticker.width),
                 height: positivo(s.sticker.height),
+                mime: Some(
+                    match s.sticker.format {
+                        enums::StickerFormat::Webp => "image/webp",
+                        enums::StickerFormat::Tgs => "application/x-tgsticker",
+                        enums::StickerFormat::Webm => "video/webm",
+                    }
+                    .into(),
+                ),
+                // La imagen fija de los stickers animados (TGS y WebM).
+                thumbnail_id: miniatura(s.sticker.thumbnail.as_ref()),
                 ..archivo(&s.sticker.sticker)
             },
             emoji: no_vacio(&s.sticker.emoji),
@@ -166,6 +188,50 @@ fn archivo(f: &types::File) -> MediaFile {
         size: (tamano > 0).then_some(tamano as u64),
         ..MediaFile::default()
     }
+}
+
+/// Id de la miniatura si es una imagen que la app sabe dibujar (no las animadas).
+fn miniatura(t: Option<&types::Thumbnail>) -> Option<String> {
+    let t = t?;
+    matches!(t.format, enums::ThumbnailFormat::Jpeg | enums::ThumbnailFormat::Png | enums::ThumbnailFormat::Webp)
+        .then(|| t.file.id.to_string())
+}
+
+/// La forma de onda de TDLib: valores de 5 bits empaquetados, en base64.
+fn onda(base64: &str) -> Option<Vec<u8>> {
+    let bytes = desde_base64(base64)?;
+    let total = bytes.len() * 8 / 5;
+    let valores: Vec<u8> = (0..total)
+        .map(|i| {
+            let bit = i * 5;
+            let (byte, desplazamiento) = (bit / 8, bit % 8);
+            let par = u16::from(bytes[byte]) | (u16::from(*bytes.get(byte + 1).unwrap_or(&0)) << 8);
+            ((par >> desplazamiento) & 0x1f) as u8
+        })
+        .collect();
+    (!valores.is_empty()).then_some(valores)
+}
+
+fn desde_base64(texto: &str) -> Option<Vec<u8>> {
+    let valor = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' | b'-' => Some(62),
+        b'/' | b'_' => Some(63),
+        _ => None,
+    };
+    let mut salida = Vec::with_capacity(texto.len() * 3 / 4);
+    let (mut acumulado, mut bits) = (0u32, 0);
+    for c in texto.bytes().filter(|c| *c != b'=' && !c.is_ascii_whitespace()) {
+        acumulado = (acumulado << 6) | u32::from(valor(c)?);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            salida.push((acumulado >> bits) as u8);
+        }
+    }
+    Some(salida)
 }
 
 fn positivo(n: i32) -> Option<u32> {
@@ -302,6 +368,14 @@ mod tests {
 
         let fijado = de_json(json!({ "@type": "messagePinMessage", "message_id": 5 }));
         assert_eq!(vista_previa(&contenido(&fijado)), "Ha fijado un mensaje");
+    }
+
+    #[test]
+    fn onda_de_cinco_bits() {
+        // 0b11111 seguido de 0b00001 → bytes 0x3f 0x00 ("PwA=").
+        assert_eq!(desde_base64("PwA="), Some(vec![0x3f, 0x00]));
+        assert_eq!(onda("PwA=").unwrap()[..2], [31, 1]);
+        assert_eq!(onda(""), None);
     }
 
     #[test]

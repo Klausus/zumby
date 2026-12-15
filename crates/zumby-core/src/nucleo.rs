@@ -20,9 +20,9 @@ use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use zumby_protocol::{
-    ChatMessage, ChatSummary, CheckPasswordParams, FormattedText, GetHistoryParams, LoggedInEvent, LoginParams,
-    MarkReadParams, MessageDeletedEvent, MessageEditedEvent, Notification, PasswordNeededEvent, QrCodeEvent,
-    SendTextParams, TypingEvent, events, methods,
+    ChatMessage, ChatSummary, CheckPasswordParams, DownloadFileParams, DownloadFileResult, FormattedText,
+    GetHistoryParams, LoggedInEvent, LoginParams, MarkReadParams, MessageDeletedEvent, MessageEditedEvent,
+    Notification, PasswordNeededEvent, QrCodeEvent, SendTextParams, TypingEvent, events, methods,
 };
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
@@ -100,6 +100,12 @@ pub enum Aviso {
         chat: String,
         cuantos: usize,
     },
+    /// Un fichero pedido con [`Nucleo::descargar`] ya está en disco (o no se pudo bajar).
+    Descargado {
+        cuenta: String,
+        fichero: String,
+        ruta: Result<PathBuf, String>,
+    },
     /// Cambia el estado de la vinculación de la cuenta.
     Login {
         cuenta: String,
@@ -142,6 +148,8 @@ struct Interno {
     carpeta: PathBuf,
     clave: Clave,
     eventos: mpsc::UnboundedSender<Evento>,
+    /// Descargas en curso (cuenta, fichero): no se pide dos veces lo mismo.
+    descargando: Mutex<std::collections::HashSet<(String, String)>>,
 }
 
 impl Interno {
@@ -210,6 +218,7 @@ impl Nucleo {
             carpeta: carpeta.to_path_buf(),
             clave: clave.clone(),
             eventos: tx,
+            descargando: Mutex::default(),
         });
         {
             // El supervisor necesita un runtime en marcha para lanzar su tarea.
@@ -334,6 +343,31 @@ impl Nucleo {
             viva.almacen().guardar_mensajes(&mensajes)?;
             (interno.avisar)(Aviso::Anteriores { cuenta: id, chat: params.chat_id, cuantos });
             Ok(())
+        });
+    }
+
+    /// Pide al módulo un fichero (foto, miniatura, nota de voz…). Llega como
+    /// `Aviso::Descargado`. Si ya se está bajando, no se vuelve a pedir.
+    pub fn descargar(&self, cuenta: &str, fichero: &str) {
+        let clave = (cuenta.to_string(), fichero.to_string());
+        if !self.interno.descargando.lock().unwrap_or_else(|e| e.into_inner()).insert(clave.clone()) {
+            return;
+        }
+        let interno = self.interno.clone();
+        let Some(runtime) = &self.runtime else { return };
+        runtime.spawn(async move {
+            let (cuenta, fichero) = clave.clone();
+            let resultado: Result<PathBuf, String> = async {
+                let viva = interno.cuenta(&cuenta).map_err(|e| e.to_string())?;
+                let params = DownloadFileParams { file_id: fichero.clone() };
+                let valor =
+                    viva.cuenta.llamar(methods::DOWNLOAD_FILE, json!(params)).await.map_err(|e| e.to_string())?;
+                let r: DownloadFileResult = serde_json::from_value(valor).map_err(|e| e.to_string())?;
+                Ok(PathBuf::from(r.path))
+            }
+            .await;
+            interno.descargando.lock().unwrap_or_else(|e| e.into_inner()).remove(&clave);
+            (interno.avisar)(Aviso::Descargado { cuenta, fichero, ruta: resultado });
         });
     }
 
@@ -495,11 +529,13 @@ async fn sincronizar(interno: Arc<Interno>, cuenta: String) {
         viva.almacen().guardar_chats(&chats)?;
         (interno.avisar)(Aviso::Chats { cuenta: cuenta.clone() });
 
+        // De los chats más recientes, lo último: el historial inicial si no hay nada guardado y,
+        // si lo hay, la última página otra vez. Así entra lo que llegó con la app cerrada y se
+        // ponen al día los mensajes guardados (al guardar se actualizan).
+        // TODO: detectar huecos de más de una página (§13, pendiente).
         for chat in chats.iter().take(CHATS_CON_HISTORIAL) {
-            if viva.almacen().tiene_mensajes(&chat.id)? {
-                continue;
-            }
-            let params = GetHistoryParams { chat_id: chat.id.clone(), before: None, limit: HISTORIAL_INICIAL };
+            let limit = if viva.almacen().tiene_mensajes(&chat.id)? { PAGINA_MODULO } else { HISTORIAL_INICIAL };
+            let params = GetHistoryParams { chat_id: chat.id.clone(), before: None, limit };
             let valor = viva.cuenta.llamar(methods::GET_HISTORY, json!(params)).await?;
             let mensajes: Vec<ChatMessage> = serde_json::from_value(valor).map_err(ModuloError::from)?;
             viva.almacen().guardar_mensajes(&mensajes)?;

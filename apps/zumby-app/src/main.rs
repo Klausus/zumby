@@ -19,6 +19,8 @@
 //!   --subir               (con --captura) sube cerca del principio y carga la página anterior; guarda
 //!                         también RUTA-antes.png para comparar
 //!   --enviar TEXTO        (con --abrir) envía TEXTO al abrir; la captura se hace a los 6 s
+//!   --alto PX             (con --abrir) alto de la ventana de conversación, para capturar más
+//!   --pulsar ID           (con --abrir) pulsa el mensaje ID (reproduce la nota, abre el vídeo…)
 //!   --captura-lista RUTA.png  guarda una captura de la lista de chats a los 8 s y sale
 //!   --anadir-telegram     como pulsar «+ Telegram»; con --captura, guarda la ventana del QR a los 8 s
 //!   --salir-tras S        sale a los S segundos (para medir)
@@ -32,8 +34,10 @@ mod conversacion;
 mod corrector;
 mod cuentas;
 mod markdown;
+mod medios;
 mod sonido;
 mod texto;
+mod video;
 mod vincular;
 
 use std::cell::{Cell, RefCell};
@@ -44,7 +48,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use slint::{Color, ComponentHandle, ModelRc, Timer, VecModel};
+use slint::{Color, ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
 use zumby_core::clave::Clave;
 use zumby_core::nucleo::{Aviso, EstadoLogin, Nucleo};
 use zumby_core::supervisor::EstadoCuenta;
@@ -62,6 +66,8 @@ struct Opciones {
     llavero: bool,
     mensajes_cada: u64,
     abrir: Option<String>,
+    alto: Option<f32>,
+    pulsar: Option<String>,
     captura: Option<PathBuf>,
     subir: bool,
     anadir_telegram: bool,
@@ -77,6 +83,8 @@ fn opciones() -> Opciones {
         llavero: false,
         mensajes_cada: 45,
         abrir: None,
+        alto: None,
+        pulsar: None,
         captura: None,
         subir: false,
         anadir_telegram: false,
@@ -92,6 +100,8 @@ fn opciones() -> Opciones {
             "--llavero" => o.llavero = true,
             "--mensajes-cada" => o.mensajes_cada = args.next().and_then(|s| s.parse().ok()).unwrap_or(45),
             "--abrir" => o.abrir = args.next(),
+            "--alto" => o.alto = args.next().and_then(|a| a.parse().ok()),
+            "--pulsar" => o.pulsar = args.next(),
             "--captura" => o.captura = args.next().map(PathBuf::from),
             "--subir" => o.subir = true,
             "--anadir-telegram" => o.anadir_telegram = true,
@@ -121,6 +131,11 @@ pub struct App {
     guardadas: RefCell<Vec<CuentaGuardada>>,
     /// Ventanas del QR abiertas, por cuenta.
     vinculaciones: RefCell<HashMap<String, Rc<Vinculacion>>>,
+    /// Hilo que decodifica las imágenes de los mensajes.
+    pub imagenes: mpsc::Sender<medios::Peticion>,
+    /// Nota de voz que suena: (cuenta, chat, mensaje). El reloj pinta su progreso.
+    nota: RefCell<Option<(String, String, String)>>,
+    reloj_nota: Timer,
 }
 
 thread_local! {
@@ -183,6 +198,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         mensajes_cada: op.mensajes_cada,
         guardadas: RefCell::new(guardadas),
         vinculaciones: RefCell::default(),
+        imagenes: medios::hilo(),
+        nota: RefCell::default(),
+        reloj_nota: Timer::default(),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
@@ -211,6 +229,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let _automatico = op.abrir.clone().map(|chat| {
         let debil = Rc::downgrade(&app);
         let (captura, subir, enviar) = (op.captura.clone(), op.subir, op.enviar.clone());
+        let (alto, pulsar) = (op.alto, op.pulsar.clone());
         let t = Timer::default();
         t.start(slint::TimerMode::SingleShot, Duration::from_millis(1500), move || {
             let Some(app) = debil.upgrade() else { return };
@@ -223,10 +242,21 @@ fn main() -> Result<(), Box<dyn Error>> {
             if let Some(texto) = &enviar {
                 c.ventana.invoke_enviar(texto.as_str().into());
             }
+            if let Some(alto) = alto {
+                c.ventana.window().set_size(slint::LogicalSize::new(660.0, alto));
+            }
+            if let Some(id) = pulsar.clone() {
+                let v = c.ventana.as_weak();
+                Timer::single_shot(Duration::from_millis(500), move || {
+                    if let Some(v) = v.upgrade() {
+                        v.invoke_abrir_medio(id.into());
+                    }
+                });
+            }
             let Some(ruta) = captura.clone() else { return };
             let antes =
                 ruta.with_file_name(format!("{}-antes.png", ruta.file_stem().unwrap_or_default().to_string_lossy()));
-            let espera = if enviar.is_some() { 6000 } else { 1000 };
+            let espera = if enviar.is_some() || pulsar.is_some() { 2500 } else { 1000 };
             let (debil, chat) = (Rc::downgrade(&app), chat.clone());
             Timer::single_shot(Duration::from_millis(espera), move || {
                 let Some(app) = debil.upgrade() else { return };
@@ -372,8 +402,72 @@ impl App {
                     c.anteriores_recibidos(self, cuantos);
                 }
             }
+            Aviso::Descargado { cuenta, fichero, ruta } => {
+                if let Err(e) = &ruta {
+                    eprintln!("[zumby] {cuenta}: no se pudo descargar el fichero {fichero}: {e}");
+                }
+                let abiertas: Vec<_> =
+                    self.conversaciones.borrow().values().filter(|c| c.cuenta == cuenta).cloned().collect();
+                for c in abiertas {
+                    c.descargado(self, &fichero, &ruta);
+                }
+            }
             Aviso::Login { cuenta, estado } => self.cambio_login(&cuenta, estado),
             Aviso::Error { cuenta, texto } => eprintln!("[zumby] {cuenta}: {texto}"),
+        }
+    }
+
+    /// Una imagen ya decodificada en el hilo de imágenes.
+    pub fn imagen_lista(&self, cuenta: &str, chat: &str, id: &str, imagen: Option<medios::Decodificada>) {
+        let c = self.conversaciones.borrow().get(&(cuenta.to_string(), chat.to_string())).cloned();
+        if let Some(c) = c {
+            c.imagen_lista(id, imagen);
+        }
+    }
+
+    /// Reproduce o pausa una nota de voz. Si sonaba otra, se para y su fila vuelve al principio.
+    pub fn alternar_nota(&self, cuenta: &str, chat: &str, id: &str, ruta: &Path) {
+        let clave = format!("{cuenta}\u{1f}{chat}\u{1f}{id}");
+        if let Some(anterior) = self.nota.borrow().clone()
+            && (anterior.0.as_str(), anterior.1.as_str(), anterior.2.as_str()) != (cuenta, chat, id)
+        {
+            self.pintar_nota(&anterior, false, 0.0);
+        }
+        self.sonido.alternar_nota(&clave, ruta);
+        *self.nota.borrow_mut() = Some((cuenta.into(), chat.into(), id.into()));
+        self.actualizar_nota();
+        self.reloj_nota.start(TimerMode::Repeated, Duration::from_millis(100), || {
+            if let Some(app) = APP.with(|a| a.borrow().clone()) {
+                app.actualizar_nota();
+            }
+        });
+    }
+
+    fn actualizar_nota(&self) {
+        let Some(nota) = self.nota.borrow().clone() else {
+            self.reloj_nota.stop();
+            return;
+        };
+        match self.sonido.estado_nota() {
+            Some(e) if !e.terminada => {
+                self.pintar_nota(&nota, e.sonando, e.progreso);
+                // En pausa no hace falta seguir mirando.
+                if !e.sonando {
+                    self.reloj_nota.stop();
+                }
+            }
+            _ => {
+                self.pintar_nota(&nota, false, 0.0);
+                *self.nota.borrow_mut() = None;
+                self.reloj_nota.stop();
+            }
+        }
+    }
+
+    fn pintar_nota(&self, (cuenta, chat, id): &(String, String, String), sonando: bool, progreso: f32) {
+        let c = self.conversaciones.borrow().get(&(cuenta.clone(), chat.clone())).cloned();
+        if let Some(c) = c {
+            c.estado_nota(id, sonando, progreso);
         }
     }
 
@@ -638,6 +732,18 @@ fn registrar_emojis(carpeta: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 /// Los binarios de los módulos se instalan junto al de la app.
+/// Abre un fichero con la aplicación que tenga asociada el sistema.
+pub fn abrir_con_sistema(ruta: &Path) -> Result<(), String> {
+    let resultado = if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(ruta).spawn()
+    } else if cfg!(windows) {
+        std::process::Command::new("explorer").arg(ruta).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(ruta).spawn()
+    };
+    resultado.map(|_| ()).map_err(|e| e.to_string())
+}
+
 fn carpeta_binarios() -> PathBuf {
     std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)).unwrap_or_default()
 }

@@ -8077,6 +8077,9 @@ version = "0.0.1"
 dependencies = [
  "chrono",
  "dirs 7.0.0",
+ "image",
+ "ogg",
+ "opus-decoder",
  "qrcode",
  "rodio",
  "serde",
@@ -8085,7 +8088,9 @@ dependencies = [
  "slint-build",
  "spellbook",
  "unicode-normalization",
+ "wry",
  "zumby-core",
+ "zumby-web",
 ]
 
 [[package]]

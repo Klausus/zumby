@@ -30,6 +30,9 @@ pub mod methods {
     pub const EDIT: &str = "edit";
     pub const DELETE: &str = "delete";
     pub const GET_CAPABILITIES: &str = "get_capabilities";
+    /// Descarga un fichero (`MediaFile::id` o `thumbnail_id`). Contesta con
+    /// `DownloadFileResult` cuando está entero en disco.
+    pub const DOWNLOAD_FILE: &str = "download_file";
     /// Contraseña de la verificación en dos pasos, tras `password_needed`.
     pub const CHECK_PASSWORD: &str = "check_password";
 }
@@ -256,6 +259,9 @@ pub enum MessageContent {
         caption: FormattedText,
         #[serde(default)]
         duration: u32,
+        /// Videomensaje circular.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        round: bool,
     },
     /// Nota de voz (OGG Opus).
     Voice {
@@ -321,7 +327,24 @@ pub struct MediaFile {
     pub height: Option<u32>,
     /// Miniatura ya descargada (WhatsApp y Telegram la mandan con el mensaje).
     pub thumbnail: Option<String>,
+    /// Id de la miniatura si hay que descargarla (`download_file`), p. ej. la de un vídeo o la
+    /// imagen fija de un sticker animado.
+    pub thumbnail_id: Option<String>,
     pub file_name: Option<String>,
+    /// Forma de onda de una nota de voz: valores de 0 a 31 (la manda Telegram).
+    pub waveform: Option<Vec<u8>>,
+}
+
+/// Parámetros de `download_file`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DownloadFileParams {
+    pub file_id: String,
+}
+
+/// Respuesta de `download_file`: la ruta del fichero ya descargado.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DownloadFileResult {
+    pub path: String,
 }
 
 /// Parámetros de `get_history`: los `limit` mensajes anteriores a `before` (o los últimos).
