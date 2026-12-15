@@ -7496,9 +7496,12 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 name = "zumby-app"
 version = "0.0.1"
 dependencies = [
- "serde_json",
+ "chrono",
+ "dirs",
+ "rodio",
  "slint",
- "tokio",
+ "slint-build",
+ "spellbook",
  "zumby-core",
 ]
 

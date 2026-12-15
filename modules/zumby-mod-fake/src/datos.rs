@@ -101,8 +101,12 @@ pub fn respuesta(recibido: &str) -> FormattedText {
     FormattedText::plain(RESPUESTAS[indice])
 }
 
-/// El mensaje espontáneo número `n`: (chat, id del autor, nombre, texto).
+/// El mensaje espontáneo número `n`: (chat, id del autor, nombre, texto). Uno de cada seis es
+/// un zumbido de Ana (para probar que abre la conversación).
 pub fn espontaneo(n: u64) -> (&'static str, &'static str, &'static str, &'static str) {
+    if n % 6 == 5 {
+        return ("1", "ana", "Ana García", "📳");
+    }
     const QUIEN: &[(&str, &str, &str)] = &[
         ("1", "ana", "Ana García"),
         ("4", "rosa", "Tía Rosa"),

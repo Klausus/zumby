@@ -1,0 +1,507 @@
+// Ventana de conversación (CLAUDE.md §5). Viene de la prueba de la fase 0.1
+// (spikes/poc-conversacion) y copia el estilo de docs/mockup/Conversacion.dc.html.
+//
+// Es una vista "tonta": Rust le da los mensajes ya preparados y le pide más historial cuando
+// el usuario sube hasta arriba.
+
+import { ListView, TextEdit, Button, Palette } from "std-widgets.slint";
+import { BotonVentana, Etiqueta, Avatar } from "comunes.slint";
+
+// texto: mensaje normal. sistema: línea de color (zumbidos). aviso: gris en cursiva
+// (mensaje borrado, contenido que aún no se puede mostrar).
+export enum TipoMensaje { texto, sistema, aviso }
+
+export struct Mensaje {
+    autor: string,
+    color-autor: color,
+    propio: bool,
+    hora: string,
+    // Muestra la línea "Ana García dice: (12:41)" (cuando cambia el autor o pasa un rato).
+    cabecera: bool,
+    tipo: TipoMensaje,
+    cuerpo: styled-text,
+    // Mensajes de 1 a 3 emojis: se ven en grande.
+    solo-emojis: bool,
+    editado: bool,
+}
+
+export struct Dudosa {
+    palabra: string,
+    sugerencias: [string],
+}
+
+component Ficha inherits Rectangle {
+    in property <string> texto;
+    callback clicked();
+    background: zona.has-hover ? #dbe9fb : #eef5fd;
+    border-color: #b5cbe6;
+    border-width: 1px;
+    border-radius: 9px;
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        padding-top: 1px;
+        padding-bottom: 1px;
+        Text {
+            text: root.texto;
+            color: #1f6fd1;
+            font-size: 11px;
+        }
+    }
+
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component CuerpoTexto inherits Rectangle {
+    in property <styled-text> texto;
+    in property <bool> propio;
+    in property <bool> grande;
+    in property <bool> editado;
+    callback enlace(string);
+
+    VerticalLayout {
+        padding-left: 12px;
+        texto := StyledText {
+            text: root.texto;
+            selectable: true;
+            default-color: root.propio ? #23527c : #1b2633;
+            default-font-size: root.grande ? 34px : 13px;
+            link-color: #1f6fd1;
+            link-clicked(enlace) => {
+                root.enlace(enlace);
+            }
+        }
+
+        if root.editado: Text {
+            text: "(editado)";
+            color: #8a97a8;
+            font-size: 11px;
+        }
+    }
+
+    ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: "Copiar mensaje";
+                activated => {
+                    texto.select-all();
+                    texto.copy();
+                    texto.clear-selection();
+                }
+            }
+
+            MenuItem {
+                title: "Copiar selección";
+                enabled: texto.has-selection;
+                activated => {
+                    texto.copy();
+                }
+            }
+        }
+    }
+}
+
+component FilaMensaje inherits VerticalLayout {
+    in property <Mensaje> mensaje;
+    callback enlace(string);
+
+    padding-left: 10px;
+    padding-right: 10px;
+    padding-top: root.mensaje.cabecera ? 9px : 1px;
+    padding-bottom: 1px;
+    spacing: 2px;
+
+    if root.mensaje.cabecera: HorizontalLayout {
+        spacing: 4px;
+        alignment: start;
+        Text {
+            text: root.mensaje.autor + " dice:";
+            color: root.mensaje.color-autor;
+            font-size: 12px;
+        }
+
+        Text {
+            text: "(" + root.mensaje.hora + ")";
+            color: #8a97a8;
+            font-size: 12px;
+        }
+    }
+
+    if root.mensaje.tipo == TipoMensaje.texto: CuerpoTexto {
+        texto: root.mensaje.cuerpo;
+        propio: root.mensaje.propio;
+        grande: root.mensaje.solo-emojis;
+        editado: root.mensaje.editado;
+        enlace(e) => {
+            root.enlace(e);
+        }
+    }
+
+    if root.mensaje.tipo == TipoMensaje.aviso: HorizontalLayout {
+        padding-left: 12px;
+        alignment: start;
+        StyledText {
+            text: root.mensaje.cuerpo;
+            default-color: #7a8797;
+            default-font-size: 12px;
+        }
+    }
+
+    if root.mensaje.tipo == TipoMensaje.sistema: HorizontalLayout {
+        padding-top: 4px;
+        padding-bottom: 4px;
+        alignment: start;
+        StyledText {
+            text: root.mensaje.cuerpo;
+            default-color: #b26a00;
+            default-font-size: 12px;
+        }
+    }
+}
+
+export component VentanaConversacion inherits Window {
+    title: root.titulo + " – Conversación";
+    no-frame: true;
+    background: transparent;
+    preferred-width: 660px;
+    preferred-height: 580px;
+    min-width: 440px;
+    min-height: 380px;
+    default-font-family: "Segoe UI";
+    default-font-size: 13px;
+
+    // Cabecera.
+    in property <string> titulo;
+    in property <string> subtitulo;
+    in property <string> etiqueta;
+    in property <color> color-etiqueta;
+    in property <string> enviando-como;
+    // Columna de imágenes (contacto arriba, la propia abajo).
+    in property <string> iniciales-contacto;
+    in property <color> fondo-contacto;
+    in property <color> tinta-contacto;
+    in property <string> iniciales-propias;
+
+    in property <[Mensaje]> mensajes;
+    in property <[Dudosa]> dudosas;
+    in property <string> escribiendo;
+    // Quedan mensajes más antiguos por cargar.
+    in property <bool> hay-anteriores;
+    // Temblor del contenido: alternativa cuando no se puede mover la ventana (Wayland).
+    in property <length> sacudida-x;
+    in property <int> segundos-espera;
+    in-out property <string> borrador;
+
+    out property <length> desplazamiento: lista.content-y;
+    out property <length> alto-visible: lista.visible-height;
+
+    callback arrastrar();
+    callback minimizar();
+    callback cerrar();
+    callback enviar(string);
+    callback zumbido();
+    callback texto-cambiado(string);
+    callback reemplazar(string, string);
+    callback enlace(string);
+    // El usuario ha llegado cerca del principio de la lista.
+    callback cargar-anteriores();
+
+    // La app tiene su propio aspecto claro: no sigue el modo oscuro del sistema (de momento).
+    init => {
+        Palette.color-scheme = ColorScheme.light;
+    }
+
+    public function ir-al-final() {
+        lista.content-y = min(0px, lista.visible-height - lista.content-height);
+    }
+
+    public function poner-desplazamiento(y: length) {
+        lista.content-y = max(min(0px, lista.visible-height - lista.content-height), min(0px, y));
+    }
+
+    public function esta-al-final() -> bool {
+        lista.content-y <= lista.visible-height - lista.content-height + 30px
+    }
+
+    Rectangle {
+        x: root.sacudida-x;
+        width: root.width;
+        height: root.height;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: #7f9fc8;
+        background: #ffffff;
+        clip: true;
+
+        VerticalLayout {
+            padding: 1px;
+
+            // Barra de título propia (ventana sin marco del sistema).
+            Rectangle {
+                height: 30px;
+                background: @linear-gradient(180deg, #f5f9fe 0%, #d6e4f5 100%);
+                TouchArea {
+                    pointer-event(evento) => {
+                        if (evento.kind == PointerEventKind.down && evento.button == PointerEventButton.left) {
+                            root.arrastrar();
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 4px;
+                    spacing: 2px;
+                    Text {
+                        text: root.titulo + " – Conversación";
+                        color: #16406f;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    Rectangle { }
+
+                    VerticalLayout {
+                        alignment: center;
+                        BotonVentana {
+                            icono: "M 1 5 L 9 5";
+                            clicked => {
+                                root.minimizar();
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        BotonVentana {
+                            icono: "M 1.5 1.5 L 8.5 8.5 M 8.5 1.5 L 1.5 8.5";
+                            clicked => {
+                                root.cerrar();
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: #b5cbe6;
+            }
+
+            // Cabecera de la conversación.
+            Rectangle {
+                height: 54px;
+                background: @linear-gradient(180deg, #e3eefb 0%, #f7fafe 100%);
+                VerticalLayout {
+                    padding-left: 12px;
+                    alignment: center;
+                    spacing: 3px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        Text {
+                            text: root.titulo;
+                            font-size: 15px;
+                            font-weight: 600;
+                            color: #16406f;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            Etiqueta {
+                                texto: root.etiqueta;
+                                fondo: root.color-etiqueta;
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: root.subtitulo;
+                        color: #4f5f73;
+                        font-size: 12px;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: #c9d8ec;
+            }
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+
+                    lista := ListView {
+                        vertical-stretch: 1;
+                        // Se piden los anteriores cuando quedan unas dos pantallas por encima. Así
+                        // se insertan antes de las filas que la lista tiene creadas, y Slint
+                        // mantiene en su sitio lo que se está viendo.
+                        // (con cualquier forma de desplazar: rueda, barra o teclado).
+                        changed content-y => {
+                            if (root.hay-anteriores && self.content-y > -2 * self.visible-height) {
+                                root.cargar-anteriores();
+                            }
+                        }
+                        for m in root.mensajes: FilaMensaje {
+                            mensaje: m;
+                            enlace(e) => {
+                                root.enlace(e);
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        height: 18px;
+                        Text {
+                            text: root.escribiendo;
+                            color: #5b6b7f;
+                            font-size: 11px;
+                            font-italic: true;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: #c9d8ec;
+                    }
+
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Button {
+                                text: "📳 Zumbido";
+                                enabled: root.segundos-espera == 0;
+                                clicked => {
+                                    root.zumbido();
+                                }
+                            }
+
+                            if root.segundos-espera > 0: Text {
+                                text: "Siguiente zumbido en " + root.segundos-espera + " s";
+                                color: #5b6b7f;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            height: 68px;
+                            entrada := TextEdit {
+                                text <=> root.borrador;
+                                wrap: word-wrap;
+                                placeholder-text: "Escribe un mensaje…";
+                                edited(texto) => {
+                                    root.texto-cambiado(texto);
+                                }
+                                key-pressed(evento) => {
+                                    // Intro envía; Mayús+Intro hace un salto de línea.
+                                    if (evento.text == Key.Return && !evento.modifiers.shift) {
+                                        root.enviar(root.borrador);
+                                        return accept;
+                                    }
+                                    reject
+                                }
+                            }
+
+                            Button {
+                                text: "Enviar";
+                                primary: true;
+                                clicked => {
+                                    root.enviar(root.borrador);
+                                    entrada.focus();
+                                }
+                            }
+                        }
+
+                        // Corrector ortográfico: palabras dudosas y sugerencias.
+                        if root.dudosas.length > 0: HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Text {
+                                text: "Ortografía:";
+                                color: #5b6b7f;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+
+                            for d in root.dudosas: HorizontalLayout {
+                                spacing: 3px;
+                                Text {
+                                    text: d.palabra;
+                                    color: #d13438;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+
+                                for s in d.sugerencias: Ficha {
+                                    texto: s;
+                                    clicked => {
+                                        root.reemplazar(d.palabra, s);
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: root.enviando-como;
+                            color: #8a97a8;
+                            font-size: 11px;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 1px;
+                    background: #c9d8ec;
+                }
+
+                // Columna de imágenes (132 px).
+                VerticalLayout {
+                    width: 132px;
+                    padding: 10px;
+                    spacing: 10px;
+                    Avatar {
+                        iniciales: root.iniciales-contacto;
+                        fondo: root.fondo-contacto;
+                        tinta: root.tinta-contacto;
+                        // Presencia aún desconocida (§5): anillo gris.
+                        estado: #9aa6b3;
+                    }
+
+                    Rectangle { }
+
+                    Avatar {
+                        iniciales: root.iniciales-propias;
+                        fondo: #cfe2f7;
+                        tinta: #1a4a7a;
+                    }
+                }
+            }
+        }
+    }
+
+    public function enfocar-entrada() {
+        entrada.focus();
+    }
+
+    // Sin foco, el cursor no parpadea: así las ventanas que no están activas no se redibujan.
+    public function soltar-foco() {
+        entrada.clear-focus();
+    }
+}

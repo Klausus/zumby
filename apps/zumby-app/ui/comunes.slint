@@ -1,0 +1,75 @@
+// Piezas compartidas por las ventanas de Zumby (estilo de docs/mockup).
+
+export component BotonVentana inherits Rectangle {
+    in property <string> icono;
+    out property <bool> encima: zona.has-hover;
+    callback clicked();
+    width: 30px;
+    height: 22px;
+    border-radius: 4px;
+    background: zona.has-hover ? #c7d9ef : transparent;
+    Path {
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: root.icono;
+        stroke: #2c4a6e;
+        stroke-width: 1.4px;
+        fill: transparent;
+    }
+
+    zona := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Etiqueta de cuenta (WA·P, TG…).
+export component Etiqueta inherits Rectangle {
+    in property <string> texto;
+    in property <color> fondo;
+    visible: root.texto != "";
+    background: root.fondo;
+    border-radius: 3px;
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        padding-top: 1px;
+        padding-bottom: 1px;
+        Text {
+            text: root.texto;
+            color: #ffffff;
+            font-size: 10px;
+            font-weight: 700;
+        }
+    }
+}
+
+// Avatar: cuadrado redondeado con un marco en degradado del color del estado (§5).
+export component Avatar inherits Rectangle {
+    in property <string> iniciales;
+    in property <color> fondo;
+    in property <color> tinta;
+    in property <color> estado: #2f9e44;
+    in property <length> tamano: 112px;
+    width: root.tamano;
+    height: root.tamano;
+    border-radius: root.tamano * 0.11;
+    background: @linear-gradient(135deg, root.estado 0%, root.estado.darker(30%) 100%);
+    Rectangle {
+        x: root.tamano * 0.045;
+        y: root.tamano * 0.045;
+        width: parent.width - root.tamano * 0.09;
+        height: parent.height - root.tamano * 0.09;
+        border-radius: root.tamano * 0.07;
+        background: root.fondo;
+        Text {
+            text: root.iniciales;
+            color: root.tinta;
+            font-size: root.tamano * 0.3;
+            font-weight: 600;
+        }
+    }
+}
