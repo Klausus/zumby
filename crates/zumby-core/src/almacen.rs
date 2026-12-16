@@ -17,7 +17,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::clave::Clave;
-use zumby_protocol::{ChatKind, ChatMessage, ChatSummary, MessageContent};
+use zumby_protocol::{ChatKind, ChatMessage, ChatSummary, Encryption, MessageContent};
 
 #[derive(Debug, thiserror::Error)]
 pub enum AlmacenError {
@@ -34,7 +34,8 @@ pub enum AlmacenError {
 }
 
 /// Migraciones, en orden. La versión de la base es `PRAGMA user_version` (= cuántas se han aplicado).
-const MIGRACIONES: &[&str] = &[r"
+const MIGRACIONES: &[&str] = &[
+    r"
     CREATE TABLE chats (
         id              TEXT PRIMARY KEY,
         titulo          TEXT NOT NULL,
@@ -79,7 +80,12 @@ const MIGRACIONES: &[&str] = &[r"
         INSERT INTO mensajes_fts (mensajes_fts, rowid, texto) VALUES ('delete', old.orden, old.texto);
         INSERT INTO mensajes_fts (rowid, texto) VALUES (new.orden, new.texto);
     END;
-"];
+",
+    r"
+    -- Cifrado del chat: 'e2e', 'servidor' o NULL (no se sabe).
+    ALTER TABLE chats ADD COLUMN cifrado TEXT;
+",
+];
 
 /// Un mensaje guardado, con lo que añade el core.
 #[derive(Debug, Clone, PartialEq)]
@@ -164,11 +170,12 @@ impl Almacen {
         let tx = self.db.transaction()?;
         {
             let mut sentencia = tx.prepare_cached(
-                "INSERT INTO chats (id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO chats (id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad, cifrado)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT (id) DO UPDATE SET titulo = ?2, tipo = ?3, no_leidos = ?4,
                      ultimo_mensaje = coalesce(?5, ultimo_mensaje),
-                     ultima_actividad = max(coalesce(?6, 0), coalesce(ultima_actividad, 0))",
+                     ultima_actividad = max(coalesce(?6, 0), coalesce(ultima_actividad, 0)),
+                     cifrado = coalesce(?7, cifrado)",
             )?;
             for c in chats {
                 sentencia.execute(params![
@@ -177,7 +184,8 @@ impl Almacen {
                     tipo_a_texto(c.kind),
                     c.unread,
                     c.last_message,
-                    c.last_activity
+                    c.last_activity,
+                    c.encryption.map(cifrado_a_texto)
                 ])?;
             }
         }
@@ -188,7 +196,7 @@ impl Almacen {
     /// Los chats, del más reciente al más antiguo.
     pub fn chats(&self) -> Result<Vec<ChatSummary>, AlmacenError> {
         let mut sentencia = self.db.prepare_cached(
-            "SELECT id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad FROM chats
+            "SELECT id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad, cifrado FROM chats
              ORDER BY ultima_actividad IS NULL, ultima_actividad DESC, titulo",
         )?;
         let filas = sentencia.query_map([], |f| {
@@ -199,6 +207,7 @@ impl Almacen {
                 unread: f.get(3)?,
                 last_message: f.get(4)?,
                 last_activity: f.get(5)?,
+                encryption: f.get::<_, Option<String>>(6)?.as_deref().and_then(texto_a_cifrado),
             })
         })?;
         Ok(filas.collect::<Result<_, _>>()?)
@@ -474,6 +483,21 @@ fn vista_previa(contenido: &MessageContent) -> String {
     completo.chars().take(100).collect()
 }
 
+fn cifrado_a_texto(cifrado: Encryption) -> &'static str {
+    match cifrado {
+        Encryption::EndToEnd => "e2e",
+        Encryption::ClientServer => "servidor",
+    }
+}
+
+fn texto_a_cifrado(texto: &str) -> Option<Encryption> {
+    match texto {
+        "e2e" => Some(Encryption::EndToEnd),
+        "servidor" => Some(Encryption::ClientServer),
+        _ => None,
+    }
+}
+
 fn tipo_a_texto(tipo: ChatKind) -> &'static str {
     match tipo {
         ChatKind::Direct => "direct",
@@ -520,11 +544,28 @@ mod tests {
             unread: 0,
             last_message: None,
             last_activity: None,
+            encryption: None,
         }
     }
 
     fn ids(pagina: &[MensajeGuardado]) -> Vec<&str> {
         pagina.iter().map(|m| m.mensaje.id.as_str()).collect()
+    }
+
+    #[test]
+    fn el_cifrado_se_guarda_y_no_se_pierde() {
+        let mut a = Almacen::en_memoria().unwrap();
+        let mut c = chat("1", "Ana");
+        c.encryption = Some(Encryption::EndToEnd);
+        a.guardar_chats(&[c]).unwrap();
+        assert_eq!(a.chat("1").unwrap().unwrap().encryption, Some(Encryption::EndToEnd));
+        // Un aviso sin el dato no borra lo que se sabía.
+        a.guardar_chats(&[chat("1", "Ana")]).unwrap();
+        assert_eq!(a.chat("1").unwrap().unwrap().encryption, Some(Encryption::EndToEnd));
+        let mut c = chat("1", "Ana");
+        c.encryption = Some(Encryption::ClientServer);
+        a.guardar_chats(&[c]).unwrap();
+        assert_eq!(a.chat("1").unwrap().unwrap().encryption, Some(Encryption::ClientServer));
     }
 
     #[test]

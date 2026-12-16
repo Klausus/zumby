@@ -214,6 +214,20 @@ pub struct ChatSummary {
     /// Segundos desde la época Unix.
     #[serde(default)]
     pub last_activity: Option<i64>,
+    /// Cómo va cifrado el chat. `None`: el módulo no lo sabe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<Encryption>,
+}
+
+/// Cifrado de un chat (CLAUDE.md §5: se muestra en el pie de la conversación).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Encryption {
+    /// Solo los participantes pueden leer los mensajes (WhatsApp, Signal, chats secretos de Telegram).
+    EndToEnd,
+    /// Cifrado entre tu dispositivo y el servidor: el servicio puede leer los mensajes
+    /// (chats normales y grupos de Telegram).
+    ClientServer,
 }
 
 // ───────────────────────────── Mensajes ─────────────────────────────

@@ -37,6 +37,7 @@ fn main() {
             unread: 0,
             last_message: None,
             last_activity: None,
+            encryption: None,
         })
         .collect();
     a.guardar_chats(&lista).unwrap();

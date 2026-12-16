@@ -521,9 +521,14 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - Faltan el modo lite y los ajustes (sus botones irán junto al de la persona), y la presencia real.
    - **Ventana de conversación y de grupo (16/12/2026):** como `Conversacion.dc.html` y `ConversacionGrupo.dc.html`:
      - Cabecera con el nombre, la etiqueta de la cuenta y, debajo, la bio del contacto o «6 participantes · Laura, Pedro, Sergio, Marta y 2 más». En los grupos, botón «Participantes» con la lista completa.
+     - **Grupos grandes (decidido el 16/12/2026):** los nombres solo se muestran si el grupo tiene **50 participantes o menos** y la lista llega entera. Si no, solo el total («25.227 participantes»), sin botón ni nombres: unos pocos nombres de miles no dicen nada. Telegram ni siquiera pide los miembros de los supergrupos de más de 50.
      - Separador de día («Hoy», «Ayer», «lunes, 14 de diciembre»); la cabecera de cada mensaje lleva solo la hora. En los grupos, el nombre en negrita y con el color de cada participante.
      - «Laura y Pedro están escribiendo...» con varios a la vez.
-     - Cuadro de escribir con barra (Zumbido y «Enviando como…»), botón Enviar en degradado y pie «Vía …».
+     - Cuadro de escribir con barra (Zumbido y «Enviando como…») y botón Enviar en degradado.
+     - **Cifrado en el pie (decidido el 16/12/2026): cada conversación dice si va cifrada de extremo a extremo, en cualquier servicio.** Candado cerrado y «Vía Telegram · cifrado de extremo a extremo», o candado abierto en ámbar y «Vía Telegram · sin cifrado de extremo a extremo: Telegram puede leer los mensajes». `ChatSummary.encryption` (`end_to_end`, `client_server` o sin dato), guardado en la tabla `chats` (columna `cifrado`, migración 2).
+       - **Telegram:** solo los **chats secretos** son de extremo a extremo; los chats normales, los grupos y los canales van cifrados solo hasta sus servidores (MTProto). Los chats secretos son de un solo dispositivo: los creados en el móvil no llegan a Zumby.
+       - **WhatsApp:** de extremo a extremo (protocolo de Signal), salvo los canales y los chats con empresas que usan el servicio en la nube de Meta (la app oficial lo avisa); el módulo tendrá que marcarlos.
+       - **Signal:** siempre de extremo a extremo.
      - Columna de imágenes con degradado: el contacto (100 px) o el grupo y sus 6 primeros participantes, y la tuya abajo (72 px).
      - **Protocolo:** método `get_chat_info {chat_id}` → `ChatInfo` (total de participantes, unos cuantos con `is_self`, descripción). Telegram: grupo básico entero; supergrupo, los 50 más recientes (en los grupos que ocultan a sus miembros llegan menos); de un contacto, su bio. Probado con la cuenta real (~0,1 s). No se guarda: se pide al abrir la ventana.
 4. **Módulo WhatsApp** (cuando haya un número secundario): QR, guardar el history sync inicial, lista de chats, enviar y recibir texto.

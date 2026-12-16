@@ -202,6 +202,7 @@ mod tests {
             unread,
             last_message: Some("hola".into()),
             last_activity: None,
+            encryption: None,
         }
     }
 

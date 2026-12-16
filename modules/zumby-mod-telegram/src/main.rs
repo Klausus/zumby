@@ -22,7 +22,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use zumby_protocol::{
     self as proto, Capabilities, ChatInfo, ChatKind, ChatMemberInfo, ChatSummary, CheckPasswordParams,
-    DownloadFileParams, DownloadFileResult, GetChatInfoParams, GetHistoryParams, HelloParams, HelloResult,
+    DownloadFileParams, DownloadFileResult, Encryption, GetChatInfoParams, GetHistoryParams, HelloParams, HelloResult,
     LoggedInEvent, MarkReadParams, Message, MessageDeletedEvent, MessageEditedEvent, Notification, PROTOCOL_VERSION,
     PasswordNeededEvent, QrCodeEvent, Response, RpcError, SendTextParams, TypingEvent, events, methods,
 };
@@ -59,6 +59,8 @@ struct Chat {
     ultimo: Option<(String, i64, i64)>,
     /// Posición en la lista principal (0: no está).
     orden: i64,
+    /// Chat secreto: el único cifrado de extremo a extremo en Telegram.
+    secreto: bool,
 }
 
 #[derive(Default)]
@@ -311,6 +313,9 @@ fn resumen(id: i64, c: &Chat) -> ChatSummary {
         unread: c.no_leidos.max(0) as u32,
         last_message: c.ultimo.as_ref().map(|u| u.0.clone()),
         last_activity: c.ultimo.as_ref().map(|u| u.1),
+        // Telegram solo cifra de extremo a extremo los chats secretos; el resto (también los
+        // grupos y canales) va cifrado hasta sus servidores.
+        encryption: Some(if c.secreto { Encryption::EndToEnd } else { Encryption::ClientServer }),
     }
 }
 
@@ -398,8 +403,9 @@ async fn info_chat(m: &Arc<Modulo>, chat: i64) -> Result<ChatInfo, RpcError> {
             let enums::Supergroup::Supergroup(s) =
                 functions::get_supergroup(g.supergroup_id, m.cliente).await.map_err(error_td)?;
             info.member_count = u32::try_from(s.member_count).ok().filter(|n| *n > 0);
-            // En los canales y en algunos grupos la lista no se puede ver: se deja vacía.
-            if g.is_channel {
+            // En los canales y en algunos grupos la lista no se puede ver: se deja vacía. En los
+            // grandes no se pide: la app solo muestra el total.
+            if g.is_channel || s.member_count > PARTICIPANTES {
                 Vec::new()
             } else {
                 match functions::get_supergroup_members(
@@ -481,6 +487,7 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
                 enums::ChatType::Supergroup(_) => ChatKind::Group,
             };
             let chat = Chat {
+                secreto: matches!(c.r#type, enums::ChatType::Secret(_)),
                 titulo: c.title,
                 tipo,
                 no_leidos: c.unread_count,

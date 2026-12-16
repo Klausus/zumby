@@ -24,7 +24,7 @@ use slint::{
 };
 use zumby_core::almacen::MensajeGuardado;
 use zumby_core::protocolo::{
-    ChatInfo, ChatKind, ChatMessage, ChatSummary, FormattedText, MediaFile, MessageContent, TypingEvent,
+    ChatInfo, ChatKind, ChatMessage, ChatSummary, Encryption, FormattedText, MediaFile, MessageContent, TypingEvent,
 };
 use zumby_core::zumbido::es_zumbido;
 
@@ -44,6 +44,8 @@ const ESPERA_ZUMBIDO: i32 = 10;
 /// Si no llega el "ha dejado de escribir", el aviso se quita solo.
 /// Participantes que caben en la columna de imágenes; el resto, en "Participantes".
 const EN_COLUMNA: usize = 6;
+/// Grupos de hasta este tamaño muestran a sus participantes; los más grandes, solo el total.
+const MAX_LISTA: usize = 50;
 const ESCRIBIENDO_MAXIMO: Duration = Duration::from_secs(6);
 
 /// Colores de nombre de los participantes de un grupo (sacados de los mockups).
@@ -158,8 +160,9 @@ impl Conversacion {
         ventana.set_titulo(crate::texto::una_linea(&chat.title).into());
         ventana.set_subtitulo(subtitulo(chat.kind).into());
         ventana.set_grupo(chat.kind == ChatKind::Group);
-        // TODO: cifrado de extremo a extremo en WhatsApp y Signal (y en los chats secretos de Telegram).
-        ventana.set_pie(format!("Vía {}", crate::nombre_cuenta(cuenta)).into());
+        let (pie, cifrado) = pie(&crate::nombre_cuenta(cuenta), crate::cuentas::servicio(cuenta), chat.encryption);
+        ventana.set_pie(pie.into());
+        ventana.set_cifrado(cifrado);
         let (etiqueta, color) = crate::etiqueta_cuenta(cuenta);
         ventana.set_etiqueta(etiqueta.into());
         ventana.set_color_etiqueta(color);
@@ -498,9 +501,18 @@ impl Conversacion {
             }
             return;
         }
+        let recibidos = info.members.len() as u32;
+        let total = info.member_count.unwrap_or(recibidos).max(recibidos);
+        // En un grupo grande (o si el servicio no da la lista entera) solo se muestra el total:
+        // unos pocos nombres de miles no dicen nada.
+        if recibidos < total || total as usize > MAX_LISTA {
+            let texto = format!("{} participantes", miles(total));
+            self.ventana.set_subtitulo(texto.as_str().into());
+            self.ventana.set_total_participantes(texto.into());
+            return;
+        }
         let otros: Vec<&str> = info.members.iter().filter(|m| !m.is_self).map(|m| m.name.as_str()).collect();
-        let total = info.member_count.unwrap_or(info.members.len() as u32);
-        let (subtitulo, mas) = resumen_participantes(total, &otros);
+        let (subtitulo, mas) = resumen_participantes(&otros);
         self.ventana.set_subtitulo(subtitulo.into());
         let filas: Vec<InfoParticipante> = otros
             .iter()
@@ -1150,26 +1162,53 @@ fn texto_escribiendo(nombres: &[&str]) -> String {
     }
 }
 
-/// Subtítulo de un grupo ("6 participantes · Laura, Pedro, Sergio, Marta y 2 más") y la línea
-/// "y 2 más" de la columna de imágenes (que muestra 6).
-fn resumen_participantes(total: u32, otros: &[&str]) -> (String, String) {
+/// Subtítulo de un grupo pequeño con todos sus participantes (`otros`: todos menos tú):
+/// "6 participantes · Laura, Pedro, Sergio, Marta y 1 más", y la línea "y 2 más" de la columna
+/// de imágenes (que muestra 6).
+fn resumen_participantes(otros: &[&str]) -> (String, String) {
     const EN_SUBTITULO: usize = 4;
     let primeros: Vec<&str> =
         otros.iter().take(EN_SUBTITULO).map(|n| n.split_whitespace().next().unwrap_or(n)).collect();
-    // Los que no se nombran: del total (que te incluye) se quitan los nombrados y tú.
-    let total = total.max(otros.len() as u32 + 1);
-    let sin_nombrar = (total as usize).saturating_sub(primeros.len() + 1);
-    let mut subtitulo = format!("{total} participantes");
+    let mut subtitulo =
+        if otros.is_empty() { "1 participante".to_string() } else { format!("{} participantes", otros.len() + 1) };
     if !primeros.is_empty() {
         subtitulo.push_str(" · ");
         subtitulo.push_str(&primeros.join(", "));
-        if sin_nombrar > 0 {
-            subtitulo.push_str(&format!(" y {sin_nombrar} más"));
+        if otros.len() > primeros.len() {
+            subtitulo.push_str(&format!(" y {} más", otros.len() - primeros.len()));
         }
     }
-    let fuera_columna = (total as usize).saturating_sub(otros.len().min(EN_COLUMNA) + 1);
-    let mas = if fuera_columna > 0 { format!("y {fuera_columna} más") } else { String::new() };
+    let mas = if otros.len() > EN_COLUMNA { format!("y {} más", otros.len() - EN_COLUMNA) } else { String::new() };
     (subtitulo, mas)
+}
+
+/// "2071", "25.227" (en español, el punto de miles a partir de cinco cifras).
+fn miles(n: u32) -> String {
+    let cifras = n.to_string();
+    if cifras.len() < 5 {
+        return cifras;
+    }
+    let mut texto = String::new();
+    for (i, c) in cifras.chars().enumerate() {
+        if i > 0 && (cifras.len() - i).is_multiple_of(3) {
+            texto.push('.');
+        }
+        texto.push(c);
+    }
+    texto
+}
+
+/// Pie de la conversación y su candado (0: no se sabe; 1: de extremo a extremo; 2: hasta el
+/// servidor). Saber si un chat va cifrado de extremo a extremo importa en cualquier servicio.
+fn pie(cuenta: &str, servicio: &str, cifrado: Option<Encryption>) -> (String, i32) {
+    // TODO(i18n): con Fluent (§9).
+    match cifrado {
+        Some(Encryption::EndToEnd) => (format!("Vía {cuenta} · cifrado de extremo a extremo"), 1),
+        Some(Encryption::ClientServer) => {
+            (format!("Vía {cuenta} · sin cifrado de extremo a extremo: {servicio} puede leer los mensajes"), 2)
+        }
+        None => (format!("Vía {cuenta}"), 0),
+    }
 }
 
 fn subtitulo(tipo: ChatKind) -> &'static str {
@@ -1431,13 +1470,23 @@ mod tests {
         // Como en el mockup: 6 participantes (tú incluido), se nombran 4.
         let otros = ["Laura Martín", "Pedro Sanz", "Sergio Vidal", "Marta Ruiz", "Eva Gil"];
         assert_eq!(
-            resumen_participantes(6, &otros),
+            resumen_participantes(&otros),
             ("6 participantes · Laura, Pedro, Sergio, Marta y 1 más".into(), String::new())
         );
-        // Grupo grande: solo llegan algunos.
-        let (subtitulo, mas) = resumen_participantes(120, &otros[..2]);
-        assert_eq!(subtitulo, "120 participantes · Laura, Pedro y 117 más");
-        assert_eq!(mas, "y 117 más");
+        let diez = ["A", "B", "C", "D", "E", "F", "G", "H", "I"];
+        assert_eq!(resumen_participantes(&diez), ("10 participantes · A, B, C, D y 5 más".into(), "y 3 más".into()));
+        assert_eq!(resumen_participantes(&[]).0, "1 participante");
+
+        assert_eq!(miles(2071), "2071");
+        assert_eq!(miles(25227), "25.227");
+        assert_eq!(miles(1234567), "1.234.567");
+
+        assert_eq!(pie("Telegram", "Telegram", Some(Encryption::EndToEnd)).1, 1);
+        assert_eq!(
+            pie("Telegram 2", "Telegram", Some(Encryption::ClientServer)).0,
+            "Vía Telegram 2 · sin cifrado de extremo a extremo: Telegram puede leer los mensajes"
+        );
+        assert_eq!(pie("Telegram", "Telegram", None), ("Vía Telegram".into(), 0));
     }
 
     #[test]

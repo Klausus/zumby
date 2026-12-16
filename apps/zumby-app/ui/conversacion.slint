@@ -561,9 +561,11 @@ export component VentanaConversacion inherits Window {
     in property <[InfoParticipante]> en-columna;
     // "y 2 más".
     in property <string> mas-participantes;
-    // Pie: "Vía Telegram", y si es cifrado de extremo a extremo.
+    // Grupo grande: solo el total ("2.071 participantes"), sin nombres.
+    in property <string> total-participantes;
+    // Pie: "Vía Telegram · …" y el cifrado (0: no se sabe; 1: de extremo a extremo; 2: hasta el servidor).
     in property <string> pie;
-    in property <bool> cifrado;
+    in property <int> cifrado;
 
     in property <[Mensaje]> mensajes;
     in property <[Dudosa]> dudosas;
@@ -937,6 +939,13 @@ export component VentanaConversacion inherits Window {
                                     fondo: p.fondo;
                                     tinta: p.tinta;
                                 }
+                                if root.en-columna.length == 0 && root.total-participantes != "": Text {
+                                    text: root.total-participantes;
+                                    color: Estilo.secundario;
+                                    font-size: 11px;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
                                 if root.mas-participantes != "": Text {
                                     text: root.mas-participantes;
                                     color: Estilo.secundario-2;
@@ -1048,20 +1057,23 @@ export component VentanaConversacion inherits Window {
                     padding-left: 14px;
                     spacing: 6px;
                     alignment: start;
-                    if root.cifrado: Path {
+                    // Candado cerrado (de extremo a extremo) o abierto (hasta el servidor).
+                    if root.cifrado != 0: Path {
                         width: 12px;
                         height: 12px;
                         y: (parent.height - self.height) / 2;
                         viewbox-width: 12;
                         viewbox-height: 12;
-                        commands: "M 2.5 5.5 L 9.5 5.5 L 9.5 10.5 L 2.5 10.5 Z M 4 5.5 L 4 4 A 2 2 0 0 1 8 4 L 8 5.5";
-                        stroke: Estilo.secundario;
+                        commands: root.cifrado == 1
+                            ? "M 2.5 5.5 L 9.5 5.5 L 9.5 10.5 L 2.5 10.5 Z M 4 5.5 L 4 4 A 2 2 0 0 1 8 4 L 8 5.5"
+                            : "M 2.5 5.5 L 9.5 5.5 L 9.5 10.5 L 2.5 10.5 Z M 4 5.5 L 4 4 A 2 2 0 0 1 8 4 L 8 3";
+                        stroke: root.cifrado == 1 ? Estilo.secundario : #8a5200;
                         stroke-width: 1.1px;
                         fill: transparent;
                     }
                     Text {
                         text: root.pie;
-                        color: Estilo.secundario;
+                        color: root.cifrado == 2 ? #8a5200 : Estilo.secundario;
                         font-size: 11px;
                         vertical-alignment: center;
                     }

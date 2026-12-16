@@ -144,6 +144,12 @@ pub fn chats() -> Vec<ChatSummary> {
                 unread: no_leidos,
                 last_message: Some(ultimo.content.text().chars().take(100).collect()),
                 last_activity: Some(ultimo.date),
+                // Para ver los dos pies: los chats individuales, de extremo a extremo.
+                encryption: Some(if tipo == ChatKind::Direct {
+                    zumby_protocol::Encryption::EndToEnd
+                } else {
+                    zumby_protocol::Encryption::ClientServer
+                }),
             }
         })
         .collect()
