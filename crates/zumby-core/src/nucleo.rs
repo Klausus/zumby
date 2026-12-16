@@ -20,9 +20,10 @@ use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use zumby_protocol::{
-    ChatInfo, ChatMessage, ChatSummary, CheckPasswordParams, DownloadFileParams, DownloadFileResult, FormattedText,
-    GetChatInfoParams, GetHistoryParams, LoggedInEvent, LoginParams, MarkReadParams, MessageDeletedEvent,
-    MessageEditedEvent, Notification, PasswordNeededEvent, QrCodeEvent, SendTextParams, TypingEvent, events, methods,
+    ChatInfo, ChatMessage, ChatSummary, CheckCodeParams, CheckPasswordParams, CodeNeededEvent, DownloadFileParams,
+    DownloadFileResult, FormattedText, GetChatInfoParams, GetHistoryParams, LoggedInEvent, LoginParams, MarkReadParams,
+    MessageDeletedEvent, MessageEditedEvent, Notification, PasswordNeededEvent, QrCodeEvent, SendTextParams,
+    TypingEvent, events, methods,
 };
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
@@ -143,6 +144,10 @@ pub enum EstadoLogin {
         pista: Option<String>,
         reintento: bool,
     },
+    /// Vinculando con el número: hay que mandar el código ([`Nucleo::enviar_codigo`]).
+    Codigo(CodeNeededEvent),
+    /// Falló un paso de la vinculación (número no válido, código caducado, demasiados intentos…).
+    Error(String),
     Vinculada {
         nombre: String,
     },
@@ -445,9 +450,36 @@ impl Nucleo {
         let interno = self.interno.clone();
         let id = cuenta.to_string();
         self.en_segundo_plano(cuenta, async move {
-            let params = LoginParams { method: Some("qr".into()) };
+            let params = LoginParams { method: Some("qr".into()), phone_number: None };
             interno.cuenta(&id)?.cuenta.llamar(methods::LOGIN, json!(params)).await?;
             Ok(())
+        });
+    }
+
+    /// Vincula con el número de teléfono en lugar del QR (llegará `EstadoLogin::Codigo`).
+    pub fn vincular_con_numero(&self, cuenta: &str, numero: String) {
+        let params = LoginParams { method: Some("phone".into()), phone_number: Some(numero) };
+        self.paso_de_login(cuenta, methods::LOGIN, json!(params));
+    }
+
+    /// El código recibido al vincular con el número.
+    pub fn enviar_codigo(&self, cuenta: &str, codigo: String) {
+        self.paso_de_login(cuenta, methods::CHECK_CODE, json!(CheckCodeParams { code: codigo }));
+    }
+
+    /// Un paso de la vinculación: si falla, el error va a la ventana de vincular.
+    fn paso_de_login(&self, cuenta: &str, metodo: &'static str, params: Value) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let id = cuenta.to_string();
+        runtime.spawn(async move {
+            let resultado = match interno.cuenta(&id) {
+                Ok(viva) => viva.cuenta.llamar(metodo, params).await.map(|_| ()).map_err(NucleoError::from),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = resultado {
+                (interno.avisar)(Aviso::Login { cuenta: id, estado: EstadoLogin::Error(e.to_string()) });
+            }
         });
     }
 
@@ -558,6 +590,10 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
         events::QR_CODE => {
             let evento: QrCodeEvent = serde_json::from_value(params).map_err(json)?;
             login(EstadoLogin::Qr(evento.data));
+        }
+        events::CODE_NEEDED => {
+            let evento: CodeNeededEvent = serde_json::from_value(params).map_err(json)?;
+            login(EstadoLogin::Codigo(evento));
         }
         events::PASSWORD_NEEDED => {
             let evento: PasswordNeededEvent = serde_json::from_value(params).map_err(json)?;

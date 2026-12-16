@@ -160,3 +160,47 @@ fn pausar_y_cerrar_sesion() {
     assert!(matches!(fin, Aviso::SesionCerrada { en_servicio: true, .. }));
     assert!(!carpeta_cuenta.exists(), "sus datos se borran");
 }
+
+#[test]
+fn vincular_con_numero_codigo_y_contrasena() {
+    use zumby_core::nucleo::EstadoLogin;
+    let datos = carpeta("vincular");
+    let clave = Clave::generar().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let login = |a: &Aviso| matches!(a, Aviso::Login { .. });
+    let estado = |a: Aviso| match a {
+        Aviso::Login { estado, .. } => estado,
+        _ => unreachable!(),
+    };
+    let nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&["--sin-vincular"])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+
+    assert_eq!(estado(esperar(&rx, login)), EstadoLogin::SinVincular);
+    nucleo.vincular("fake-1");
+    assert!(matches!(estado(esperar(&rx, login)), EstadoLogin::Qr(q) if q.starts_with("zumby-fake://")));
+
+    // Un número sin prefijo no vale; con él llega el código. Acaba en 0: pide contraseña.
+    nucleo.vincular_con_numero("fake-1", "600 000 000".into());
+    assert!(matches!(estado(esperar(&rx, login)), EstadoLogin::Error(e) if e.contains("PHONE_NUMBER_INVALID")));
+    nucleo.vincular_con_numero("fake-1", "+34 600 000 000".into());
+    let EstadoLogin::Codigo(c) = estado(esperar(&rx, login)) else { panic!("se esperaba el código") };
+    assert_eq!((c.phone_number.as_str(), c.delivery.as_str(), c.length), ("+34600000000", "app", Some(5)));
+    nucleo.enviar_codigo("fake-1", "11111".into());
+    assert!(matches!(estado(esperar(&rx, login)), EstadoLogin::Error(e) if e.contains("PHONE_CODE_INVALID")));
+    nucleo.enviar_codigo("fake-1", "12345".into());
+    assert!(matches!(estado(esperar(&rx, login)), EstadoLogin::Contrasena { reintento: false, .. }));
+    nucleo.enviar_contrasena("fake-1", "zumby".into());
+    assert!(matches!(estado(esperar(&rx, login)), EstadoLogin::Vinculada { nombre } if nombre == "Joan"));
+    drop(nucleo);
+
+    // Ya vinculada: al volver a arrancar no pide nada.
+    let (tx, rx) = mpsc::channel();
+    let _nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&["--sin-vincular"])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+    assert!(matches!(estado(esperar(&rx, login)), EstadoLogin::Vinculada { .. }));
+    let _ = std::fs::remove_dir_all(&datos);
+}

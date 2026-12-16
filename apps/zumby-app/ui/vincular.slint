@@ -1,25 +1,104 @@
-// Vincular una cuenta con el QR (provisional; el diseño final es docs/mockup/VincularCuenta.dc.html,
-// fase 3).
+// Añadir (o volver a vincular) una cuenta, como docs/mockup/VincularCuenta.dc.html: servicio,
+// nombre de la cuenta y QR; o, con «Usar número», el número de teléfono y el código. Si la cuenta
+// tiene verificación en dos pasos, al final se pide la contraseña.
 
-import { Button, LineEdit, Palette } from "std-widgets.slint";
-import { BarraTitulo, MarcoVentana } from "comunes.slint";
+import { LineEdit, Palette } from "std-widgets.slint";
+import { BarraTitulo, BotonPrincipal, BotonSecundario, Estilo, MarcoVentana } from "comunes.slint";
+
+export struct PestanaServicio {
+    clave: string,
+    nombre: string,
+    disponible: bool,
+}
+
+// Un texto que se pulsa como un enlace.
+component Enlace inherits Text {
+    callback pulsado();
+    font-size: 12px;
+    font-weight: 600;
+    color: zona.has-hover ? #123f7d : #1f5fb8;
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.pulsado();
+        }
+    }
+}
+
+component Pestanas inherits Rectangle {
+    in property <[PestanaServicio]> pestanas;
+    in property <string> elegida;
+    // Se puede cambiar de servicio (solo al añadir una cuenta nueva).
+    in property <bool> se-puede-cambiar: true;
+    callback elegir(string);
+    height: 32px;
+    border-width: 1px;
+    border-color: Estilo.borde-control;
+    border-radius: 6px;
+    clip: true;
+    HorizontalLayout {
+        padding: 1px;
+        for p[i] in root.pestanas: HorizontalLayout {
+            if i > 0: Rectangle {
+                width: 1px;
+                background: Estilo.borde-control;
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                background: p.clave == root.elegida ? Estilo.acento : p.disponible ? #ffffff : #f3f5f8;
+                Text {
+                    text: p.disponible ? p.nombre : p.nombre + " (pronto)";
+                    font-size: 12px;
+                    font-weight: p.clave == root.elegida ? 600 : 400;
+                    color: p.clave == root.elegida ? #ffffff : p.disponible ? Estilo.icono : Estilo.secundario-2;
+                }
+
+                TouchArea {
+                    enabled: p.disponible && root.se-puede-cambiar && p.clave != root.elegida;
+                    mouse-cursor: self.enabled ? pointer : default;
+                    clicked => {
+                        root.elegir(p.clave);
+                    }
+                }
+            }
+        }
+    }
+}
 
 export component VentanaVincular inherits Window {
-    title: "Zumby · Vincular " + root.servicio;
-    width: 420px;
-    height: 560px;
+    title: "Zumby · Añadir cuenta";
+    width: 440px;
+    height: 600px;
     no-frame: true;
     background: transparent;
     default-font-family: "Segoe UI";
     default-font-size: 13px;
 
-    in property <string> servicio: "Telegram";
+    in property <[PestanaServicio]> pestanas;
+    in property <string> servicio: "telegram";
+    in property <string> nombre-servicio: "Telegram";
+    // Cuenta nueva (si no, se está volviendo a vincular una que perdió la sesión).
+    in property <bool> nueva: true;
+    in-out property <string> nombre-cuenta;
+    // "qr", "numero", "codigo" o "contrasena".
+    in-out property <string> paso: "qr";
+    in property <bool> numero-disponible: true;
     in property <image> qr;
     in property <bool> hay-qr;
-    // Mensaje de estado (esperando, error…).
-    in property <string> estado: "Preparando…";
-    in property <bool> pide-contrasena;
+    // Pasos para escanear el QR, uno por línea.
+    in property <string> pasos-qr;
+    // Dónde ha llegado el código ("a la app de Telegram de tu móvil…").
+    in property <string> donde-codigo;
     in property <string> pista;
+    // Línea de estado de abajo: "espera" (ámbar), "error" (rojo) u "ok" (verde).
+    in property <string> estado: "Preparando…";
+    in property <string> tipo-estado: "espera";
+    callback elegir-servicio(string);
+    callback nombre-editado(string);
+    callback usar-numero();
+    callback usar-qr();
+    callback enviar-numero(string);
+    callback enviar-codigo(string);
     callback enviar-contrasena(string);
     callback cancelar();
     callback arrastrar();
@@ -29,118 +108,243 @@ export component VentanaVincular inherits Window {
     }
 
     MarcoVentana {
-    VerticalLayout {
-        padding: 1px;
-        BarraTitulo {
-            titulo: "Añadir cuenta de " + root.servicio;
-            minimizar: false;
-            arrastrar => {
-                root.arrastrar();
-            }
-            cerrado => {
-                root.cancelar();
-            }
-        }
-
         VerticalLayout {
-            padding: 20px;
-            spacing: 14px;
-            alignment: start;
-
-            if !root.pide-contrasena: VerticalLayout {
-                spacing: 14px;
-                HorizontalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 232px;
-                        height: 232px;
-                        border-width: 1px;
-                        border-color: #b5cbe6;
-                        border-radius: 6px;
-                        background: #ffffff;
-                        if root.hay-qr: Image {
-                            width: 216px;
-                            height: 216px;
-                            source: root.qr;
-                            image-rendering: pixelated;
-                        }
-                        if !root.hay-qr: Text {
-                            text: "Generando el código…";
-                            color: #5b6b7f;
-                        }
-                    }
+            padding: 1px;
+            BarraTitulo {
+                titulo: root.nueva ? "Añadir cuenta" : "Vincular de nuevo · " + root.nombre-servicio;
+                minimizar: false;
+                arrastrar => {
+                    root.arrastrar();
                 }
-
-                Text {
-                    text: "1. Abre Telegram en el móvil.\n2. Ve a Ajustes › Dispositivos › Vincular un dispositivo.\n3. Apunta el móvil a este código.";
-                    color: #23324a;
-                    wrap: word-wrap;
-                }
-
-                Text {
-                    text: "El código se renueva solo cada pocos segundos.";
-                    color: #5b6b7f;
-                    font-size: 12px;
-                    wrap: word-wrap;
+                cerrado => {
+                    root.cancelar();
                 }
             }
 
-            if root.pide-contrasena: VerticalLayout {
-                spacing: 10px;
-                Text {
-                    text: "Esta cuenta tiene verificación en dos pasos. Escribe tu contraseña de Telegram.";
-                    color: #23324a;
-                    wrap: word-wrap;
-                }
+            VerticalLayout {
+                padding-top: 18px;
+                padding-bottom: 18px;
+                padding-left: 22px;
+                padding-right: 22px;
+                spacing: 14px;
 
-                if root.pista != "": Text {
-                    text: "Pista: " + root.pista;
-                    color: #5b6b7f;
-                    font-size: 12px;
-                }
-
-                contrasena := LineEdit {
-                    input-type: password;
-                    placeholder-text: "Contraseña";
-                    accepted(texto) => {
-                        root.enviar-contrasena(texto);
+                Pestanas {
+                    pestanas: root.pestanas;
+                    elegida: root.servicio;
+                    se-puede-cambiar: root.nueva;
+                    elegir(clave) => {
+                        root.elegir-servicio(clave);
                     }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: "Nombre para esta cuenta";
+                        font-size: 12px;
+                        color: Estilo.secundario;
+                    }
+
+                    LineEdit {
+                        text <=> root.nombre-cuenta;
+                        placeholder-text: "Por ejemplo: Personal o Trabajo";
+                        edited(texto) => {
+                            root.nombre-editado(texto);
+                        }
+                    }
+                }
+
+                // QR
+                if root.paso == "qr": VerticalLayout {
+                    spacing: 14px;
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 222px;
+                            height: 222px;
+                            background: #ffffff;
+                            border-width: 1px;
+                            border-color: #d5e1ef;
+                            border-radius: 8px;
+                            drop-shadow-blur: 4px;
+                            drop-shadow-offset-y: 1px;
+                            drop-shadow-color: #14325a1f;
+                            if root.hay-qr: Image {
+                                width: 196px;
+                                height: 196px;
+                                source: root.qr;
+                                image-rendering: pixelated;
+                            }
+                            if !root.hay-qr: Text {
+                                text: "Generando el código…";
+                                color: Estilo.secundario-2;
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: root.pasos-qr;
+                        color: Estilo.texto;
+                        wrap: word-wrap;
+                    }
+                }
+
+                // Número de teléfono
+                if root.paso == "numero": VerticalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: "Escribe el número de teléfono de tu cuenta de " + root.nombre-servicio + ", con el prefijo del país.";
+                        color: Estilo.texto;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        numero := LineEdit {
+                            input-type: InputType.text;
+                            placeholder-text: "+34 600 000 000";
+                            accepted(texto) => {
+                                root.enviar-numero(texto);
+                            }
+                        }
+
+                        BotonPrincipal {
+                            texto: "Siguiente";
+                            clicked => {
+                                root.enviar-numero(numero.text);
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: root.nombre-servicio + " te mandará un código para comprobar que es tuyo.";
+                        font-size: 12px;
+                        color: Estilo.secundario-2;
+                        wrap: word-wrap;
+                    }
+                }
+
+                // Código
+                if root.paso == "codigo": VerticalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: "Escribe el código que te ha llegado " + root.donde-codigo + ".";
+                        color: Estilo.texto;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        codigo := LineEdit {
+                            input-type: InputType.number;
+                            placeholder-text: "Código";
+                            accepted(texto) => {
+                                root.enviar-codigo(texto);
+                            }
+                        }
+
+                        BotonPrincipal {
+                            texto: "Siguiente";
+                            clicked => {
+                                root.enviar-codigo(codigo.text);
+                            }
+                        }
+                    }
+                }
+
+                // Verificación en dos pasos
+                if root.paso == "contrasena": VerticalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: "Esta cuenta tiene verificación en dos pasos. Escribe tu contraseña de " + root.nombre-servicio + ".";
+                        color: Estilo.texto;
+                        wrap: word-wrap;
+                    }
+
+                    if root.pista != "": Text {
+                        text: "Pista: " + root.pista;
+                        color: Estilo.secundario-2;
+                        font-size: 12px;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        contrasena := LineEdit {
+                            input-type: password;
+                            placeholder-text: "Contraseña";
+                            accepted(texto) => {
+                                root.enviar-contrasena(texto);
+                            }
+                        }
+
+                        BotonPrincipal {
+                            texto: "Continuar";
+                            clicked => {
+                                root.enviar-contrasena(contrasena.text);
+                            }
+                        }
+                    }
+                }
+
+                // Estado y forma de vincular
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: root.tipo-estado == "error" ? Estilo.ocupado : root.tipo-estado == "ok" ? Estilo.disponible : Estilo.ausente;
+                        }
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.estado;
+                        font-size: 12px;
+                        color: root.tipo-estado == "error" ? #a42a25 : Estilo.secundario;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+
+                    if root.paso == "qr" && root.numero-disponible: Enlace {
+                        text: "Usar número";
+                        vertical-alignment: center;
+                        pulsado => {
+                            root.usar-numero();
+                        }
+                    }
+                    if root.paso == "codigo": Enlace {
+                        text: "Cambiar número";
+                        vertical-alignment: center;
+                        pulsado => {
+                            root.paso = "numero";
+                        }
+                    }
+                    if root.paso == "numero" || root.paso == "codigo": Enlace {
+                        text: "Usar el código QR";
+                        vertical-alignment: center;
+                        pulsado => {
+                            root.usar-qr();
+                        }
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
                 }
 
                 HorizontalLayout {
                     alignment: end;
-                    Button {
-                        text: "Continuar";
-                        primary: true;
+                    BotonSecundario {
+                        texto: "Cancelar";
                         clicked => {
-                            root.enviar-contrasena(contrasena.text);
+                            root.cancelar();
                         }
                     }
                 }
             }
-
-            Text {
-                text: root.estado;
-                color: #4f5f73;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
         }
-
-        Rectangle {
-            vertical-stretch: 1;
-        }
-
-        HorizontalLayout {
-            padding: 14px;
-            alignment: end;
-            Button {
-                text: "Cancelar";
-                clicked => {
-                    root.cancelar();
-                }
-            }
-        }
-    }
     }
 }

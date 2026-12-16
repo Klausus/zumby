@@ -105,6 +105,10 @@ impl Ajustes {
                 })
             }
         });
+        v.on_nombrar_cuenta({
+            let con = con.clone();
+            move |cuenta, texto| con(&|app| app.poner_nombre_cuenta(&cuenta, &texto))
+        });
         v.on_abrir_carpeta({
             let con = con.clone();
             move || {
@@ -329,12 +333,17 @@ fn servicios(app: &App) -> (Vec<ServicioAjustes>, u64) {
                     detalle.push_str(" · ");
                     detalle.push_str(&memoria::texto(b));
                 }
+                let alias = c.nombre.clone().unwrap_or_default();
+                if !alias.is_empty() {
+                    detalle = format!("{alias} · {detalle}");
+                }
                 // El nombre de la persona en el servicio, si ya se sabe; si no, el de la cuenta.
                 let nombre = nombres.get(&c.id).map_or_else(|| cuentas::nombre(&c.id), |n| crate::texto::una_linea(n));
                 CuentaAjustes {
                     id: c.id.as_str().into(),
                     nombre: nombre.into(),
                     detalle: detalle.into(),
+                    alias: alias.into(),
                     color: if estado == EstadoVisible::Conectada { verde } else { ambar },
                     pausada: matches!(estado, EstadoVisible::EnPausa | EstadoVisible::Pausada(_)),
                     quitar: if servicio == Servicio::Pruebas { "Quitar" } else { "Cerrar sesión" }.into(),

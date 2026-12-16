@@ -13,6 +13,7 @@ mod convertir;
 
 use std::collections::HashMap;
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -21,10 +22,11 @@ use tdlib_rs::{enums, functions, types};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use zumby_protocol::{
-    self as proto, Capabilities, ChatInfo, ChatKind, ChatMemberInfo, ChatSummary, CheckPasswordParams,
-    DownloadFileParams, DownloadFileResult, Encryption, GetChatInfoParams, GetHistoryParams, HelloParams, HelloResult,
-    LoggedInEvent, MarkReadParams, Message, MessageDeletedEvent, MessageEditedEvent, Notification, PROTOCOL_VERSION,
-    PasswordNeededEvent, QrCodeEvent, Response, RpcError, SendTextParams, TypingEvent, events, methods,
+    self as proto, Capabilities, ChatInfo, ChatKind, ChatMemberInfo, ChatSummary, CheckCodeParams, CheckPasswordParams,
+    CodeNeededEvent, DownloadFileParams, DownloadFileResult, Encryption, GetChatInfoParams, GetHistoryParams,
+    HelloParams, HelloResult, LoggedInEvent, LoginParams, MarkReadParams, Message, MessageDeletedEvent,
+    MessageEditedEvent, Notification, PROTOCOL_VERSION, PasswordNeededEvent, QrCodeEvent, Response, RpcError,
+    SendTextParams, TypingEvent, events, methods,
 };
 
 /// Chats que se cargan de la lista principal (los más recientes).
@@ -71,6 +73,9 @@ struct Estado {
     /// Se ha pedido vincular, pero TDLib aún no estaba listo para dar el QR.
     quiere_qr: bool,
     pista_contrasena: Option<String>,
+    /// Se ha pedido vincular con el número desde el QR: TDLib no deja cambiar, así que se cierra
+    /// el cliente y, en el nuevo, se manda este número. Por el canal va la respuesta a `login`.
+    telefono_pendiente: Option<(String, oneshot::Sender<Result<(), RpcError>>)>,
     yo: Option<i64>,
     /// Silencio por defecto de los chats privados, los grupos y los canales.
     silencio_ambito: [bool; 3],
@@ -86,13 +91,15 @@ struct Estado {
 
 /// Lo que llega al bucle de actualizaciones.
 enum Entrada {
-    Update(Box<enums::Update>),
+    /// Actualización y cliente de TDLib que la manda.
+    Update(Box<enums::Update>, i32),
     /// Avisa cuando se han procesado todas las actualizaciones anteriores.
     Barrera(oneshot::Sender<()>),
 }
 
 struct Modulo {
-    cliente: i32,
+    /// Cliente de TDLib en uso (cambia si se pasa del QR al número, ver `telefono_pendiente`).
+    cliente: AtomicI32,
     salida: Salida,
     estado: Mutex<Estado>,
     saludo: OnceLock<HelloParams>,
@@ -100,6 +107,10 @@ struct Modulo {
 }
 
 impl Modulo {
+    fn cliente(&self) -> i32 {
+        self.cliente.load(Ordering::SeqCst)
+    }
+
     fn estado(&self) -> MutexGuard<'_, Estado> {
         self.estado.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -117,7 +128,7 @@ impl Modulo {
 async fn main() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let m = Arc::new(Modulo {
-        cliente: tdlib_rs::create_client(),
+        cliente: AtomicI32::new(tdlib_rs::create_client()),
         salida: Salida(Arc::new(Mutex::new(io::stdout()))),
         estado: Mutex::new(Estado::default()),
         saludo: OnceLock::new(),
@@ -130,8 +141,8 @@ async fn main() {
         .name("tdlib".into())
         .spawn(move || {
             loop {
-                if let Some((update, _)) = tdlib_rs::receive()
-                    && tx.send(Entrada::Update(Box::new(update))).is_err()
+                if let Some((update, cliente)) = tdlib_rs::receive()
+                    && tx.send(Entrada::Update(Box::new(update), cliente)).is_err()
                 {
                     break;
                 }
@@ -143,7 +154,11 @@ async fn main() {
     tokio::spawn(async move {
         while let Some(entrada) = rx.recv().await {
             match entrada {
-                Entrada::Update(u) => atender_update(&actualizaciones, *u),
+                // Las del cliente anterior (tras pasar del QR al número) ya no cuentan.
+                Entrada::Update(u, cliente) if cliente == actualizaciones.cliente() => {
+                    atender_update(&actualizaciones, *u)
+                }
+                Entrada::Update(..) => {}
                 Entrada::Barrera(listo) => {
                     let _ = listo.send(());
                 }
@@ -173,7 +188,7 @@ async fn main() {
 
     // Sin stdin el core ya no está: se cierra TDLib con orden para no dejar la base a medias.
     if m.saludo.get().is_some() {
-        let _ = tokio::time::timeout(Duration::from_secs(3), functions::close(m.cliente)).await;
+        let _ = tokio::time::timeout(Duration::from_secs(3), functions::close(m.cliente())).await;
     }
     std::process::exit(0);
 }
@@ -200,7 +215,7 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
             if m.saludo.set(hola).is_ok() {
                 // La primera petición crea el cliente de TDLib, que pide sus parámetros
                 // (`authorizationStateWaitTdlibParameters`).
-                let _ = functions::set_log_verbosity_level(1, m.cliente).await;
+                let _ = functions::set_log_verbosity_level(1, m.cliente()).await;
             }
             Ok(json!(HelloResult {
                 protocol_version: PROTOCOL_VERSION,
@@ -211,9 +226,20 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
         }
         methods::GET_CAPABILITIES => Ok(json!(capacidades())),
         methods::LOGIN => {
+            let p: LoginParams = if params.is_null() { LoginParams::default() } else { parametros(params)? };
+            if p.method.as_deref() == Some("phone") {
+                let numero = p.phone_number.filter(|n| !n.trim().is_empty()).ok_or_else(|| {
+                    RpcError::new(RpcError::INVALID_PARAMS, "falta el número de teléfono".to_string())
+                })?;
+                return vincular_con_numero(m, numero).await.map(|()| Value::Null);
+            }
             let estado = m.estado().autorizacion.clone();
             match estado {
-                Some(enums::AuthorizationState::WaitPhoneNumber) => pedir_qr(m).await?,
+                Some(
+                    enums::AuthorizationState::WaitPhoneNumber
+                    | enums::AuthorizationState::WaitCode(_)
+                    | enums::AuthorizationState::WaitPassword(_),
+                ) => pedir_qr(m).await?,
                 Some(enums::AuthorizationState::WaitOtherDeviceConfirmation(c)) => {
                     m.salida.evento(events::QR_CODE, QrCodeEvent { data: c.link });
                 }
@@ -224,15 +250,20 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
         }
         methods::CHECK_PASSWORD => {
             let p: CheckPasswordParams = parametros(params)?;
-            if let Err(e) = functions::check_authentication_password(p.password, m.cliente).await {
+            if let Err(e) = functions::check_authentication_password(p.password, m.cliente()).await {
                 let hint = m.estado().pista_contrasena.clone();
                 m.salida.evento(events::PASSWORD_NEEDED, PasswordNeededEvent { hint, retry: true });
                 return Err(error_td(e));
             }
             Ok(Value::Null)
         }
+        methods::CHECK_CODE => {
+            let p: CheckCodeParams = parametros(params)?;
+            functions::check_authentication_code(p.code.trim().to_string(), m.cliente()).await.map_err(error_td)?;
+            Ok(Value::Null)
+        }
         methods::LOGOUT => {
-            functions::log_out(m.cliente).await.map_err(error_td)?;
+            functions::log_out(m.cliente()).await.map_err(error_td)?;
             Ok(Value::Null)
         }
         methods::LIST_CHATS => Ok(json!(lista_chats(m).await?)),
@@ -252,7 +283,7 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
                 None => m.estado().chats.get(&chat).and_then(|c| c.ultimo.as_ref().map(|u| u.2)),
             };
             if let Some(id) = id {
-                functions::view_messages(chat, vec![id], None, true, m.cliente).await.map_err(error_td)?;
+                functions::view_messages(chat, vec![id], None, true, m.cliente()).await.map_err(error_td)?;
             }
             Ok(Value::Null)
         }
@@ -267,7 +298,7 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
                 p.file_id.parse().map_err(|_| RpcError::new(RpcError::INVALID_PARAMS, "id de fichero no válido"))?;
             // Síncrona: TDLib contesta cuando el fichero está entero (o ya lo estaba).
             let enums::File::File(f) =
-                functions::download_file(id, 16, 0, 0, true, m.cliente).await.map_err(error_td)?;
+                functions::download_file(id, 16, 0, 0, true, m.cliente()).await.map_err(error_td)?;
             if !f.local.is_downloading_completed || f.local.path.is_empty() {
                 return Err(RpcError::new(1000, "Telegram: la descarga no se ha completado"));
             }
@@ -278,18 +309,45 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
 }
 
 fn capacidades() -> Capabilities {
-    Capabilities { qr_login: true, typing: true, ..Capabilities::default() }
+    Capabilities { qr_login: true, phone_login: true, typing: true, ..Capabilities::default() }
 }
 
 async fn pedir_qr(m: &Modulo) -> Result<(), RpcError> {
     m.estado().quiere_qr = false;
-    functions::request_qr_code_authentication(Vec::new(), m.cliente).await.map_err(error_td)
+    functions::request_qr_code_authentication(Vec::new(), m.cliente()).await.map_err(error_td)
+}
+
+/// Vincular con el número. Desde el QR, TDLib no deja: se cierra ese cliente (sin sesión no hay
+/// nada que perder) y el número se manda en el siguiente, que empieza pidiéndolo.
+async fn vincular_con_numero(m: &Arc<Modulo>, numero: String) -> Result<(), RpcError> {
+    use enums::AuthorizationState as A;
+    let estado = m.estado().autorizacion.clone();
+    match estado {
+        Some(A::WaitPhoneNumber | A::WaitCode(_) | A::WaitPassword(_)) => {
+            functions::set_authentication_phone_number(numero, None, m.cliente()).await.map_err(error_td)
+        }
+        Some(A::Ready) => {
+            tokio::spawn(avisar_vinculada(m.clone()));
+            Ok(())
+        }
+        otro => {
+            let (tx, rx) = oneshot::channel();
+            m.estado().telefono_pendiente = Some((numero, tx));
+            if matches!(otro, Some(A::WaitOtherDeviceConfirmation(_))) {
+                functions::log_out(m.cliente()).await.map_err(error_td)?;
+            }
+            match tokio::time::timeout(Duration::from_secs(30), rx).await {
+                Ok(Ok(resultado)) => resultado,
+                _ => Err(RpcError::new(RpcError::INTERNAL_ERROR, "Telegram no ha contestado".to_string())),
+            }
+        }
+    }
 }
 
 /// Carga la lista principal de chats y devuelve los más recientes.
 async fn lista_chats(m: &Arc<Modulo>) -> Result<Vec<ChatSummary>, RpcError> {
     for _ in 0..10 {
-        match functions::load_chats(Some(enums::ChatList::Main), 100, m.cliente).await {
+        match functions::load_chats(Some(enums::ChatList::Main), 100, m.cliente()).await {
             Ok(()) => {
                 m.barrera().await;
                 if m.estado().chats.values().filter(|c| c.orden > 0).count() >= MAX_CHATS {
@@ -354,7 +412,7 @@ async fn historial(m: &Arc<Modulo>, p: &GetHistoryParams) -> Result<Vec<proto::C
         }
         let faltan = (limite - mensajes.len()) as i32;
         let enums::Messages::Messages(pagina) =
-            functions::get_chat_history(chat, desde, 0, faltan, false, m.cliente).await.map_err(error_td)?;
+            functions::get_chat_history(chat, desde, 0, faltan, false, m.cliente()).await.map_err(error_td)?;
         let nuevos: Vec<types::Message> = pagina.messages.into_iter().flatten().collect();
         let Some(ultimo) = nuevos.last() else { break };
         desde = ultimo.id;
@@ -373,7 +431,7 @@ async fn enviar_texto(m: &Arc<Modulo>, p: &SendTextParams) -> Result<proto::Chat
         clear_draft: true,
     });
     let enums::Message::Message(temporal) =
-        functions::send_message(chat, None, None, None, contenido, m.cliente).await.map_err(error_td)?;
+        functions::send_message(chat, None, None, None, contenido, m.cliente()).await.map_err(error_td)?;
 
     // El mensaje queda «enviándose» con un id temporal; el definitivo llega con
     // `updateMessageSendSucceeded`. Se espera para no guardar el mismo mensaje con dos ids.
@@ -408,19 +466,19 @@ const PARTICIPANTES: i32 = 50;
 
 /// Participantes (y descripción) de un grupo; de un chat individual, la bio.
 async fn info_chat(m: &Arc<Modulo>, chat: i64) -> Result<ChatInfo, RpcError> {
-    let enums::Chat::Chat(c) = functions::get_chat(chat, m.cliente).await.map_err(error_td)?;
+    let enums::Chat::Chat(c) = functions::get_chat(chat, m.cliente()).await.map_err(error_td)?;
     let mut info = ChatInfo::default();
     let miembros = match c.r#type {
         enums::ChatType::BasicGroup(g) => {
             let enums::BasicGroupFullInfo::BasicGroupFullInfo(i) =
-                functions::get_basic_group_full_info(g.basic_group_id, m.cliente).await.map_err(error_td)?;
+                functions::get_basic_group_full_info(g.basic_group_id, m.cliente()).await.map_err(error_td)?;
             info.member_count = Some(i.members.len() as u32);
             info.description = Some(i.description).filter(|d| !d.is_empty());
             i.members
         }
         enums::ChatType::Supergroup(g) => {
             let enums::Supergroup::Supergroup(s) =
-                functions::get_supergroup(g.supergroup_id, m.cliente).await.map_err(error_td)?;
+                functions::get_supergroup(g.supergroup_id, m.cliente()).await.map_err(error_td)?;
             info.member_count = u32::try_from(s.member_count).ok().filter(|n| *n > 0);
             // En los canales y en algunos grupos la lista no se puede ver: se deja vacía. En los
             // grandes no se pide: la app solo muestra el total.
@@ -432,7 +490,7 @@ async fn info_chat(m: &Arc<Modulo>, chat: i64) -> Result<ChatInfo, RpcError> {
                     Some(enums::SupergroupMembersFilter::Recent),
                     0,
                     PARTICIPANTES,
-                    m.cliente,
+                    m.cliente(),
                 )
                 .await
                 {
@@ -448,7 +506,8 @@ async fn info_chat(m: &Arc<Modulo>, chat: i64) -> Result<ChatInfo, RpcError> {
         }
         enums::ChatType::Private(u) => {
             // De un contacto, su bio (el "mensaje personal" del mockup, §5).
-            if let Ok(enums::UserFullInfo::UserFullInfo(i)) = functions::get_user_full_info(u.user_id, m.cliente).await
+            if let Ok(enums::UserFullInfo::UserFullInfo(i)) =
+                functions::get_user_full_info(u.user_id, m.cliente()).await
             {
                 info.description = i.bio.map(|b| b.text).filter(|b| !b.is_empty());
             }
@@ -639,6 +698,15 @@ fn cambio_autorizacion(m: &Arc<Modulo>, a: enums::AuthorizationState) {
             });
         }
         A::WaitPhoneNumber => {
+            let pendiente = m.estado().telefono_pendiente.take();
+            if let Some((numero, respuesta)) = pendiente {
+                let m = m.clone();
+                tokio::spawn(async move {
+                    let r = functions::set_authentication_phone_number(numero, None, m.cliente()).await;
+                    let _ = respuesta.send(r.map_err(error_td));
+                });
+                return;
+            }
             m.salida.evento(events::LOGGED_OUT, json!({}));
             if m.estado().quiere_qr {
                 let m = m.clone();
@@ -658,8 +726,38 @@ fn cambio_autorizacion(m: &Arc<Modulo>, a: enums::AuthorizationState) {
         A::Ready => {
             tokio::spawn(avisar_vinculada(m.clone()));
         }
-        A::WaitCode(_) | A::WaitEmailAddress(_) | A::WaitEmailCode(_) | A::WaitRegistration(_) => {
-            eprintln!("[mod-telegram] Telegram pide un paso que Zumby aún no soporta (código o correo)");
+        A::WaitCode(c) => {
+            let info = c.code_info;
+            use enums::AuthenticationCodeType as T;
+            let (delivery, length) = match &info.r#type {
+                T::TelegramMessage(t) => ("app", Some(t.length)),
+                T::Sms(t) => ("sms", Some(t.length)),
+                T::SmsWord(_) | T::SmsPhrase(_) => ("sms", None),
+                T::Call(t) => ("call", Some(t.length)),
+                T::FlashCall(_) | T::MissedCall(_) => ("call", None),
+                _ => ("other", None),
+            };
+            let evento = CodeNeededEvent {
+                phone_number: info.phone_number,
+                delivery: delivery.into(),
+                length: length.and_then(|l| u32::try_from(l).ok()),
+                retry: false,
+            };
+            m.salida.evento(events::CODE_NEEDED, evento);
+        }
+        A::WaitEmailAddress(_) | A::WaitEmailCode(_) | A::WaitRegistration(_) => {
+            eprintln!("[mod-telegram] Telegram pide un paso que Zumby aún no soporta (correo o registro)");
+        }
+        A::Closed if m.estado().telefono_pendiente.is_some() => {
+            // Se ha cerrado el cliente del QR para vincular con el número: se crea otro.
+            eprintln!("[mod-telegram] cliente nuevo para vincular con el número");
+            let nuevo = tdlib_rs::create_client();
+            m.cliente.store(nuevo, Ordering::SeqCst);
+            m.estado().autorizacion = None;
+            tokio::spawn(async move {
+                // La primera petición arranca el cliente, que pedirá sus parámetros.
+                let _ = functions::set_log_verbosity_level(1, nuevo).await;
+            });
         }
         A::Closed => {
             // Tras desvincular (o un cierre de TDLib) se termina: el supervisor arranca un
@@ -672,7 +770,7 @@ fn cambio_autorizacion(m: &Arc<Modulo>, a: enums::AuthorizationState) {
 }
 
 async fn avisar_vinculada(m: Arc<Modulo>) {
-    match functions::get_me(m.cliente).await {
+    match functions::get_me(m.cliente()).await {
         Ok(enums::User::User(yo)) => {
             m.estado().yo = Some(yo.id);
             let nombre = format!("{} {}", yo.first_name, yo.last_name).trim().to_string();
@@ -705,7 +803,7 @@ async fn poner_parametros(m: &Modulo) -> Result<(), String> {
         "Zumby".into(),
         std::env::consts::OS.into(),
         env!("CARGO_PKG_VERSION").into(),
-        m.cliente,
+        m.cliente(),
     )
     .await
     .map_err(|e| format!("setTdlibParameters: {}", e.message))

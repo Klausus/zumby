@@ -24,6 +24,8 @@
 //!   --pulsar ID           (con --abrir) pulsa el mensaje ID (reproduce la nota, abre el vídeo…)
 //!   --captura-lista RUTA.png  guarda una captura de la lista de chats a los 8 s y sale
 //!   --anadir-telegram     como pulsar «+ Telegram»; con --captura, guarda la ventana del QR a los 8 s
+//!   --anadir SERVICIO     igual, con otro servicio (telegram o pruebas)
+//!   --vincular-numero TEL (con --anadir) pasa a «Usar número» y, si TEL no está vacío, lo manda
 //!   --salir-tras S        sale a los S segundos (para medir)
 //!
 //!   --ajustes N           abre Ajustes en la sección N (0 General … 5 Privacidad); con
@@ -82,7 +84,8 @@ struct Opciones {
     pulsar: Option<String>,
     captura: Option<PathBuf>,
     subir: bool,
-    anadir_telegram: bool,
+    anadir: Option<Servicio>,
+    vincular_numero: Option<String>,
     captura_lista: Option<PathBuf>,
     enviar: Option<String>,
     salir_tras: Option<u64>,
@@ -102,7 +105,8 @@ fn opciones() -> Opciones {
         pulsar: None,
         captura: None,
         subir: false,
-        anadir_telegram: false,
+        anadir: None,
+        vincular_numero: None,
         captura_lista: None,
         enviar: None,
         salir_tras: None,
@@ -121,7 +125,14 @@ fn opciones() -> Opciones {
             "--pulsar" => o.pulsar = args.next(),
             "--captura" => o.captura = args.next().map(PathBuf::from),
             "--subir" => o.subir = true,
-            "--anadir-telegram" => o.anadir_telegram = true,
+            "--anadir-telegram" => o.anadir = Some(Servicio::Telegram),
+            "--anadir" => {
+                o.anadir = match args.next().as_deref() {
+                    Some("pruebas") => Some(Servicio::Pruebas),
+                    _ => Some(Servicio::Telegram),
+                }
+            }
+            "--vincular-numero" => o.vincular_numero = args.next(),
             "--captura-lista" => o.captura_lista = args.next().map(PathBuf::from),
             "--enviar" => o.enviar = args.next(),
             "--avisos" => o.avisos = args.next(),
@@ -173,6 +184,8 @@ pub struct App {
     render_actual: String,
     /// La clave de cifrado está en un fichero (al desarrollar) y no en el llavero.
     clave_en_fichero: bool,
+    /// Datos de desarrollo (`datos-dev`): se ofrece el módulo de pruebas al añadir cuentas.
+    desarrollo: bool,
 }
 
 /// En Wayland las apps no pueden colocar ni mover sus ventanas (§8, §15).
@@ -419,6 +432,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ajustes: RefCell::default(),
         render_actual: if gpu { "gpu" } else { "cpu" }.into(),
         clave_en_fichero: desarrollo && !op.llavero,
+        desarrollo,
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
@@ -505,16 +519,29 @@ fn main() -> Result<(), Box<dyn Error>> {
         });
         t
     });
-    let _vincular = op.anadir_telegram.then(|| {
+    let _vincular = op.anadir.map(|servicio| {
         let debil = Rc::downgrade(&app);
         let captura = op.captura.clone();
+        let numero = op.vincular_numero.clone();
         let t = Timer::default();
         t.start(slint::TimerMode::SingleShot, Duration::from_millis(1000), move || {
             let Some(app) = debil.upgrade() else { return };
-            app.anadir_cuenta(Servicio::Telegram);
+            app.anadir_cuenta(servicio);
+            if let Some(numero) = numero.clone() {
+                let debil = Rc::downgrade(&app);
+                Timer::single_shot(Duration::from_secs(5), move || {
+                    let Some(app) = debil.upgrade() else { return };
+                    if let Some(v) = app.vinculaciones.borrow().values().next() {
+                        v.ventana.invoke_usar_numero();
+                        if !numero.is_empty() {
+                            v.ventana.invoke_enviar_numero(numero.as_str().into());
+                        }
+                    }
+                });
+            }
             let Some(ruta) = captura.clone() else { return };
             let debil = Rc::downgrade(&app);
-            Timer::single_shot(Duration::from_secs(8), move || {
+            Timer::single_shot(Duration::from_secs(12), move || {
                 let Some(app) = debil.upgrade() else { return };
                 if let Some(v) = app.vinculaciones.borrow().values().next() {
                     guardar_captura(v.ventana.window(), &ruta);
@@ -747,7 +774,7 @@ impl App {
                 self.estados.borrow_mut().insert(cuenta.to_string(), EstadoVisible::SinVincular);
                 self.refrescar_modulos();
                 if let Some(v) = self.mostrar_vinculacion(cuenta, false) {
-                    v.ventana.set_estado("Pidiendo el código…".into());
+                    v.pidiendo_qr();
                 }
                 self.nucleo.vincular(cuenta);
             }
@@ -759,6 +786,18 @@ impl App {
             EstadoLogin::Contrasena { pista, reintento } => {
                 if let Some(v) = self.mostrar_vinculacion(cuenta, false) {
                     v.pedir_contrasena(pista.as_deref(), reintento);
+                }
+            }
+            EstadoLogin::Codigo(codigo) => {
+                if let Some(v) = self.mostrar_vinculacion(cuenta, false) {
+                    v.pedir_codigo(&codigo);
+                }
+            }
+            EstadoLogin::Error(texto) => {
+                eprintln!("[zumby] {cuenta}: al vincular: {texto}");
+                let v = self.vinculaciones.borrow().get(cuenta).cloned();
+                if let Some(v) = v {
+                    v.error(&texto);
                 }
             }
             EstadoLogin::Vinculada { nombre } => {
@@ -799,22 +838,71 @@ impl App {
             let _ = v.ventana.show();
             return;
         }
+        if let Some(id) = self.crear_cuenta(servicio, None) {
+            self.mostrar_vinculacion(&id, true);
+        }
+    }
+
+    /// En una cuenta nueva, se ha elegido otro servicio: se quita la creada y se crea otra con el
+    /// mismo nombre, en la misma ventana.
+    pub fn cambiar_servicio_vinculacion(&self, cuenta: &str, servicio: Servicio) {
+        let Some(v) = self.vinculaciones.borrow_mut().remove(cuenta) else { return };
+        let nombre = self.guardadas.borrow().iter().find(|c| c.id == cuenta).and_then(|c| c.nombre.clone());
+        if !v.nueva {
+            self.vinculaciones.borrow_mut().insert(cuenta.to_string(), v);
+            return;
+        }
+        self.quitar_cuenta_nueva(cuenta);
+        match self.crear_cuenta(servicio, nombre) {
+            Some(id) => {
+                v.cambiar_cuenta(self, &id);
+                self.vinculaciones.borrow_mut().insert(id, v);
+            }
+            None => {
+                let _ = v.ventana.hide();
+            }
+        }
+    }
+
+    /// El nombre que el usuario pone a una cuenta («Personal», «Trabajo»).
+    pub fn poner_nombre_cuenta(&self, cuenta: &str, texto: &str) {
+        {
+            let mut guardadas = self.guardadas.borrow_mut();
+            let Some(c) = guardadas.iter_mut().find(|c| c.id == cuenta) else { return };
+            let nombre = cuentas::limpiar_nombre(texto);
+            if c.nombre == nombre {
+                return;
+            }
+            c.nombre = nombre;
+        }
+        cuentas::guardar(&self.datos, &self.guardadas.borrow());
+        self.refrescar_modulos();
+        self.refrescar_chats();
+        self.refrescar_ajustes_modulos();
+    }
+
+    /// Crea una cuenta y arranca su módulo (sin vincular aún). Devuelve su id.
+    fn crear_cuenta(&self, servicio: Servicio, nombre: Option<String>) -> Option<String> {
         // Ni el id de una cuenta guardada ni el de una carpeta que aún se está borrando.
         let carpeta_cuentas = self.datos.join("cuentas");
         let id = cuentas::id_libre(&self.guardadas.borrow(), servicio, |id| carpeta_cuentas.join(id).exists());
-        let nueva = CuentaGuardada { id: id.clone(), servicio, pausada: false };
+        let nueva = CuentaGuardada { id: id.clone(), servicio, pausada: false, nombre };
         let descripcion = cuentas::descripcion(&nueva, &carpeta_binarios(), self.mensajes_cada, false);
         if !descripcion.binario.exists() {
-            eprintln!("[zumby] falta el módulo {} (cargo build -p zumby-mod-telegram)", descripcion.binario.display());
-            return;
+            eprintln!(
+                "[zumby] falta el módulo {} (cargo build -p {})",
+                descripcion.binario.display(),
+                servicio.binario()
+            );
+            return None;
         }
         self.guardadas.borrow_mut().push(nueva);
         cuentas::guardar(&self.datos, &self.guardadas.borrow());
         if let Err(e) = self.nucleo.anadir_cuenta(descripcion) {
             eprintln!("[zumby] no se pudo añadir la cuenta {id}: {e}");
-            return;
+            return None;
         }
-        self.mostrar_vinculacion(&id, true);
+        Some(id)
     }
 
     /// Cierra la ventana del QR. Si la cuenta se acababa de crear, se quita con sus datos.
@@ -822,13 +910,18 @@ impl App {
         let Some(v) = self.vinculaciones.borrow_mut().remove(cuenta) else { return };
         let _ = v.ventana.hide();
         if v.nueva {
-            self.guardadas.borrow_mut().retain(|c| c.id != cuenta);
-            cuentas::guardar(&self.datos, &self.guardadas.borrow());
-            self.nucleo.quitar_cuenta(cuenta, true);
-            self.estados.borrow_mut().remove(cuenta);
-            self.refrescar_modulos();
-            self.refrescar_chats();
+            self.quitar_cuenta_nueva(cuenta);
         }
+    }
+
+    /// Quita una cuenta recién creada que no se llegó a vincular, con sus datos.
+    fn quitar_cuenta_nueva(&self, cuenta: &str) {
+        self.guardadas.borrow_mut().retain(|c| c.id != cuenta);
+        cuentas::guardar(&self.datos, &self.guardadas.borrow());
+        self.nucleo.quitar_cuenta(cuenta, true);
+        self.estados.borrow_mut().remove(cuenta);
+        self.refrescar_modulos();
+        self.refrescar_chats();
     }
 
     /// Aviso emergente (o notificación del sistema) de un mensaje nuevo, si toca.
@@ -1258,7 +1351,7 @@ pub fn nombre_cuenta(cuenta: &str) -> String {
     cuentas::nombre(cuenta)
 }
 
-pub fn etiqueta_cuenta(cuenta: &str) -> (&'static str, Color) {
+pub fn etiqueta_cuenta(cuenta: &str) -> (String, Color) {
     cuentas::etiqueta(cuenta)
 }
 

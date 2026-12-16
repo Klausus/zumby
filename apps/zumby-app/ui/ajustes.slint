@@ -2,7 +2,7 @@
 // izquierda y su contenido a la derecha. Los cambios se aplican al momento (salvo el renderizado,
 // que necesita reiniciar); «Aceptar» solo cierra.
 
-import { ComboBox, Palette } from "std-widgets.slint";
+import { ComboBox, LineEdit, Palette } from "std-widgets.slint";
 import {
     BarraTitulo, BotonPrincipal, BotonSecundario, Casilla, Estilo, Interruptor, MarcoVentana, Opcion,
 } from "comunes.slint";
@@ -16,6 +16,8 @@ export struct CuentaAjustes {
     pausada: bool,
     // Texto del botón que la quita: «Cerrar sesión» (o «Quitar», la de pruebas).
     quitar: string,
+    // Nombre que le ha puesto el usuario («Personal», «Trabajo»; vacío si no tiene).
+    alias: string,
 }
 
 export struct ServicioAjustes {
@@ -127,7 +129,11 @@ component TarjetaModo inherits Rectangle {
 component BloqueServicio inherits Rectangle {
     in property <ServicioAjustes> servicio;
     in property <string> confirmando;
+    // Cuenta a la que se está cambiando el nombre.
+    in property <string> renombrando;
     callback activar(bool);
+    callback renombrar(string);
+    callback guardar-nombre(string, string);
     callback pausar(string);
     callback reanudar(string);
     callback quitar(string);
@@ -193,7 +199,7 @@ component BloqueServicio inherits Rectangle {
         }
 
         for c in root.servicio.cuentas: Rectangle {
-            height: root.confirmando == c.id ? 62px : 42px;
+            height: root.confirmando == c.id || root.renombrando == c.id ? 66px : 42px;
             Rectangle {
                 y: 0;
                 height: 1px;
@@ -238,8 +244,15 @@ component BloqueServicio inherits Rectangle {
                         }
                     }
 
-                    if root.confirmando != c.id: HorizontalLayout {
+                    if root.confirmando != c.id && root.renombrando != c.id: HorizontalLayout {
                         spacing: 6px;
+                        BotonSecundario {
+                            texto: "Nombre…";
+                            clicked => {
+                                root.renombrar(c.id);
+                            }
+                        }
+
                         BotonSecundario {
                             texto: c.pausada ? "Reanudar" : "Pausar";
                             habilitado: root.servicio.activado;
@@ -257,6 +270,39 @@ component BloqueServicio inherits Rectangle {
                             peligro: true;
                             clicked => {
                                 root.confirmar(c.id);
+                            }
+                        }
+                    }
+                }
+
+                // Nombre de la cuenta.
+                if root.renombrando == c.id: HorizontalLayout {
+                    spacing: 6px;
+                    alias := LineEdit {
+                        text: c.alias;
+                        placeholder-text: "Nombre de la cuenta (Personal, Trabajo…)";
+                        horizontal-stretch: 1;
+                        accepted(texto) => {
+                            root.guardar-nombre(c.id, texto);
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        BotonSecundario {
+                            texto: "Cancelar";
+                            clicked => {
+                                root.renombrar("");
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        BotonSecundario {
+                            texto: "Guardar";
+                            clicked => {
+                                root.guardar-nombre(c.id, alias.text);
                             }
                         }
                     }
@@ -413,6 +459,7 @@ export component VentanaAjustes inherits Window {
     in property <string> memoria-modulos;
     in property <string> aviso-modulos;
     in-out property <string> confirmando;
+    in-out property <string> renombrando;
     // Notificaciones.
     in property <string> avisos;
     in property <bool> wayland;
@@ -448,6 +495,7 @@ export component VentanaAjustes inherits Window {
     callback quitar-cuenta(string);
     callback anadir-cuenta(string);
     callback abrir-carpeta();
+    callback nombrar-cuenta(string, string);
     // (momento: "aviso", "chat" o "zumbido", índice en opciones-sonido)
     callback elegir-sonido(string, int);
     callback probar-sonido(string);
@@ -823,7 +871,17 @@ export component VentanaAjustes inherits Window {
                                     reanudar(c) => {
                                         root.reanudar(c);
                                     }
+                                    renombrando: root.renombrando;
+                                    renombrar(c) => {
+                                        root.confirmando = "";
+                                        root.renombrando = c;
+                                    }
+                                    guardar-nombre(c, texto) => {
+                                        root.renombrando = "";
+                                        root.nombrar-cuenta(c, texto);
+                                    }
                                     confirmar(c) => {
+                                        root.renombrando = "";
                                         root.confirmando = c;
                                     }
                                     quitar(c) => {

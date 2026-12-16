@@ -38,6 +38,8 @@ pub mod methods {
     pub const DOWNLOAD_FILE: &str = "download_file";
     /// Contraseña de la verificación en dos pasos, tras `password_needed`.
     pub const CHECK_PASSWORD: &str = "check_password";
+    /// Código recibido al vincular con el número de teléfono, tras `code_needed`.
+    pub const CHECK_CODE: &str = "check_code";
 }
 
 /// Eventos (módulo → core), enviados como notificaciones JSON-RPC.
@@ -47,6 +49,8 @@ pub mod events {
     pub const LOGGED_OUT: &str = "logged_out";
     /// La cuenta tiene verificación en dos pasos: hay que llamar a `check_password`.
     pub const PASSWORD_NEEDED: &str = "password_needed";
+    /// Se ha mandado un código al vincular con el número: hay que llamar a `check_code`.
+    pub const CODE_NEEDED: &str = "code_needed";
     pub const LOGGED_IN: &str = "logged_in";
     pub const MESSAGE: &str = "message";
     pub const MESSAGE_EDITED: &str = "message_edited";
@@ -129,6 +133,7 @@ pub struct RpcError {
 impl RpcError {
     pub const INVALID_PARAMS: i64 = -32602;
     pub const METHOD_NOT_FOUND: i64 = -32601;
+    pub const INTERNAL_ERROR: i64 = -32603;
 
     pub fn new(code: i64, message: impl Into<String>) -> Self {
         Self { code, message: message.into(), data: None }
@@ -451,9 +456,32 @@ pub struct MessageDeletedEvent {
 /// Parámetros de `login`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LoginParams {
-    /// `qr` (por defecto) o, más adelante, `phone`.
+    /// `qr` (por defecto) o `phone` (con `phone_number`).
     #[serde(default)]
     pub method: Option<String>,
+    /// Número con el prefijo del país (`+34…`), para `phone`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone_number: Option<String>,
+}
+
+/// Evento `code_needed`: el servicio ha mandado un código para vincular con el número.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CodeNeededEvent {
+    pub phone_number: String,
+    /// Por dónde llega: `app` (a la app del servicio en otro dispositivo), `sms`, `call` u `other`.
+    pub delivery: String,
+    /// Cifras del código, si se sabe.
+    #[serde(default)]
+    pub length: Option<u32>,
+    /// Si el código anterior era incorrecto.
+    #[serde(default)]
+    pub retry: bool,
+}
+
+/// Parámetros de `check_code`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckCodeParams {
+    pub code: String,
 }
 
 /// Evento `qr_code`: el contenido del QR que hay que escanear con el móvil. Se renueva cada

@@ -12,20 +12,25 @@
 //!   --mensajes-cada S     cada S segundos, un contacto manda un mensaje
 //!   --caer-tras MS        termina con error a los MS milisegundos (simula una caída)
 //!   --version-protocolo N responde al saludo con otra versión del protocolo
+//!   --sin-vincular        (o ZUMBY_FAKE_SIN_VINCULAR=1) la cuenta empieza sin vincular, hasta
+//!                         vincularla una vez (queda marcada en su carpeta de datos). El QR no se
+//!                         puede escanear; con el número: código 12345 y, si el número acaba en 0,
+//!                         contraseña «zumby».
 
 mod datos;
 
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use zumby_protocol::{
-    self as proto, Capabilities, ChatMessage, DownloadFileParams, DownloadFileResult, FormattedText, GetHistoryParams,
-    HelloParams, HelloResult, Message, MessageContent, Notification, PROTOCOL_VERSION, Response, RpcError,
-    SendTextParams, TypingEvent, events, methods,
+    self as proto, Capabilities, ChatMessage, CheckCodeParams, CheckPasswordParams, CodeNeededEvent,
+    DownloadFileParams, DownloadFileResult, FormattedText, GetHistoryParams, HelloParams, HelloResult, LoginParams,
+    Message, MessageContent, Notification, PROTOCOL_VERSION, Response, RpcError, SendTextParams, TypingEvent, events,
+    methods,
 };
 
 /// La salida es compartida: responden el bucle principal y los hilos que simulan al contacto.
@@ -51,6 +56,30 @@ impl Salida {
 /// Ids de los mensajes nuevos. Empiezan en la hora de arranque (en milisegundos) para no repetir
 /// los de otra sesión: un id ya guardado no cuenta como mensaje nuevo (sin aviso ni no leído).
 static SIGUIENTE_ID: AtomicU64 = AtomicU64::new(0);
+
+/// En qué punto de la vinculación está la cuenta.
+#[derive(Debug, Clone, PartialEq)]
+enum Fase {
+    Vinculada,
+    SinVincular,
+    Codigo(String),
+    Contrasena,
+}
+
+struct Login {
+    fase: Fase,
+    /// La cuenta empieza sin vincular (`--sin-vincular`).
+    pedir: bool,
+    /// Fichero que marca la cuenta como ya vinculada.
+    marca: Option<PathBuf>,
+    qr: u32,
+}
+
+static LOGIN: Mutex<Login> = Mutex::new(Login { fase: Fase::Vinculada, pedir: false, marca: None, qr: 0 });
+
+fn login() -> MutexGuard<'static, Login> {
+    LOGIN.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -78,6 +107,8 @@ fn main() {
     }
     let inicio = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     SIGUIENTE_ID.store(inicio, Ordering::Relaxed);
+    login().pedir = args.iter().any(|a| a == "--sin-vincular")
+        || std::env::var("ZUMBY_FAKE_SIN_VINCULAR").is_ok_and(|v| !v.is_empty() && v != "0");
     let version = opcion("--version-protocolo").map_or(PROTOCOL_VERSION, |v| v as u32);
     let salida = Salida(Arc::new(Mutex::new(io::stdout())));
     if let Some(segundos) = opcion("--mensajes-cada").filter(|s| *s > 0) {
@@ -96,27 +127,116 @@ fn main() {
             }
         };
 
-        let respuesta = match atender(&peticion.method, peticion.params, version, &salida) {
+        // Los eventos de la vinculación van después de la respuesta.
+        let mut despues = Vec::new();
+        let respuesta = match atender(&peticion.method, peticion.params, version, &salida, &mut despues) {
             Ok(resultado) => Response::ok(peticion.id, resultado),
             Err(error) => Response::err(peticion.id, error),
         };
         salida.escribir(&Message::Response(respuesta));
-
-        // Tras el saludo (o un login) la sesión ya está abierta.
-        if matches!(peticion.method.as_str(), methods::HELLO | methods::LOGIN) {
-            salida.evento(events::LOGGED_IN, json!({ "display_name": datos::NOMBRE_PROPIO }));
+        for (metodo, params) in despues {
+            salida.evento(metodo, params);
         }
     }
+}
+
+fn vinculada() -> (&'static str, Value) {
+    let mut l = login();
+    l.fase = Fase::Vinculada;
+    if let Some(marca) = &l.marca {
+        let _ = std::fs::write(marca, b"");
+    }
+    (events::LOGGED_IN, json!({ "display_name": datos::NOMBRE_PROPIO }))
+}
+
+/// Errores con el texto de Telegram, para que la app los traduzca igual.
+fn error_login(codigo: &str) -> RpcError {
+    RpcError::new(1400, format!("Telegram: {codigo} (400)"))
+}
+
+/// `hello`, `login`, `check_code` y `check_password`.
+fn atender_login(metodo: &str, params: Value, despues: &mut Vec<(&'static str, Value)>) -> Result<(), RpcError> {
+    match metodo {
+        methods::HELLO => {
+            let hola: HelloParams = parametros(params.clone())?;
+            let marca = PathBuf::from(&hola.data_dir).join("vinculada");
+            let mut l = login();
+            l.fase = if l.pedir && !marca.exists() { Fase::SinVincular } else { Fase::Vinculada };
+            l.marca = Some(marca);
+            let fase = l.fase.clone();
+            drop(l);
+            despues.push(if fase == Fase::Vinculada { vinculada() } else { (events::LOGGED_OUT, json!({})) });
+        }
+        methods::LOGIN => {
+            let p: LoginParams = if params.is_null() { LoginParams::default() } else { parametros(params)? };
+            if login().fase == Fase::Vinculada {
+                despues.push(vinculada());
+            } else if p.method.as_deref() == Some("phone") {
+                let numero: String =
+                    p.phone_number.unwrap_or_default().chars().filter(|c| !c.is_whitespace()).collect();
+                let cifras = numero.chars().skip(1).filter(char::is_ascii_digit).count();
+                if !numero.starts_with('+') || cifras < 8 {
+                    return Err(error_login("PHONE_NUMBER_INVALID"));
+                }
+                login().fase = Fase::Codigo(numero.clone());
+                let evento =
+                    CodeNeededEvent { phone_number: numero, delivery: "app".into(), length: Some(5), retry: false };
+                despues.push((events::CODE_NEEDED, json!(evento)));
+            } else {
+                let mut l = login();
+                l.fase = Fase::SinVincular;
+                l.qr += 1;
+                despues.push((events::QR_CODE, json!({ "data": format!("zumby-fake://login?token=prueba-{}", l.qr) })));
+            }
+        }
+        methods::CHECK_CODE => {
+            let p: CheckCodeParams = parametros(params)?;
+            let Fase::Codigo(numero) = login().fase.clone() else { return Err(error_login("PHONE_CODE_EXPIRED")) };
+            if p.code.trim() != "12345" {
+                return Err(error_login("PHONE_CODE_INVALID"));
+            }
+            if numero.ends_with('0') {
+                login().fase = Fase::Contrasena;
+                despues.push((events::PASSWORD_NEEDED, json!({ "hint": "la de siempre", "retry": false })));
+            } else {
+                despues.push(vinculada());
+            }
+        }
+        methods::CHECK_PASSWORD => {
+            let p: CheckPasswordParams = parametros(params)?;
+            if login().fase != Fase::Contrasena {
+                return Err(error_login("AUTH_UNEXPECTED"));
+            }
+            if p.password != "zumby" {
+                despues.push((events::PASSWORD_NEEDED, json!({ "hint": "la de siempre", "retry": true })));
+                return Err(error_login("PASSWORD_HASH_INVALID"));
+            }
+            despues.push(vinculada());
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn parametros<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, RpcError> {
     serde_json::from_value(params).map_err(|e| RpcError::new(RpcError::INVALID_PARAMS, e.to_string()))
 }
 
-fn atender(metodo: &str, params: Value, version: u32, salida: &Salida) -> Result<Value, RpcError> {
+fn atender(
+    metodo: &str,
+    params: Value,
+    version: u32,
+    salida: &Salida,
+    despues: &mut Vec<(&'static str, Value)>,
+) -> Result<Value, RpcError> {
     match metodo {
+        methods::LOGIN | methods::CHECK_CODE | methods::CHECK_PASSWORD => {
+            atender_login(metodo, params, despues)?;
+            Ok(Value::Null)
+        }
         methods::HELLO => {
-            let hola: HelloParams = parametros(params)?;
+            let hola: HelloParams = parametros(params.clone())?;
+            atender_login(metodo, params, despues)?;
             eprintln!("[mod-fake] hola, cuenta {} (protocolo v{})", hola.account_id, hola.protocol_version);
             Ok(json!(HelloResult {
                 protocol_version: version,
@@ -126,7 +246,7 @@ fn atender(metodo: &str, params: Value, version: u32, salida: &Salida) -> Result
             }))
         }
         methods::GET_CAPABILITIES => Ok(json!(capacidades())),
-        methods::LOGIN | methods::LOGOUT | methods::MARK_READ | methods::SET_TYPING => Ok(Value::Null),
+        methods::LOGOUT | methods::MARK_READ | methods::SET_TYPING => Ok(Value::Null),
         methods::LIST_CHATS => Ok(json!(datos::chats())),
         methods::GET_HISTORY => {
             let p: GetHistoryParams = parametros(params)?;
@@ -164,6 +284,7 @@ fn atender(metodo: &str, params: Value, version: u32, salida: &Salida) -> Result
 fn capacidades() -> Capabilities {
     Capabilities {
         qr_login: true,
+        phone_login: true,
         reactions: true,
         edit: true,
         delete: true,
@@ -222,6 +343,9 @@ fn mensajes_espontaneos(salida: &Salida, cada: Duration) {
     let mut n = 0u64;
     loop {
         std::thread::sleep(cada);
+        if login().fase != Fase::Vinculada {
+            continue;
+        }
         let (chat, id, nombre, texto) = datos::espontaneo(n);
         let mensaje =
             mensaje_nuevo(chat, Some((id, nombre)), MessageContent::Text { text: FormattedText::plain(texto) });
