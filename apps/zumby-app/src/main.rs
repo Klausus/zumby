@@ -602,8 +602,17 @@ impl App {
                         && self.prefs().zumbido_abrir
                         && self.prefs().acepta_zumbido(&cuenta, &mensaje.chat_id) =>
                     {
-                        if let Some(c) = self.abrir_conversacion(&cuenta, &mensaje.chat_id) {
-                            c.mensaje_nuevo(self, &mensaje, en_directo);
+                        // Al abrirla ya lee el mensaje de la base; el temblor espera a que la
+                        // ventana esté colocada.
+                        if self.abrir_conversacion(&cuenta, &mensaje.chat_id).is_some() {
+                            let (debil, chat) = (Rc::downgrade(self), mensaje.chat_id.clone());
+                            Timer::single_shot(Duration::from_millis(300), move || {
+                                let Some(app) = debil.upgrade() else { return };
+                                let c = app.conversaciones.borrow().get(&(cuenta.clone(), chat.clone())).cloned();
+                                if let Some(c) = c {
+                                    c.zumbido_recibido(&app);
+                                }
+                            });
                         }
                     }
                     None => {}
@@ -831,6 +840,9 @@ impl App {
             return;
         }
         let forma = self.forma_avisos.unwrap_or_else(|| avisos::Forma::de(&self.prefs.borrow().avisos));
+        if self.prefs().sonido_mensajes {
+            self.sonido.mensaje();
+        }
         self.avisos.mostrar(
             forma,
             avisos::Contenido {
@@ -1042,6 +1054,7 @@ impl App {
             let mut p = self.prefs.borrow_mut();
             let campo = match clave {
                 "zumbido_sonido" => &mut p.zumbido_sonido,
+                "sonido_mensajes" => &mut p.sonido_mensajes,
                 "zumbido_abrir" => &mut p.zumbido_abrir,
                 "zumbido_grupos" => &mut p.zumbido_grupos,
                 "stickers_siempre" => &mut p.stickers_siempre,

@@ -353,6 +353,9 @@ export component VentanaAjustes inherits Window {
     // Notificaciones.
     in property <string> avisos;
     in property <bool> wayland;
+    // En macOS, solo con Zumby instalado como app.
+    in property <bool> sistema-disponible: true;
+    in property <bool> sonido-mensajes;
     // Rendimiento.
     in property <string> render;
     in property <string> render-actual;
@@ -815,7 +818,8 @@ export component VentanaAjustes inherits Window {
 
                                 Opcion {
                                     texto: "Con la notificación del sistema";
-                                    detalle: "La del centro de notificaciones de tu ordenador.";
+                                    detalle: root.sistema-disponible ? "La del centro de notificaciones de tu ordenador." : "En macOS funcionará con Zumby instalado como aplicación; mientras tanto se usa el aviso de Zumby.";
+                                    habilitada: root.sistema-disponible;
                                     marcada: root.avisos == "sistema";
                                     clicked => {
                                         root.elegir("avisos", "sistema");
@@ -830,8 +834,16 @@ export component VentanaAjustes inherits Window {
                                     }
                                 }
 
+                                Casilla {
+                                    texto: "Sonar al llegar un mensaje";
+                                    marcada: root.sonido-mensajes;
+                                    cambiada(m) => {
+                                        root.marcar("sonido_mensajes", m);
+                                    }
+                                }
+
                                 Nota {
-                                    text: "Nunca se avisa de la conversación que tienes abierta delante, de los chats silenciados en su servicio ni de los canales, ni con tu estado en Ocupado.";
+                                    text: "Nunca se avisa (ni suena) de la conversación que tienes abierta delante, de los chats silenciados en su servicio ni de los canales, ni con tu estado en Ocupado.";
                                 }
                             }
 

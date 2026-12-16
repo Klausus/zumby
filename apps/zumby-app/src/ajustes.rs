@@ -27,6 +27,7 @@ impl Ajustes {
         v.set_vlc_disponible(crate::video::vlc().is_some());
         v.set_video_integrado_disponible(!cfg!(target_os = "linux"));
         v.set_wayland(crate::es_wayland());
+        v.set_sistema_disponible(crate::avisos::sistema_disponible());
         v.set_render_actual(app.render_actual.as_str().into());
         v.set_carpeta_datos(app.datos.display().to_string().into());
         v.set_donde_clave(
@@ -135,6 +136,7 @@ impl Ajustes {
             v.set_zumbido_abrir(p.zumbido_abrir);
             v.set_zumbido_grupos(p.zumbido_grupos);
             v.set_avisos(p.avisos.as_str().into());
+            v.set_sonido_mensajes(p.sonido_mensajes);
             v.set_render(p.render.as_str().into());
             v.set_stickers_siempre(p.stickers_siempre);
         }

@@ -358,6 +358,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 - **Al recibir uno:**
   - La ventana tiembla unos 500 ms moviendo su posición.
     - **En Linux con Wayland no se puede mover una ventana** (Wayland no lo permite a ninguna app). Alternativa: hacer temblar el contenido desplazándolo dentro de la ventana. Usar esa alternativa también si mover la ventana falla en cualquier plataforma.
+  - La ventana se pone **encima de todo mientras tiembla** (1,5 s, nivel «siempre encima» y luego normal) sin quitar el foco: si estaba detrás de otra app o recién abierta, se ve temblar.
   - Suena un **sonido propio** (no el de MSN): `assets/sonidos/zumbido.wav`, provisional. Es un zumbido sintetizado con ffmpeg (3 pulsos, 0,8 s), así que es nuestro y no tiene problemas de licencia. Se puede cambiar por otro propio o uno CC0.
   - Parpadea el botón en la barra de tareas (petición de atención de `winit`; en Wayland puede no hacer nada).
   - En modo clásico, si la conversación está cerrada, se abre (configurable).
@@ -535,7 +536,9 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - En la esquina de abajo a la derecha, encima del Dock (en macOS se lee la zona visible de la pantalla con `NSScreen`; en Windows y Linux, de momento, la pantalla menos 56 px). Como mucho 3, apilados hacia arriba con el más nuevo abajo; otro mensaje del mismo chat actualiza su aviso. Se cierran a los 7 s salvo con el ratón encima. Pulsarlo abre la conversación; abrirla de cualquier forma cierra su aviso.
      - **No se lleva el foco:** la ventana se crea sin activar y siempre encima (gancho de atributos de winit de Slint, solo para los avisos).
      - Preferencia `avisos` en `preferencias.json`: `zumby` (por defecto), `sistema` (notificación del sistema con `notify-rust`) o `ninguno`; para probar, `--avisos FORMA`. En Wayland siempre la del sistema (§15). Irá en Ajustes.
-     - Pendiente: zona de trabajo exacta en Windows (`SPI_GETWORKAREA`) y X11, pulsar la notificación del sistema para abrir el chat, sonido de mensaje nuevo, contador en el Dock o la barra de tareas.
+     - **Sonido de mensaje nuevo** (`assets/sonidos/mensaje.wav`, dos notas que suben, sintetizado con ffmpeg): suena cuando toca avisar (mismas excepciones), aunque el aviso sea «ninguno»; se quita en Ajustes › Notificaciones.
+     - **Notificación del sistema en macOS:** `notify-rust` (NSUserNotificationCenter) solo funciona desde la app instalada (`Zumby.app` con su identificador); desde el terminal macOS la atribuye al Finder y no la muestra, sin dar error (probado el 16/12/2026). Hasta tener el instalador, en macOS la opción sale desactivada y se usa el aviso de Zumby. Con el `.app` habrá que pasar a UNUserNotificationCenter (`dev.klausus.zumby`) y pedir permiso.
+     - Pendiente: zona de trabajo exacta en Windows (`SPI_GETWORKAREA`) y X11, pulsar la notificación del sistema para abrir el chat, contador en el Dock o la barra de tareas.
      - Columna de imágenes con degradado: el contacto (100 px) o el grupo y sus 6 primeros participantes, y la tuya abajo (72 px).
    - **Ajustes (16/12/2026):** `ui/ajustes.slint` (como `Ajustes.dc.html` y `AjustesApariencia.dc.html`) y `src/ajustes.rs`; se abre con el botón de los deslizadores junto al de la persona. Los cambios se guardan en `preferencias.json` y se aplican al momento («Aceptar» solo cierra). Secciones:
      - **General:** «Abrir los vídeos» (§5); VLC sale desactivado si no está instalado y, en Linux, «dentro del chat».

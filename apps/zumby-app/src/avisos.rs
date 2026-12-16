@@ -113,6 +113,7 @@ pub struct Avisos {
 
 impl Avisos {
     pub fn mostrar(&self, forma: Forma, contenido: Contenido) {
+        let forma = if forma == Forma::Sistema && !sistema_disponible() { Forma::Zumby } else { forma };
         match forma {
             Forma::Ninguno => {}
             Forma::Sistema => notificacion_sistema(&contenido),
@@ -287,6 +288,16 @@ fn zona_macos() -> Option<(f32, f32, f32, f32)> {
 }
 
 /// La notificación del sistema (en un hilo: en macOS, enviarla puede tardar).
+/// ¿Se pueden usar las notificaciones del sistema? En macOS solo desde la app instalada
+/// (`Zumby.app`, con su identificador): ejecutada desde el terminal, macOS las atribuye a otra
+/// app y no las muestra. Hasta tener el instalador (§16) se usa el aviso de Zumby.
+pub fn sistema_disponible() -> bool {
+    if !cfg!(target_os = "macos") {
+        return true;
+    }
+    std::env::current_exe().is_ok_and(|r| r.to_string_lossy().contains(".app/Contents/MacOS/"))
+}
+
 fn notificacion_sistema(c: &Contenido) {
     let titulo = format!("{} · {}", crate::texto::una_linea(&c.titulo), c.nombre_cuenta);
     let texto = c.texto.clone();

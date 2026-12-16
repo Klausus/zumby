@@ -425,6 +425,9 @@ impl Conversacion {
             let guardado = MensajeGuardado { mensaje: mensaje.clone(), borrado: false };
             let (fila, _) = self.fila(&guardado, anterior.as_ref());
             self.modelo.set_row_data(i, fila);
+            if en_directo && !mensaje.outgoing && es_zumbido(mensaje.content.text()) {
+                self.zumbido_recibido(app);
+            }
             return;
         }
         let al_final = self.ventana.invoke_esta_al_final();
@@ -442,26 +445,41 @@ impl Conversacion {
                 app.nucleo.marcar_leido(&self.cuenta, &self.chat);
             }
         }
-        // Zumbido recibido en directo: tiembla y suena, si se aceptan de este chat. En grupos, solo
-        // la línea salvo que en Ajustes se pida temblar también (§8).
         if en_directo && !mensaje.outgoing && es_zumbido(mensaje.content.text()) {
-            let (tiembla, suena) = {
-                let p = app.prefs();
-                let tiembla = p.acepta_zumbido(&self.cuenta, &self.chat)
-                    && (self.tipo == ChatKind::Direct || (self.tipo == ChatKind::Group && p.zumbido_grupos));
-                (tiembla, p.zumbido_sonido)
-            };
-            if !tiembla {
-                return;
-            }
-            if suena {
-                app.sonido.zumbido();
-            }
-            self.temblar(app.temblor_contenido);
-            self.ventana.window().with_winit_window(|w| {
-                w.request_user_attention(Some(winit::window::UserAttentionType::Informational));
-            });
+            self.zumbido_recibido(app);
         }
+    }
+
+    /// Zumbido recibido en directo: suena, la ventana se pone delante (sin quitar el foco a lo que
+    /// estés haciendo) y tiembla, si se aceptan de este chat. En grupos, solo la línea salvo que
+    /// en Ajustes se pida temblar también (§8).
+    pub fn zumbido_recibido(&self, app: &App) {
+        let (tiembla, suena) = {
+            let p = app.prefs();
+            let tiembla = p.acepta_zumbido(&self.cuenta, &self.chat)
+                && (self.tipo == ChatKind::Direct || (self.tipo == ChatKind::Group && p.zumbido_grupos));
+            (tiembla, p.zumbido_sonido)
+        };
+        if !tiembla {
+            return;
+        }
+        if suena {
+            app.sonido.zumbido();
+        }
+        let ventana = self.ventana.window();
+        ventana.set_minimized(false);
+        // Encima de todo mientras tiembla, y luego otra vez normal: se ve sin robar el foco.
+        ventana.with_winit_window(|w| {
+            w.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
+            w.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+        });
+        let debil = self.ventana.as_weak();
+        Timer::single_shot(Duration::from_millis(1500), move || {
+            if let Some(v) = debil.upgrade() {
+                v.window().with_winit_window(|w| w.set_window_level(winit::window::WindowLevel::Normal));
+            }
+        });
+        self.temblar(app.temblor_contenido);
     }
 
     /// Recarga un mensaje editado o borrado desde la base.

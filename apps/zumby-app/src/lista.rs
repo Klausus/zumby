@@ -29,6 +29,8 @@ pub struct Preferencias {
     pub plegadas: BTreeSet<String>,
     /// Cómo avisar de los mensajes nuevos: "zumby" (aviso de la esquina), "sistema" o "ninguno".
     pub avisos: String,
+    /// Sonar al llegar un mensaje (cuando toca avisar).
+    pub sonido_mensajes: bool,
     /// Cómo abrir los vídeos: "integrado", "ventana", "vlc" o "navegador" (§5).
     pub video: String,
     /// Columna de imágenes de la conversación: "derecha" o "izquierda" (§5).
@@ -56,6 +58,7 @@ impl Default for Preferencias {
             favoritos: BTreeSet::new(),
             plegadas: BTreeSet::new(),
             avisos: "zumby".into(),
+            sonido_mensajes: true,
             video: "integrado".into(),
             imagenes: "derecha".into(),
             zumbidos_de: "todos".into(),
@@ -294,7 +297,7 @@ mod tests {
         // Un fichero de antes de Ajustes: lo que falta toma el valor por defecto.
         let mut p: Preferencias = serde_json::from_str(r#"{"estado":"ausente","avisos":""}"#).unwrap();
         assert_eq!(p.estado, "ausente");
-        assert!(p.zumbido_sonido && p.zumbido_abrir && !p.zumbido_grupos && !p.stickers_siempre);
+        assert!(p.sonido_mensajes && p.zumbido_sonido && p.zumbido_abrir && !p.zumbido_grupos && !p.stickers_siempre);
         assert_eq!((p.video.as_str(), p.imagenes.as_str(), p.render.as_str()), ("integrado", "derecha", "cpu"));
 
         assert!(p.acepta_zumbido("tg-1", "5"));

@@ -1,4 +1,4 @@
-//! Sonidos de la app: el del zumbido (§8) y las notas de voz.
+//! Sonidos de la app: el del zumbido (§8), el de mensaje nuevo y las notas de voz.
 //!
 //! Las notas de voz (OGG Opus) se decodifican mientras suenan, paquete a paquete, con `ogg` +
 //! `opus-decoder` (Rust puro; viene de la prueba de la fase 0, §7). Suena una a la vez.
@@ -12,6 +12,8 @@ use std::time::Duration;
 
 /// Sonido propio, sintetizado con ffmpeg (no es el de MSN).
 const ZUMBIDO: &[u8] = include_bytes!("../../../assets/sonidos/zumbido.wav");
+/// Mensaje nuevo: dos notas que suben (sintetizado con ffmpeg, propio).
+const MENSAJE: &[u8] = include_bytes!("../../../assets/sonidos/mensaje.wav");
 
 /// Salida de audio. Si no hay dispositivo, la app sigue sin sonido.
 pub struct Sonido {
@@ -86,10 +88,18 @@ impl Sonido {
     }
 
     pub fn zumbido(&self) {
+        self.efecto(ZUMBIDO);
+    }
+
+    pub fn mensaje(&self) {
+        self.efecto(MENSAJE);
+    }
+
+    fn efecto(&self, wav: &'static [u8]) {
         let Some(salida) = &self.salida else { return };
-        match rodio::Decoder::new(Cursor::new(ZUMBIDO)) {
+        match rodio::Decoder::new(Cursor::new(wav)) {
             Ok(sonido) => salida.mixer().add(sonido),
-            Err(e) => eprintln!("[zumby] no se pudo decodificar el zumbido: {e}"),
+            Err(e) => eprintln!("[zumby] no se pudo decodificar un sonido: {e}"),
         }
     }
 }
