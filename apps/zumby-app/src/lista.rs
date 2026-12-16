@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use slint::{Color, SharedString};
 use unicode_normalization::UnicodeNormalization;
-use zumby_core::protocolo::{ChatKind, ChatSummary};
+use zumby_core::protocolo::{ChatKind, ChatSummary, Encryption};
 
 use crate::{FilaLista, FiltroCuenta, cuentas, texto};
 
@@ -159,6 +159,7 @@ pub fn filas(chats: &[(String, ChatSummary)], vista: &Vista, prefs: &Preferencia
                 anillo: Color::from_rgb_u8(0x9a, 0xa6, 0xb3),
                 favorito: prefs.es_favorito(cuenta, &c.id),
                 seleccionada: vista.seleccion.as_ref().is_some_and(|(a, b)| a == cuenta && b == &c.id),
+                cifrado: c.encryption == Some(Encryption::EndToEnd),
                 ..Default::default()
             });
         }

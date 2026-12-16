@@ -529,6 +529,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
        - **Telegram:** solo los **chats secretos** son de extremo a extremo; los chats normales, los grupos y los canales van cifrados solo hasta sus servidores (MTProto). Los chats secretos son de un solo dispositivo: los creados en el móvil no llegan a Zumby.
        - **WhatsApp:** de extremo a extremo (protocolo de Signal), salvo los canales y los chats con empresas que usan el servicio en la nube de Meta (la app oficial lo avisa); el módulo tendrá que marcarlos.
        - **Signal:** siempre de extremo a extremo.
+       - En la lista de contactos, los chats de extremo a extremo llevan un candadito verde tras el nombre.
      - Columna de imágenes con degradado: el contacto (100 px) o el grupo y sus 6 primeros participantes, y la tuya abajo (72 px).
      - **Protocolo:** método `get_chat_info {chat_id}` → `ChatInfo` (total de participantes, unos cuantos con `is_self`, descripción). Telegram: grupo básico entero; supergrupo, los 50 más recientes (en los grupos que ocultan a sus miembros llegan menos); de un contacto, su bio. Probado con la cuenta real (~0,1 s). No se guarda: se pide al abrir la ventana.
 4. **Módulo WhatsApp** (cuando haya un número secundario): QR, guardar el history sync inicial, lista de chats, enviar y recibir texto.

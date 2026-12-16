@@ -5,7 +5,7 @@
 // Es una vista "tonta": Rust le da las filas ya filtradas y agrupadas (`src/lista.rs`).
 
 import { ListView, Palette } from "std-widgets.slint";
-import { Avatar, Etiqueta, BarraTitulo, MarcoVentana, Estilo, Punto, IconoGrupo } from "comunes.slint";
+import { Avatar, Etiqueta, BarraTitulo, MarcoVentana, Estilo, Punto, IconoGrupo, Candado } from "comunes.slint";
 
 // Una fila de la lista: cabecera de sección o chat.
 export struct FilaLista {
@@ -28,6 +28,8 @@ export struct FilaLista {
     anillo: color,
     favorito: bool,
     seleccionada: bool,
+    // Cifrado de extremo a extremo: candadito tras el nombre.
+    cifrado: bool,
 }
 
 export struct FiltroCuenta {
@@ -637,6 +639,17 @@ export component MainWindow inherits Window {
                                     overflow: elide;
                                     vertical-alignment: center;
                                     horizontal-stretch: 0;
+                                }
+
+                                if fila.cifrado: HorizontalLayout {
+                                    padding-left: 4px;
+                                    horizontal-stretch: 0;
+                                    Candado {
+                                        y: (parent.height - self.height) / 2;
+                                        width: 11px;
+                                        height: 11px;
+                                        color: #2a7a37;
+                                    }
                                 }
 
                                 if fila.preview != "": Text {

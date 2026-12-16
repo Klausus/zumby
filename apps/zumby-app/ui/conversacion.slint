@@ -5,7 +5,7 @@
 // el usuario sube hasta arriba.
 
 import { ListView, TextEdit, Button, Palette } from "std-widgets.slint";
-import { BotonVentana, Etiqueta, Avatar, BarraTitulo, MarcoVentana, Estilo, Punto, AvatarGrupo, Participante, BotonPrincipal, BotonBarra } from "comunes.slint";
+import { BotonVentana, Etiqueta, Avatar, BarraTitulo, MarcoVentana, Estilo, Punto, AvatarGrupo, Participante, BotonPrincipal, BotonBarra, Candado } from "comunes.slint";
 
 // texto: mensaje normal. sistema: línea de color (zumbidos). aviso: gris en cursiva
 // (mensaje borrado, contenido que aún no se puede mostrar). El resto, multimedia.
@@ -1058,18 +1058,10 @@ export component VentanaConversacion inherits Window {
                     spacing: 6px;
                     alignment: start;
                     // Candado cerrado (de extremo a extremo) o abierto (hasta el servidor).
-                    if root.cifrado != 0: Path {
-                        width: 12px;
-                        height: 12px;
+                    if root.cifrado != 0: Candado {
                         y: (parent.height - self.height) / 2;
-                        viewbox-width: 12;
-                        viewbox-height: 12;
-                        commands: root.cifrado == 1
-                            ? "M 2.5 5.5 L 9.5 5.5 L 9.5 10.5 L 2.5 10.5 Z M 4 5.5 L 4 4 A 2 2 0 0 1 8 4 L 8 5.5"
-                            : "M 2.5 5.5 L 9.5 5.5 L 9.5 10.5 L 2.5 10.5 Z M 4 5.5 L 4 4 A 2 2 0 0 1 8 4 L 8 3";
-                        stroke: root.cifrado == 1 ? Estilo.secundario : #8a5200;
-                        stroke-width: 1.1px;
-                        fill: transparent;
+                        abierto: root.cifrado == 2;
+                        color: root.cifrado == 1 ? Estilo.secundario : #8a5200;
                     }
                     Text {
                         text: root.pie;
