@@ -3,12 +3,14 @@
 //! Cada cambio se guarda en `preferencias.json` (o en `cuentas.json`, lo de las cuentas) y se
 //! aplica al momento, salvo el renderizado, que se elige antes de crear la primera ventana.
 
+use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use slint::{Color, ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
+use slint::{Color, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use crate::cuentas::{self, Servicio};
+use crate::sonidos::{self, Evento};
 use crate::{App, CuentaAjustes, EstadoVisible, ServicioAjustes, VentanaAjustes, memoria};
 
 /// Cada cuánto se vuelve a medir la memoria con la ventana abierta.
@@ -17,12 +19,14 @@ const REFRESCO: Duration = Duration::from_secs(2);
 pub struct Ajustes {
     pub ventana: VentanaAjustes,
     reloj: Timer,
+    /// Los valores de las opciones de sonido, en el orden de la lista.
+    valores_sonido: RefCell<Vec<String>>,
 }
 
 impl Ajustes {
     pub fn abrir(app: &Rc<App>) -> Result<Rc<Self>, slint::PlatformError> {
         let ventana = VentanaAjustes::new()?;
-        let a = Rc::new(Self { ventana, reloj: Timer::default() });
+        let a = Rc::new(Self { ventana, reloj: Timer::default(), valores_sonido: RefCell::default() });
         let v = &a.ventana;
         v.set_vlc_disponible(crate::video::vlc().is_some());
         v.set_video_integrado_disponible(!cfg!(target_os = "linux"));
@@ -112,6 +116,61 @@ impl Ajustes {
             }
         });
 
+        let debil_a = Rc::downgrade(&a);
+        let con_ajustes = {
+            let debil: Weak<App> = Rc::downgrade(app);
+            Rc::new(move |f: &dyn Fn(&Rc<App>, &Ajustes)| {
+                if let (Some(app), Some(a)) = (debil.upgrade(), debil_a.upgrade()) {
+                    f(&app, &a);
+                }
+            })
+        };
+        v.on_elegir_sonido({
+            let con = con_ajustes.clone();
+            move |evento, indice| {
+                con(&|app, a| {
+                    let Some(evento) = Evento::de(&evento) else { return };
+                    let Some(valor) =
+                        usize::try_from(indice).ok().and_then(|i| a.valores_sonido.borrow().get(i).cloned())
+                    else {
+                        return;
+                    };
+                    a.poner_sonido(app, evento, valor);
+                    app.sonar(evento);
+                })
+            }
+        });
+        v.on_probar_sonido({
+            let con = con_ajustes.clone();
+            move |evento| {
+                con(&|app, _| {
+                    if let Some(evento) = Evento::de(&evento) {
+                        app.sonar(evento);
+                    }
+                })
+            }
+        });
+        v.on_anadir_sonido({
+            let con = con_ajustes.clone();
+            move |evento| {
+                con(&|app, a| {
+                    if let Some(evento) = Evento::de(&evento) {
+                        a.anadir_sonido(app, evento);
+                    }
+                })
+            }
+        });
+        v.on_quitar_sonido({
+            let con = con_ajustes.clone();
+            move |evento| {
+                con(&|app, a| {
+                    if let Some(evento) = Evento::de(&evento) {
+                        a.quitar_sonido(app, evento);
+                    }
+                })
+            }
+        });
+
         // La memoria cambia sola: se vuelve a medir mientras se ve.
         let (debil_app, debil) = (Rc::downgrade(app), Rc::downgrade(&a));
         a.reloj.start(TimerMode::Repeated, REFRESCO, move || {
@@ -132,15 +191,92 @@ impl Ajustes {
             v.set_video(p.video.as_str().into());
             v.set_imagenes(p.imagenes.as_str().into());
             v.set_zumbidos_de(p.zumbidos_de.as_str().into());
-            v.set_zumbido_sonido(p.zumbido_sonido);
             v.set_zumbido_abrir(p.zumbido_abrir);
             v.set_zumbido_grupos(p.zumbido_grupos);
             v.set_avisos(p.avisos.as_str().into());
-            v.set_sonido_mensajes(p.sonido_mensajes);
             v.set_render(p.render.as_str().into());
             v.set_stickers_siempre(p.stickers_siempre);
         }
+        self.refrescar_sonidos(app);
         self.refrescar_modulos(app);
+    }
+
+    /// Las listas de sonidos (incluidos y propios) y lo elegido para cada momento.
+    fn refrescar_sonidos(&self, app: &App) {
+        let opciones = sonidos::opciones(&app.datos);
+        let nombres: Vec<SharedString> = opciones.iter().map(|(_, n)| n.as_str().into()).collect();
+        let valores: Vec<String> = opciones.into_iter().map(|(v, _)| v).collect();
+        let v = &self.ventana;
+        v.set_opciones_sonido(ModelRc::new(VecModel::from(nombres)));
+        for evento in [Evento::Aviso, Evento::Chat, Evento::Zumbido] {
+            let valor = sonidos::valor_efectivo(&valor_sonido(app, evento), evento, &app.datos);
+            let indice = valores.iter().position(|x| *x == valor).unwrap_or(0) as i32;
+            let propio = sonidos::es_propio(&valor);
+            match evento {
+                Evento::Aviso => {
+                    v.set_indice_aviso(indice);
+                    v.set_propio_aviso(propio);
+                }
+                Evento::Chat => {
+                    v.set_indice_chat(indice);
+                    v.set_propio_chat(propio);
+                }
+                Evento::Zumbido => {
+                    v.set_indice_zumbido(indice);
+                    v.set_propio_zumbido(propio);
+                }
+            }
+        }
+        *self.valores_sonido.borrow_mut() = valores;
+    }
+
+    fn poner_sonido(&self, app: &App, evento: Evento, valor: String) {
+        {
+            let mut p = app.prefs.borrow_mut();
+            *match evento {
+                Evento::Aviso => &mut p.sonido_aviso,
+                Evento::Chat => &mut p.sonido_chat,
+                Evento::Zumbido => &mut p.sonido_zumbido,
+            } = valor;
+        }
+        app.guardar_preferencias();
+        self.ventana.set_aviso_sonidos(SharedString::new());
+        self.refrescar_sonidos(app);
+    }
+
+    /// «Añadir…»: elige un fichero, lo copia a la carpeta de sonidos y lo pone para ese momento.
+    fn anadir_sonido(&self, app: &App, evento: Evento) {
+        let elegido =
+            rfd::FileDialog::new().set_title("Elige un sonido").add_filter("Sonido", sonidos::EXTENSIONES).pick_file();
+        let Some(origen) = elegido else { return };
+        match sonidos::importar(&app.datos, &origen) {
+            Ok(valor) => {
+                self.poner_sonido(app, evento, valor);
+                app.sonar(evento);
+            }
+            Err(e) => self.ventana.set_aviso_sonidos(e.into()),
+        }
+    }
+
+    /// «Quitar»: borra el sonido propio elegido para ese momento; donde se usara vuelve el de por
+    /// defecto.
+    fn quitar_sonido(&self, app: &App, evento: Evento) {
+        let valor = valor_sonido(app, evento);
+        if !sonidos::es_propio(&valor) {
+            return;
+        }
+        sonidos::quitar(&app.datos, &valor);
+        {
+            let mut prefs = app.prefs.borrow_mut();
+            let p = &mut *prefs;
+            for campo in [&mut p.sonido_aviso, &mut p.sonido_chat, &mut p.sonido_zumbido] {
+                if *campo == valor {
+                    campo.clear();
+                }
+            }
+        }
+        app.guardar_preferencias();
+        self.refrescar_sonidos(app);
     }
 
     /// Servicios, cuentas y memoria.
@@ -245,4 +381,14 @@ fn servicios(app: &App) -> (Vec<ServicioAjustes>, u64) {
         v.push(bloque(Servicio::Pruebas, "PR", Color::from_rgb_u8(0x7a, 0x87, 0x97)));
     }
     (v, total)
+}
+
+/// Lo guardado para un momento (vacío: el de por defecto).
+fn valor_sonido(app: &App, evento: Evento) -> String {
+    let p = app.prefs();
+    match evento {
+        Evento::Aviso => p.sonido_aviso.clone(),
+        Evento::Chat => p.sonido_chat.clone(),
+        Evento::Zumbido => p.sonido_zumbido.clone(),
+    }
 }

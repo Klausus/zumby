@@ -2,7 +2,7 @@
 // izquierda y su contenido a la derecha. Los cambios se aplican al momento (salvo el renderizado,
 // que necesita reiniciar); «Aceptar» solo cierra.
 
-import { Palette } from "std-widgets.slint";
+import { ComboBox, Palette } from "std-widgets.slint";
 import {
     BarraTitulo, BotonPrincipal, BotonSecundario, Casilla, Estilo, Interruptor, MarcoVentana, Opcion,
 } from "comunes.slint";
@@ -322,6 +322,70 @@ component BloqueServicio inherits Rectangle {
     }
 }
 
+// Un momento con sonido: su lista de sonidos, escuchar, añadir uno propio y quitarlo.
+component FilaSonido inherits VerticalLayout {
+    in property <string> titulo;
+    in property <[string]> opciones;
+    in-out property <int> indice;
+    // El elegido es uno añadido por el usuario (se puede quitar).
+    in property <bool> propio;
+    callback elegido(int);
+    callback probar();
+    callback anadir();
+    callback quitar();
+    spacing: 4px;
+    Text {
+        text: root.titulo;
+        font-size: 12px;
+        color: Estilo.texto;
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        ComboBox {
+            width: 200px;
+            model: root.opciones;
+            current-index <=> root.indice;
+            selected => {
+                root.elegido(self.current-index);
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            BotonSecundario {
+                texto: "Escuchar";
+                habilitado: root.indice != 0;
+                clicked => {
+                    root.probar();
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            BotonSecundario {
+                texto: "Añadir…";
+                clicked => {
+                    root.anadir();
+                }
+            }
+        }
+
+        if root.propio: VerticalLayout {
+            alignment: center;
+            BotonSecundario {
+                texto: "Quitar";
+                peligro: true;
+                clicked => {
+                    root.quitar();
+                }
+            }
+        }
+    }
+}
+
 export component VentanaAjustes inherits Window {
     title: "Opciones de Zumby";
     width: 760px;
@@ -342,7 +406,6 @@ export component VentanaAjustes inherits Window {
     // Apariencia.
     in property <string> imagenes;
     in property <string> zumbidos-de;
-    in property <bool> zumbido-sonido;
     in property <bool> zumbido-abrir;
     in property <bool> zumbido-grupos;
     // Módulos y cuentas.
@@ -355,7 +418,15 @@ export component VentanaAjustes inherits Window {
     in property <bool> wayland;
     // En macOS, solo con Zumby instalado como app.
     in property <bool> sistema-disponible: true;
-    in property <bool> sonido-mensajes;
+    // Sonidos: las opciones (nombres) y la elegida para cada momento.
+    in property <[string]> opciones-sonido;
+    in-out property <int> indice-aviso;
+    in-out property <int> indice-chat;
+    in-out property <int> indice-zumbido;
+    in property <bool> propio-aviso;
+    in property <bool> propio-chat;
+    in property <bool> propio-zumbido;
+    in property <string> aviso-sonidos;
     // Rendimiento.
     in property <string> render;
     in property <string> render-actual;
@@ -377,6 +448,11 @@ export component VentanaAjustes inherits Window {
     callback quitar-cuenta(string);
     callback anadir-cuenta(string);
     callback abrir-carpeta();
+    // (momento: "aviso", "chat" o "zumbido", índice en opciones-sonido)
+    callback elegir-sonido(string, int);
+    callback probar-sonido(string);
+    callback anadir-sonido(string);
+    callback quitar-sonido(string);
 
     init => {
         Palette.color-scheme = ColorScheme.light;
@@ -709,14 +785,6 @@ export component VentanaAjustes inherits Window {
                                         spacing: 18px;
                                         alignment: start;
                                         Casilla {
-                                            texto: "Reproducir sonido";
-                                            marcada: root.zumbido-sonido;
-                                            cambiada(m) => {
-                                                root.marcar("zumbido_sonido", m);
-                                            }
-                                        }
-
-                                        Casilla {
                                             texto: "Abrir la conversación si está cerrada";
                                             marcada: root.zumbido-abrir;
                                             cambiada(m) => {
@@ -734,7 +802,7 @@ export component VentanaAjustes inherits Window {
                                     }
 
                                     Nota {
-                                        text: "De quien no aceptas zumbidos solo ves la línea «te ha enviado un zumbido», sin temblor ni sonido. En los grupos, con «Temblar también en grupos» el zumbido abre la conversación, suena y tiembla igual que en un chat individual.";
+                                        text: "De quien no aceptas zumbidos solo ves la línea «te ha enviado un zumbido», sin temblor ni sonido. En los grupos, con «Temblar también en grupos» el zumbido abre la conversación, suena y tiembla igual que en un chat individual. El sonido se elige en Notificaciones.";
                                     }
                                 }
                             }
@@ -834,16 +902,84 @@ export component VentanaAjustes inherits Window {
                                     }
                                 }
 
-                                Casilla {
-                                    texto: "Sonar al llegar un mensaje";
-                                    marcada: root.sonido-mensajes;
-                                    cambiada(m) => {
-                                        root.marcar("sonido_mensajes", m);
+                                Nota {
+                                    text: "Nunca se avisa (ni suena) de la conversación que tienes abierta delante, de los chats silenciados en su servicio ni de los canales, ni con tu estado en Ocupado.";
+                                }
+
+                                Rectangle {
+                                    height: 6px;
+                                }
+
+                                Subtitulo {
+                                    text: "Sonidos";
+                                }
+
+                                FilaSonido {
+                                    titulo: "Mensaje nuevo (con aviso)";
+                                    opciones: root.opciones-sonido;
+                                    indice <=> root.indice-aviso;
+                                    propio: root.propio-aviso;
+                                    elegido(i) => {
+                                        root.elegir-sonido("aviso", i);
+                                    }
+                                    probar => {
+                                        root.probar-sonido("aviso");
+                                    }
+                                    anadir => {
+                                        root.anadir-sonido("aviso");
+                                    }
+                                    quitar => {
+                                        root.quitar-sonido("aviso");
+                                    }
+                                }
+
+                                FilaSonido {
+                                    titulo: "Mensaje en la conversación abierta";
+                                    opciones: root.opciones-sonido;
+                                    indice <=> root.indice-chat;
+                                    propio: root.propio-chat;
+                                    elegido(i) => {
+                                        root.elegir-sonido("chat", i);
+                                    }
+                                    probar => {
+                                        root.probar-sonido("chat");
+                                    }
+                                    anadir => {
+                                        root.anadir-sonido("chat");
+                                    }
+                                    quitar => {
+                                        root.quitar-sonido("chat");
+                                    }
+                                }
+
+                                FilaSonido {
+                                    titulo: "Zumbido";
+                                    opciones: root.opciones-sonido;
+                                    indice <=> root.indice-zumbido;
+                                    propio: root.propio-zumbido;
+                                    elegido(i) => {
+                                        root.elegir-sonido("zumbido", i);
+                                    }
+                                    probar => {
+                                        root.probar-sonido("zumbido");
+                                    }
+                                    anadir => {
+                                        root.anadir-sonido("zumbido");
+                                    }
+                                    quitar => {
+                                        root.quitar-sonido("zumbido");
                                     }
                                 }
 
                                 Nota {
-                                    text: "Nunca se avisa (ni suena) de la conversación que tienes abierta delante, de los chats silenciados en su servicio ni de los canales, ni con tu estado en Ocupado.";
+                                    text: "Puedes añadir tus propios sonidos (WAV, MP3, OGG o FLAC, de hasta 10 segundos y 2 MB); se guardan en la carpeta de datos de Zumby.";
+                                }
+
+                                if root.aviso-sonidos != "": Text {
+                                    text: root.aviso-sonidos;
+                                    font-size: 12px;
+                                    color: #a42a25;
+                                    wrap: word-wrap;
                                 }
                             }
 

@@ -29,8 +29,11 @@ pub struct Preferencias {
     pub plegadas: BTreeSet<String>,
     /// Cómo avisar de los mensajes nuevos: "zumby" (aviso de la esquina), "sistema" o "ninguno".
     pub avisos: String,
-    /// Sonar al llegar un mensaje (cuando toca avisar).
-    pub sonido_mensajes: bool,
+    /// Sonido de cada momento (ver `sonidos.rs`): id de un incluido, "ninguno" o
+    /// "propio:<fichero>"; vacío, el de por defecto.
+    pub sonido_aviso: String,
+    pub sonido_chat: String,
+    pub sonido_zumbido: String,
     /// Cómo abrir los vídeos: "integrado", "ventana", "vlc" o "navegador" (§5).
     pub video: String,
     /// Columna de imágenes de la conversación: "derecha" o "izquierda" (§5).
@@ -38,7 +41,6 @@ pub struct Preferencias {
     /// De quién se aceptan zumbidos: "todos", "favoritos" o "nadie" (§8). De los demás solo se
     /// ve la línea.
     pub zumbidos_de: String,
-    pub zumbido_sonido: bool,
     /// Abrir la conversación si está cerrada (chats individuales).
     pub zumbido_abrir: bool,
     pub zumbido_grupos: bool,
@@ -58,11 +60,12 @@ impl Default for Preferencias {
             favoritos: BTreeSet::new(),
             plegadas: BTreeSet::new(),
             avisos: "zumby".into(),
-            sonido_mensajes: true,
+            sonido_aviso: String::new(),
+            sonido_chat: String::new(),
+            sonido_zumbido: String::new(),
             video: "integrado".into(),
             imagenes: "derecha".into(),
             zumbidos_de: "todos".into(),
-            zumbido_sonido: true,
             zumbido_abrir: true,
             zumbido_grupos: false,
             render: "cpu".into(),
@@ -297,7 +300,7 @@ mod tests {
         // Un fichero de antes de Ajustes: lo que falta toma el valor por defecto.
         let mut p: Preferencias = serde_json::from_str(r#"{"estado":"ausente","avisos":""}"#).unwrap();
         assert_eq!(p.estado, "ausente");
-        assert!(p.sonido_mensajes && p.zumbido_sonido && p.zumbido_abrir && !p.zumbido_grupos && !p.stickers_siempre);
+        assert!(p.sonido_aviso.is_empty() && p.zumbido_abrir && !p.zumbido_grupos && !p.stickers_siempre);
         assert_eq!((p.video.as_str(), p.imagenes.as_str(), p.render.as_str()), ("integrado", "derecha", "cpu"));
 
         assert!(p.acepta_zumbido("tg-1", "5"));

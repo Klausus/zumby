@@ -44,6 +44,7 @@ mod markdown;
 mod medios;
 mod memoria;
 mod sonido;
+mod sonidos;
 mod texto;
 mod video;
 mod vincular;
@@ -587,7 +588,11 @@ impl App {
                 let clave = (cuenta.clone(), mensaje.chat_id.clone());
                 let abierta = self.conversaciones.borrow().get(&clave).cloned();
                 if nuevo {
-                    self.avisar(&cuenta, &mensaje, en_directo, abierta.as_ref().is_some_and(|c| c.enfocada()));
+                    let enfocada = abierta.as_ref().is_some_and(|c| c.enfocada());
+                    self.avisar(&cuenta, &mensaje, en_directo, enfocada);
+                    if enfocada {
+                        self.sonar_en_chat(&cuenta, &mensaje, en_directo);
+                    }
                 }
                 match abierta {
                     // Solo la ventana que tiene ese chat abierto se entera (§5).
@@ -838,9 +843,7 @@ impl App {
             return;
         }
         let forma = self.forma_avisos.unwrap_or_else(|| avisos::Forma::de(&self.prefs.borrow().avisos));
-        if self.prefs().sonido_mensajes {
-            self.sonido.mensaje();
-        }
+        self.sonar(sonidos::Evento::Aviso);
         self.avisos.mostrar(
             forma,
             avisos::Contenido {
@@ -852,6 +855,33 @@ impl App {
                 grupo: chat.kind == ChatKind::Group,
             },
         );
+    }
+
+    /// Suena lo elegido en Ajustes para ese momento (o nada).
+    pub fn sonar(&self, evento: sonidos::Evento) {
+        let valor = {
+            let p = self.prefs();
+            match evento {
+                sonidos::Evento::Aviso => p.sonido_aviso.clone(),
+                sonidos::Evento::Chat => p.sonido_chat.clone(),
+                sonidos::Evento::Zumbido => p.sonido_zumbido.clone(),
+            }
+        };
+        if let Some(f) = sonidos::fuente(&valor, evento, &self.datos) {
+            self.sonido.reproducir(f);
+        }
+    }
+
+    /// Mensaje en la conversación que tienes delante: sin aviso, un sonido suave. Con las mismas
+    /// excepciones que los avisos (silenciado, canal, Ocupado); un zumbido suena como tal.
+    fn sonar_en_chat(&self, cuenta: &str, mensaje: &ChatMessage, en_directo: bool) {
+        let Ok(Some(chat)) = self.nucleo.chat(cuenta, &mensaje.chat_id) else { return };
+        let estado = self.prefs().estado.clone();
+        if avisos::hay_que_avisar(&estado, &chat, mensaje, en_directo, false)
+            && !zumby_core::zumbido::es_zumbido(mensaje.content.text())
+        {
+            self.sonar(sonidos::Evento::Chat);
+        }
     }
 
     /// Se ha pulsado un aviso: abre la conversación y la trae delante.
@@ -1057,8 +1087,6 @@ impl App {
         {
             let mut p = self.prefs.borrow_mut();
             let campo = match clave {
-                "zumbido_sonido" => &mut p.zumbido_sonido,
-                "sonido_mensajes" => &mut p.sonido_mensajes,
                 "zumbido_abrir" => &mut p.zumbido_abrir,
                 "zumbido_grupos" => &mut p.zumbido_grupos,
                 "stickers_siempre" => &mut p.stickers_siempre,

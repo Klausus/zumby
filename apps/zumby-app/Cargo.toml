@@ -12,7 +12,9 @@ notify-rust = "4.19.0"
 ogg = "0.9.2"
 opus-decoder = "0.1.1"
 qrcode = { version = "0.15.0", default-features = false }
-rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav"] }
+rfd = "0.18.0"
+# WAV para los sonidos incluidos; MP3, OGG Vorbis y FLAC para los que añada el usuario.
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav", "mp3", "vorbis", "flac"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 slint = { version = "1.19.1", features = ["raw-window-handle-06", "unstable-fontique-012", "unstable-winit-030"] }

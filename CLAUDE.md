@@ -366,7 +366,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 - **Al enviar:** el botón "Zumbido" manda 📳 con el mismo límite de tiempo, y tu propia ventana también tiembla.
 - **Ajustes:**
   - Aceptar zumbidos de todos, solo de favoritos o de nadie.
-  - Sonido sí o no.
+  - Sonido: uno de los incluidos, uno propio o ninguno (Ajustes › Notificaciones › Sonidos).
   - Abrir la conversación si está cerrada.
   - Temblar también en grupos.
 
@@ -536,17 +536,20 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - En la esquina de abajo a la derecha, encima del Dock (en macOS se lee la zona visible de la pantalla con `NSScreen`; en Windows y Linux, de momento, la pantalla menos 56 px). Como mucho 3, apilados hacia arriba con el más nuevo abajo; otro mensaje del mismo chat actualiza su aviso. Se cierran a los 7 s salvo con el ratón encima. Pulsarlo abre la conversación; abrirla de cualquier forma cierra su aviso.
      - **No se lleva el foco:** la ventana se crea sin activar y siempre encima (gancho de atributos de winit de Slint, solo para los avisos).
      - Preferencia `avisos` en `preferencias.json`: `zumby` (por defecto), `sistema` (notificación del sistema con `notify-rust`) o `ninguno`; para probar, `--avisos FORMA`. En Wayland siempre la del sistema (§15). Irá en Ajustes.
-     - **Sonido de mensaje nuevo** (`assets/sonidos/mensaje.wav`, dos notas que suben, sintetizado con ffmpeg): suena cuando toca avisar (mismas excepciones), aunque el aviso sea «ninguno»; se quita en Ajustes › Notificaciones.
+     - **Sonidos (decidido el 16/12/2026), en Ajustes › Notificaciones:** uno para cada momento: **mensaje con aviso** (aunque el aviso sea «ninguno»), **mensaje en la conversación abierta delante** (suave; mismas excepciones que los avisos) y **zumbido** (también al enviarlo). Cada uno se elige en una lista: «Sin sonido», los incluidos o los del usuario, con «Escuchar».
+       - **Incluidos** (`assets/sonidos/`, sintetizados con ffmpeg, propios): Dos notas (aviso por defecto), Campanita, Gota, Suave (conversación abierta por defecto), Tic y Zumbido.
+       - **Propios:** «Añadir…» abre el selector de ficheros (`rfd`, MIT) y copia el sonido a `<datos>/sonidos/` tras comprobar que se decodifica (WAV, MP3, OGG Vorbis o FLAC; rodio con symphonia), que ocupa ≤ 2 MB y dura ≤ 10 s (al sonar se corta a los 10 s). «Quitar» lo borra y donde se usaba vuelve el de por defecto. Igual que los paquetes de emojis, los importa cada usuario.
+       - En `preferencias.json`: `sonido_aviso`, `sonido_chat`, `sonido_zumbido` (id del incluido, `ninguno` o `propio:<fichero>`; vacío, el de por defecto). Código en `src/sonidos.rs`.
      - **Notificación del sistema en macOS:** `notify-rust` (NSUserNotificationCenter) solo funciona desde la app instalada (`Zumby.app` con su identificador); desde el terminal macOS la atribuye al Finder y no la muestra, sin dar error (probado el 16/12/2026). Hasta tener el instalador, en macOS la opción sale desactivada y se usa el aviso de Zumby. Con el `.app` habrá que pasar a UNUserNotificationCenter (`dev.klausus.zumby`) y pedir permiso.
      - Pendiente: zona de trabajo exacta en Windows (`SPI_GETWORKAREA`) y X11, pulsar la notificación del sistema para abrir el chat, contador en el Dock o la barra de tareas.
      - Columna de imágenes con degradado: el contacto (100 px) o el grupo y sus 6 primeros participantes, y la tuya abajo (72 px).
    - **Ajustes (16/12/2026):** `ui/ajustes.slint` (como `Ajustes.dc.html` y `AjustesApariencia.dc.html`) y `src/ajustes.rs`; se abre con el botón de los deslizadores junto al de la persona. Los cambios se guardan en `preferencias.json` y se aplican al momento («Aceptar» solo cierra). Secciones:
      - **General:** «Abrir los vídeos» (§5); VLC sale desactivado si no está instalado y, en Linux, «dentro del chat».
-     - **Apariencia y ventanas:** modo (Lite desactivado hasta hacerlo), imágenes a la derecha o a la izquierda (también en las ventanas abiertas), paquetes de emojis (solo Noto; importar, más adelante) y zumbidos (§8: de todos, solo favoritos o nadie —de los demás solo la línea—, sonido, abrir la conversación, temblar en grupos; con esta última, un zumbido de grupo abre la conversación, suena y tiembla como uno individual, y no lleva aviso).
+     - **Apariencia y ventanas:** modo (Lite desactivado hasta hacerlo), imágenes a la derecha o a la izquierda (también en las ventanas abiertas), paquetes de emojis (solo Noto; importar, más adelante) y zumbidos (§8: de todos, solo favoritos o nadie —de los demás solo la línea—, abrir la conversación, temblar en grupos; el sonido, en Notificaciones; con esta última, un zumbido de grupo abre la conversación, suena y tiembla como uno individual, y no lleva aviso).
      - **Módulos y cuentas:** un bloque por servicio con interruptor y sus cuentas, con estado y **memoria de cada módulo** (huella física en macOS con `proc_pid_rusage`; RSS en Linux; Windows pendiente). WhatsApp y Signal, «próximamente».
        - **Pausar** una cuenta para su proceso (`EstadoCuenta::EnPausa`, distinta de la pausa por fallos) y **sus chats se siguen viendo**. Se recuerda en `cuentas.json` (`pausada`). **Desactivar un servicio** pausa todas sus cuentas y se recuerda en `preferencias.json`; al activarlo vuelven las que no se pausaron a mano.
        - **Cerrar sesión** (con confirmación): `logout` en el servicio, y la cuenta se quita con sus datos (`Nucleo::cerrar_sesion` → `Aviso::SesionCerrada`). Si la cuenta está en pausa, el servicio no se entera: se avisa de que hay que cerrarla también desde el móvil. Un id de cuenta cuya carpeta aún se está borrando no se reutiliza.
-     - **Notificaciones:** aviso de Zumby, notificación del sistema o ninguno.
+     - **Notificaciones:** aviso de Zumby, notificación del sistema o ninguno, y los sonidos (ver «Aviso emergente y notificaciones»).
      - **Rendimiento:** renderizado CPU/GPU (se aplica al reiniciar; `--render` sigue mandando), «Animar los stickers siempre» y memoria de Zumby y de los módulos.
      - **Privacidad y datos:** carpeta de datos (con «Abrir carpeta») y dónde está la clave de cifrado.
      - Opción de prueba: `--ajustes N` abre la sección N y, con `--captura`, la guarda.

@@ -28,6 +28,8 @@ use zumby_core::protocolo::{
 };
 use zumby_core::zumbido::es_zumbido;
 
+use crate::sonidos::Evento;
+
 use crate::markdown::a_markdown;
 use crate::medios::{Decodificada, Peticion};
 use crate::video::{self, ModoVideo};
@@ -347,9 +349,7 @@ impl Conversacion {
                 con(&|c, app| {
                     app.nucleo.enviar_texto(&c.cuenta, &c.chat, FormattedText::plain("📳"));
                     // Tu propia ventana también tiembla (§8).
-                    if app.prefs().zumbido_sonido {
-                        app.sonido.zumbido();
-                    }
+                    app.sonar(Evento::Zumbido);
                     c.temblar(app.temblor_contenido);
                     c.cuenta_atras(ESPERA_ZUMBIDO);
                 })
@@ -454,18 +454,15 @@ impl Conversacion {
     /// estés haciendo) y tiembla, si se aceptan de este chat. En grupos, solo la línea salvo que
     /// en Ajustes se pida temblar también (§8).
     pub fn zumbido_recibido(&self, app: &App) {
-        let (tiembla, suena) = {
+        let tiembla = {
             let p = app.prefs();
-            let tiembla = p.acepta_zumbido(&self.cuenta, &self.chat)
-                && (self.tipo == ChatKind::Direct || (self.tipo == ChatKind::Group && p.zumbido_grupos));
-            (tiembla, p.zumbido_sonido)
+            p.acepta_zumbido(&self.cuenta, &self.chat)
+                && (self.tipo == ChatKind::Direct || (self.tipo == ChatKind::Group && p.zumbido_grupos))
         };
         if !tiembla {
             return;
         }
-        if suena {
-            app.sonido.zumbido();
-        }
+        app.sonar(Evento::Zumbido);
         let ventana = self.ventana.window();
         ventana.set_minimized(false);
         // Encima de todo mientras tiembla, y luego otra vez normal: se ve sin robar el foco.
