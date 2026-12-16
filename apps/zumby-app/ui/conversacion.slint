@@ -531,6 +531,82 @@ component FilaMensaje inherits VerticalLayout {
     }
 }
 
+// Columna de imágenes (132 px): arriba el contacto (o el grupo y sus participantes), abajo la
+// tuya. Va a la derecha o a la izquierda según los ajustes (§5).
+component ColumnaImagenes inherits Rectangle {
+    in property <bool> grupo;
+    in property <string> iniciales-contacto;
+    in property <color> fondo-contacto;
+    in property <color> tinta-contacto;
+    in property <[InfoParticipante]> en-columna;
+    in property <string> total-participantes;
+    in property <string> mas-participantes;
+    in property <string> iniciales-propias;
+        width: 132px;
+        background: @linear-gradient(180deg, #f3f8fe 0%, #e6eef8 100%);
+        VerticalLayout {
+            padding-top: 14px;
+            padding-bottom: 14px;
+            spacing: 10px;
+            alignment: space-between;
+            VerticalLayout {
+                spacing: 10px;
+                if !root.grupo: HorizontalLayout {
+                    alignment: center;
+                    Avatar {
+                        tamano: 100px;
+                        iniciales: root.iniciales-contacto;
+                        fondo: root.fondo-contacto;
+                        tinta: root.tinta-contacto;
+                        // Presencia aún desconocida (§5): anillo gris.
+                        estado: Estilo.sin-presencia;
+                    }
+                }
+                if root.grupo: HorizontalLayout {
+                    alignment: center;
+                    AvatarGrupo { }
+                }
+                if root.grupo: VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 8px;
+                    spacing: 6px;
+                    for p in root.en-columna: Participante {
+                        iniciales: p.iniciales;
+                        nombre: p.nombre;
+                        fondo: p.fondo;
+                        tinta: p.tinta;
+                    }
+                    if root.en-columna.length == 0 && root.total-participantes != "": Text {
+                        text: root.total-participantes;
+                        color: Estilo.secundario;
+                        font-size: 11px;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if root.mas-participantes != "": HorizontalLayout {
+                        padding-left: 32px;
+                        Text {
+                            text: root.mas-participantes;
+                            color: Estilo.secundario-2;
+                            font-size: 11px;
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                Avatar {
+                    tamano: 72px;
+                    iniciales: root.iniciales-propias;
+                    fondo: #f2c48f;
+                    tinta: #6b3d10;
+                    estado: Estilo.disponible;
+                }
+            }
+        }
+}
+
 export component VentanaConversacion inherits Window {
     title: root.titulo + " – Conversación";
     no-frame: true;
@@ -553,6 +629,8 @@ export component VentanaConversacion inherits Window {
     in property <color> fondo-contacto;
     in property <color> tinta-contacto;
     in property <string> iniciales-propias;
+    // La columna a la izquierda (si no, a la derecha; §5).
+    in property <bool> imagenes-izquierda;
 
     // Grupo: cabecera con los participantes y su lista en la columna derecha.
     in property <bool> grupo;
@@ -722,6 +800,22 @@ export component VentanaConversacion inherits Window {
 
             HorizontalLayout {
                 vertical-stretch: 1;
+
+                if root.imagenes-izquierda: ColumnaImagenes {
+                    grupo: root.grupo;
+                    iniciales-contacto: root.iniciales-contacto;
+                    fondo-contacto: root.fondo-contacto;
+                    tinta-contacto: root.tinta-contacto;
+                    en-columna: root.en-columna;
+                    total-participantes: root.total-participantes;
+                    mas-participantes: root.mas-participantes;
+                    iniciales-propias: root.iniciales-propias;
+                }
+
+                if root.imagenes-izquierda: Rectangle {
+                    width: 1px;
+                    background: #e1e9f3;
+                }
 
                 VerticalLayout {
                     horizontal-stretch: 1;
@@ -902,70 +996,15 @@ export component VentanaConversacion inherits Window {
                     background: #e1e9f3;
                 }
 
-                // Columna de imágenes (132 px): arriba el contacto (o el grupo y sus
-                // participantes), abajo la tuya.
-                Rectangle {
-                    width: 132px;
-                    background: @linear-gradient(180deg, #f3f8fe 0%, #e6eef8 100%);
-                    VerticalLayout {
-                        padding-top: 14px;
-                        padding-bottom: 14px;
-                        spacing: 10px;
-                        alignment: space-between;
-                        VerticalLayout {
-                            spacing: 10px;
-                            if !root.grupo: HorizontalLayout {
-                                alignment: center;
-                                Avatar {
-                                    tamano: 100px;
-                                    iniciales: root.iniciales-contacto;
-                                    fondo: root.fondo-contacto;
-                                    tinta: root.tinta-contacto;
-                                    // Presencia aún desconocida (§5): anillo gris.
-                                    estado: Estilo.sin-presencia;
-                                }
-                            }
-                            if root.grupo: HorizontalLayout {
-                                alignment: center;
-                                AvatarGrupo { }
-                            }
-                            if root.grupo: VerticalLayout {
-                                padding-left: 12px;
-                                padding-right: 8px;
-                                spacing: 6px;
-                                for p in root.en-columna: Participante {
-                                    iniciales: p.iniciales;
-                                    nombre: p.nombre;
-                                    fondo: p.fondo;
-                                    tinta: p.tinta;
-                                }
-                                if root.en-columna.length == 0 && root.total-participantes != "": Text {
-                                    text: root.total-participantes;
-                                    color: Estilo.secundario;
-                                    font-size: 11px;
-                                    horizontal-alignment: center;
-                                    wrap: word-wrap;
-                                }
-                                if root.mas-participantes != "": Text {
-                                    text: root.mas-participantes;
-                                    color: Estilo.secundario-2;
-                                    font-size: 11px;
-                                    x: 32px;
-                                }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            alignment: center;
-                            Avatar {
-                                tamano: 72px;
-                                iniciales: root.iniciales-propias;
-                                fondo: #f2c48f;
-                                tinta: #6b3d10;
-                                estado: Estilo.disponible;
-                            }
-                        }
-                    }
+                if !root.imagenes-izquierda: ColumnaImagenes {
+                    grupo: root.grupo;
+                    iniciales-contacto: root.iniciales-contacto;
+                    fondo-contacto: root.fondo-contacto;
+                    tinta-contacto: root.tinta-contacto;
+                    en-columna: root.en-columna;
+                    total-participantes: root.total-participantes;
+                    mas-participantes: root.mas-participantes;
+                    iniciales-propias: root.iniciales-propias;
                 }
 
                 // Panel del vídeo (§5). Siempre existe para que `hueco` tenga medidas; sin vídeo

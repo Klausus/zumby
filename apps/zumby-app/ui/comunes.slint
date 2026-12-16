@@ -419,3 +419,168 @@ export component Candado inherits Path {
     stroke-width: 1.1px;
     fill: transparent;
 }
+
+// Interruptor (activar o desactivar un módulo): verde encendido, gris apagado.
+export component Interruptor inherits Rectangle {
+    in property <bool> activo;
+    in property <bool> habilitado: true;
+    callback cambiado(bool);
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    background: root.activo ? Estilo.disponible : #b6c2cf;
+    opacity: root.habilitado ? 1 : 0.5;
+    animate background { duration: 120ms; }
+    Rectangle {
+        x: root.activo ? parent.width - self.width - 2px : 2px;
+        y: 2px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: #ffffff;
+        animate x { duration: 120ms; }
+    }
+
+    TouchArea {
+        mouse-cursor: root.habilitado ? pointer : default;
+        clicked => {
+            if (root.habilitado) {
+                root.cambiado(!root.activo);
+            }
+        }
+    }
+}
+
+// Opción de una elección (botón de radio) con su texto y, si hay, una explicación debajo.
+export component Opcion inherits Rectangle {
+    in property <string> texto;
+    in property <string> detalle;
+    in property <bool> marcada;
+    in property <bool> habilitada: true;
+    callback clicked();
+    opacity: root.habilitada ? 1 : 0.5;
+    HorizontalLayout {
+        spacing: 7px;
+        VerticalLayout {
+            padding-top: 2px;
+            alignment: start;
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                border-width: 1px;
+                border-color: root.marcada ? Estilo.acento : #8fa3bb;
+                background: #ffffff;
+                if root.marcada: Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: Estilo.acento;
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 1px;
+            Text {
+                text: root.texto;
+                color: Estilo.texto;
+                font-size: 12px;
+            }
+
+            if root.detalle != "": Text {
+                text: root.detalle;
+                color: Estilo.secundario-2;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: root.habilitada ? pointer : default;
+        clicked => {
+            if (root.habilitada) {
+                root.clicked();
+            }
+        }
+    }
+}
+
+// Casilla de verificación con su texto.
+export component Casilla inherits Rectangle {
+    in property <string> texto;
+    in property <bool> marcada;
+    in property <bool> habilitada: true;
+    callback cambiada(bool);
+    opacity: root.habilitada ? 1 : 0.5;
+    HorizontalLayout {
+        spacing: 7px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                border-radius: 3px;
+                border-width: 1px;
+                border-color: root.marcada ? Estilo.acento : #8fa3bb;
+                background: root.marcada ? Estilo.acento : #ffffff;
+                if root.marcada: Path {
+                    width: 10px;
+                    height: 10px;
+                    viewbox-width: 10;
+                    viewbox-height: 10;
+                    commands: "M 2 5.2 L 4.2 7.4 L 8.2 2.8";
+                    stroke: #ffffff;
+                    stroke-width: 1.6px;
+                    fill: transparent;
+                }
+            }
+        }
+
+        Text {
+            text: root.texto;
+            color: Estilo.texto;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: root.habilitada ? pointer : default;
+        clicked => {
+            if (root.habilitada) {
+                root.cambiada(!root.marcada);
+            }
+        }
+    }
+}
+
+// Botón blanco con borde (Pausar, Cancelar…); en rojo para lo que borra (Cerrar sesión).
+export component BotonSecundario inherits Rectangle {
+    in property <string> texto;
+    in property <bool> peligro;
+    in property <bool> habilitado: true;
+    callback clicked();
+    height: 26px;
+    width: etiqueta.preferred-width + 20px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: root.peligro ? #e2b4b1 : Estilo.borde-control;
+    background: zona.has-hover && root.habilitado ? (root.peligro ? #fdf1f0 : #eef5fd) : #ffffff;
+    opacity: root.habilitado ? 1 : 0.5;
+    etiqueta := Text {
+        text: root.texto;
+        color: root.peligro ? #a42a25 : Estilo.icono;
+        font-size: 12px;
+    }
+
+    zona := TouchArea {
+        mouse-cursor: root.habilitado ? pointer : default;
+        clicked => {
+            if (root.habilitado) {
+                root.clicked();
+            }
+        }
+    }
+}

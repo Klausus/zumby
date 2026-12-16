@@ -1,0 +1,991 @@
+// Ajustes de Zumby, como docs/mockup/Ajustes.dc.html y AjustesApariencia.dc.html: secciones a la
+// izquierda y su contenido a la derecha. Los cambios se aplican al momento (salvo el renderizado,
+// que necesita reiniciar); «Aceptar» solo cierra.
+
+import { Palette } from "std-widgets.slint";
+import {
+    BarraTitulo, BotonPrincipal, BotonSecundario, Casilla, Estilo, Interruptor, MarcoVentana, Opcion,
+} from "comunes.slint";
+
+export struct CuentaAjustes {
+    id: string,
+    nombre: string,
+    // "conectada · 52 MB", "en pausa"…
+    detalle: string,
+    color: color,
+    pausada: bool,
+    // Texto del botón que la quita: «Cerrar sesión» (o «Quitar», la de pruebas).
+    quitar: string,
+}
+
+export struct ServicioAjustes {
+    clave: string,
+    nombre: string,
+    sigla: string,
+    color: color,
+    // Hay módulo para este servicio (si no, «Próximamente»).
+    disponible: bool,
+    activado: bool,
+    resumen: string,
+    cuentas: [CuentaAjustes],
+}
+
+// Una sección en la barra de la izquierda.
+component Seccion inherits Rectangle {
+    in property <string> texto;
+    in property <bool> elegida;
+    callback clicked();
+    height: 34px;
+    border-radius: 4px;
+    background: root.elegida ? Estilo.acento : (zona.has-hover ? #dbe9fb : transparent);
+    Text {
+        x: 12px;
+        text: root.texto;
+        color: root.elegida ? #ffffff : Estilo.texto;
+        font-size: 13px;
+        font-weight: root.elegida ? 600 : 400;
+    }
+
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Título de un bloque de opciones.
+component Subtitulo inherits Text {
+    color: Estilo.cabecera-grupo;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+component Nota inherits Text {
+    color: Estilo.secundario-2;
+    font-size: 11px;
+    wrap: word-wrap;
+}
+
+// Modo de ventanas (Clásico o Lite), con su dibujo.
+component TarjetaModo inherits Rectangle {
+    in property <string> titulo;
+    in property <string> texto;
+    in property <string> dibujo;
+    in property <bool> elegida;
+    in property <bool> habilitada: true;
+    callback clicked();
+    height: 48px;
+    border-radius: 6px;
+    border-width: root.elegida ? 2px : 1px;
+    border-color: root.elegida ? Estilo.acento : Estilo.borde-control;
+    background: root.elegida ? #eef5fd : #ffffff;
+    opacity: root.habilitada ? 1 : 0.55;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        Path {
+            width: 30px;
+            height: 24px;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 30;
+            viewbox-height: 24;
+            commands: root.dibujo;
+            stroke: root.elegida ? Estilo.acento : Estilo.secundario-2;
+            stroke-width: 1.3px;
+            fill: #ffffff;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.titulo;
+                font-weight: 600;
+                color: Estilo.texto;
+            }
+
+            Text {
+                text: root.texto;
+                font-size: 11px;
+                color: Estilo.secundario;
+            }
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: root.habilitada ? pointer : default;
+        clicked => {
+            if (root.habilitada) {
+                root.clicked();
+            }
+        }
+    }
+}
+
+// Un servicio con sus cuentas (Módulos y cuentas).
+component BloqueServicio inherits Rectangle {
+    in property <ServicioAjustes> servicio;
+    in property <string> confirmando;
+    callback activar(bool);
+    callback pausar(string);
+    callback reanudar(string);
+    callback quitar(string);
+    callback confirmar(string);
+    callback anadir();
+    border-width: 1px;
+    border-color: #d5e1ef;
+    border-radius: 6px;
+    clip: true;
+    VerticalLayout {
+        Rectangle {
+            height: 44px;
+            background: #f6f9fd;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 10px;
+                Rectangle {
+                    width: 26px;
+                    height: 26px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 6px;
+                    background: root.servicio.disponible && root.servicio.activado ? root.servicio.color : Estilo.sin-presencia;
+                    Text {
+                        text: root.servicio.sigla;
+                        color: #ffffff;
+                        font-size: 11px;
+                        font-weight: 700;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 5px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: root.servicio.nombre;
+                        font-weight: 600;
+                        color: Estilo.texto;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: "· " + root.servicio.resumen;
+                        font-size: 12px;
+                        color: Estilo.secundario;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Interruptor {
+                        activo: root.servicio.activado;
+                        habilitado: root.servicio.disponible;
+                        cambiado(a) => {
+                            root.activar(a);
+                        }
+                    }
+                }
+            }
+        }
+
+        for c in root.servicio.cuentas: Rectangle {
+            height: root.confirmando == c.id ? 62px : 42px;
+            Rectangle {
+                y: 0;
+                height: 1px;
+                background: #e1e9f3;
+            }
+
+            VerticalLayout {
+                padding-left: 48px;
+                padding-right: 12px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 4px;
+                        background: c.pausada ? #ffffff : c.color;
+                        border-width: c.pausada ? 1px : 0px;
+                        border-color: Estilo.sin-presencia;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 5px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: c.nombre;
+                            font-weight: 600;
+                            color: Estilo.texto;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: "· " + c.detalle;
+                            font-size: 12px;
+                            color: Estilo.secundario;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                    }
+
+                    if root.confirmando != c.id: HorizontalLayout {
+                        spacing: 6px;
+                        BotonSecundario {
+                            texto: c.pausada ? "Reanudar" : "Pausar";
+                            habilitado: root.servicio.activado;
+                            clicked => {
+                                if (c.pausada) {
+                                    root.reanudar(c.id);
+                                } else {
+                                    root.pausar(c.id);
+                                }
+                            }
+                        }
+
+                        BotonSecundario {
+                            texto: c.quitar;
+                            peligro: true;
+                            clicked => {
+                                root.confirmar(c.id);
+                            }
+                        }
+                    }
+                }
+
+                // Confirmación antes de cerrar la sesión (borra lo guardado en Zumby).
+                if root.confirmando == c.id: HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: c.pausada || !root.servicio.activado
+                            ? "La cuenta está en pausa: se borrará de Zumby, pero cierra la sesión también desde el móvil."
+                            : "Se cerrará la sesión y se borrarán los mensajes guardados en Zumby.";
+                        font-size: 11px;
+                        color: #a42a25;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        wrap: word-wrap;
+                    }
+
+                    BotonSecundario {
+                        texto: "Cancelar";
+                        clicked => {
+                            root.confirmar("");
+                        }
+                    }
+
+                    BotonSecundario {
+                        texto: c.quitar;
+                        peligro: true;
+                        clicked => {
+                            root.quitar(c.id);
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.servicio.disponible && root.servicio.activado: Rectangle {
+            height: 30px;
+            Rectangle {
+                y: 0;
+                height: 1px;
+                background: #e1e9f3;
+            }
+
+            enlace := Text {
+                x: 48px;
+                text: "+ Añadir cuenta de " + root.servicio.nombre;
+                font-size: 12px;
+                font-weight: 600;
+                color: zona-anadir.has-hover ? #123f7d : #1f5fb8;
+            }
+
+            zona-anadir := TouchArea {
+                x: enlace.x;
+                width: enlace.width;
+                mouse-cursor: pointer;
+                clicked => {
+                    root.anadir();
+                }
+            }
+        }
+    }
+}
+
+export component VentanaAjustes inherits Window {
+    title: "Opciones de Zumby";
+    width: 760px;
+    height: 600px;
+    no-frame: true;
+    background: transparent;
+    default-font-family: "Segoe UI";
+    default-font-size: 13px;
+
+    // 0 General, 1 Apariencia y ventanas, 2 Módulos y cuentas, 3 Notificaciones, 4 Rendimiento,
+    // 5 Privacidad y datos.
+    in-out property <int> seccion: 0;
+
+    // General.
+    in property <string> video;
+    in property <bool> vlc-disponible;
+    in property <bool> video-integrado-disponible: true;
+    // Apariencia.
+    in property <string> imagenes;
+    in property <string> zumbidos-de;
+    in property <bool> zumbido-sonido;
+    in property <bool> zumbido-abrir;
+    in property <bool> zumbido-grupos;
+    // Módulos y cuentas.
+    in property <[ServicioAjustes]> servicios;
+    in property <string> memoria-modulos;
+    in property <string> aviso-modulos;
+    in-out property <string> confirmando;
+    // Notificaciones.
+    in property <string> avisos;
+    in property <bool> wayland;
+    // Rendimiento.
+    in property <string> render;
+    in property <string> render-actual;
+    in property <bool> stickers-siempre;
+    in property <string> memoria-app;
+    // Privacidad y datos.
+    in property <string> carpeta-datos;
+    in property <string> donde-clave;
+
+    callback arrastrar();
+    callback cerrar();
+    // Una opción de varias: (clave, valor), p. ej. ("video", "vlc").
+    callback elegir(string, string);
+    // Una casilla: (clave, marcada).
+    callback marcar(string, bool);
+    callback activar-servicio(string, bool);
+    callback pausar(string);
+    callback reanudar(string);
+    callback quitar-cuenta(string);
+    callback anadir-cuenta(string);
+    callback abrir-carpeta();
+
+    init => {
+        Palette.color-scheme = ColorScheme.light;
+    }
+
+    MarcoVentana {
+        VerticalLayout {
+            padding: 1px;
+            BarraTitulo {
+                titulo: "Opciones de Zumby";
+                minimizar: false;
+                arrastrar => {
+                    root.arrastrar();
+                }
+                cerrado => {
+                    root.cerrar();
+                }
+            }
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+                // Secciones.
+                Rectangle {
+                    width: 180px;
+                    background: @linear-gradient(180deg, #eaf2fc 0%, #f6f9fd 100%);
+                    Rectangle {
+                        x: parent.width - 1px;
+                        width: 1px;
+                        background: #d5e1ef;
+                    }
+
+                    VerticalLayout {
+                        padding: 8px;
+                        padding-top: 12px;
+                        spacing: 2px;
+                        alignment: start;
+                        for nombre[i] in ["General", "Apariencia y ventanas", "Módulos y cuentas", "Notificaciones", "Rendimiento", "Privacidad y datos"]: Seccion {
+                            texto: nombre;
+                            elegida: root.seccion == i;
+                            clicked => {
+                                root.seccion = i;
+                                root.confirmando = "";
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    padding-top: 18px;
+                    padding-bottom: 14px;
+                    spacing: 12px;
+
+                    VerticalLayout {
+                        spacing: 3px;
+                        Text {
+                            text: ["General", "Apariencia y ventanas", "Módulos y cuentas", "Notificaciones", "Rendimiento", "Privacidad y datos"][root.seccion];
+                            font-size: 18px;
+                            font-weight: 600;
+                            color: Estilo.titulo;
+                        }
+
+                        Text {
+                            text: [
+                                "Cómo se abren los vídeos.",
+                                "Cómo se ven las conversaciones, los emojis y los zumbidos.",
+                                "Cada cuenta se ejecuta en su propio proceso. Un módulo desactivado o una cuenta en pausa no se ejecutan ni consumen memoria.",
+                                "Cómo te avisa Zumby de los mensajes nuevos.",
+                                "Memoria y procesador.",
+                                "Qué guarda Zumby en este ordenador y cómo lo protege."
+                            ][root.seccion];
+                            font-size: 12px;
+                            color: Estilo.secundario;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    Flickable {
+                        vertical-stretch: 1;
+                        content-height: max(self.height, contenido.preferred-height);
+                        contenido := VerticalLayout {
+                            width: parent.width;
+                            alignment: start;
+                            spacing: 16px;
+
+                            // General.
+                            if root.seccion == 0: VerticalLayout {
+                                spacing: 8px;
+                                Subtitulo {
+                                    text: "Abrir los vídeos";
+                                }
+
+                                Opcion {
+                                    texto: "Dentro del chat";
+                                    detalle: root.video-integrado-disponible ? "La ventana se ensancha y el vídeo sale a la derecha." : "En Linux se abren en una ventana aparte.";
+                                    habilitada: root.video-integrado-disponible;
+                                    marcada: root.video == "integrado";
+                                    clicked => {
+                                        root.elegir("video", "integrado");
+                                    }
+                                }
+
+                                Opcion {
+                                    texto: "En una ventana aparte";
+                                    marcada: root.video == "ventana";
+                                    clicked => {
+                                        root.elegir("video", "ventana");
+                                    }
+                                }
+
+                                Opcion {
+                                    texto: "Con VLC";
+                                    detalle: root.vlc-disponible ? "" : "VLC no está instalado.";
+                                    habilitada: root.vlc-disponible;
+                                    marcada: root.video == "vlc";
+                                    clicked => {
+                                        root.elegir("video", "vlc");
+                                    }
+                                }
+
+                                Opcion {
+                                    texto: "En el navegador";
+                                    marcada: root.video == "navegador";
+                                    clicked => {
+                                        root.elegir("video", "navegador");
+                                    }
+                                }
+
+                                Nota {
+                                    text: "Con clic derecho sobre un vídeo puedes abrirlo de cualquiera de las otras formas.";
+                                }
+                            }
+
+                            // Apariencia y ventanas.
+                            if root.seccion == 1: VerticalLayout {
+                                spacing: 16px;
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Subtitulo {
+                                        text: "Modo de ventanas";
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        TarjetaModo {
+                                            titulo: "Clásico";
+                                            texto: "Una ventana por conversación";
+                                            dibujo: "M 1 1 L 10 1 L 10 21 L 1 21 Z M 13 3 L 28 3 L 28 15 L 13 15 Z M 16 9 L 28 9 L 28 21 L 16 21 Z";
+                                            elegida: true;
+                                        }
+
+                                        TarjetaModo {
+                                            titulo: "Lite (próximamente)";
+                                            texto: "Todo en una ventana con pestañas";
+                                            dibujo: "M 1 2 L 29 2 L 29 22 L 1 22 Z M 10 2 L 10 22 M 10 7 L 29 7";
+                                            habilitada: false;
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Subtitulo {
+                                        text: "Imágenes en las conversaciones";
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 18px;
+                                        alignment: start;
+                                        Opcion {
+                                            texto: "A la derecha";
+                                            marcada: root.imagenes != "izquierda";
+                                            clicked => {
+                                                root.elegir("imagenes", "derecha");
+                                            }
+                                        }
+
+                                        Opcion {
+                                            texto: "A la izquierda";
+                                            marcada: root.imagenes == "izquierda";
+                                            clicked => {
+                                                root.elegir("imagenes", "izquierda");
+                                            }
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        alignment: start;
+                                        Subtitulo {
+                                            text: "Paquetes de emojis";
+                                        }
+
+                                        Text {
+                                            text: "· el principal se usa primero; si le falta un emoji, el siguiente";
+                                            font-size: 12px;
+                                            color: Estilo.secundario-2;
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        border-width: 1px;
+                                        border-color: #d5e1ef;
+                                        border-radius: 6px;
+                                        clip: true;
+                                        VerticalLayout {
+                                            Rectangle {
+                                                height: 42px;
+                                                background: #eef5fd;
+                                                HorizontalLayout {
+                                                    padding-left: 12px;
+                                                    padding-right: 12px;
+                                                    spacing: 10px;
+                                                    VerticalLayout {
+                                                        width: 180px;
+                                                        alignment: center;
+                                                        Text {
+                                                            text: "Noto Color Emoji";
+                                                            font-weight: 600;
+                                                            color: Estilo.texto;
+                                                        }
+
+                                                        Text {
+                                                            text: "Estilo Android · incluido";
+                                                            font-size: 11px;
+                                                            color: Estilo.secundario-2;
+                                                        }
+                                                    }
+
+                                                    Text {
+                                                        text: "😀 😂 😍 🤔 👍 ❤\u{FE0F}";
+                                                        font-size: 18px;
+                                                        vertical-alignment: center;
+                                                        horizontal-stretch: 1;
+                                                    }
+
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        Rectangle {
+                                                            height: 18px;
+                                                            width: principal.preferred-width + 14px;
+                                                            border-radius: 9px;
+                                                            background: Estilo.acento;
+                                                            principal := Text {
+                                                                text: "Principal";
+                                                                color: #ffffff;
+                                                                font-size: 10px;
+                                                                font-weight: 700;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                height: 40px;
+                                                background: #f6f9fd;
+                                                HorizontalLayout {
+                                                    padding-left: 12px;
+                                                    padding-right: 12px;
+                                                    spacing: 12px;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        BotonSecundario {
+                                                            texto: "Importar paquete…";
+                                                            habilitado: false;
+                                                        }
+                                                    }
+
+                                                    Text {
+                                                        text: "Próximamente: importar otros paquetes y emoticonos de texto.";
+                                                        font-size: 11px;
+                                                        color: Estilo.secundario-2;
+                                                        vertical-alignment: center;
+                                                        overflow: elide;
+                                                        horizontal-stretch: 1;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 8px;
+                                    Subtitulo {
+                                        text: "Zumbidos";
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 18px;
+                                        alignment: start;
+                                        Text {
+                                            text: "Aceptar zumbidos de";
+                                            font-size: 12px;
+                                            color: Estilo.texto;
+                                        }
+
+                                        Opcion {
+                                            texto: "Todos";
+                                            marcada: root.zumbidos-de != "favoritos" && root.zumbidos-de != "nadie";
+                                            clicked => {
+                                                root.elegir("zumbidos_de", "todos");
+                                            }
+                                        }
+
+                                        Opcion {
+                                            texto: "Solo favoritos";
+                                            marcada: root.zumbidos-de == "favoritos";
+                                            clicked => {
+                                                root.elegir("zumbidos_de", "favoritos");
+                                            }
+                                        }
+
+                                        Opcion {
+                                            texto: "Nadie";
+                                            marcada: root.zumbidos-de == "nadie";
+                                            clicked => {
+                                                root.elegir("zumbidos_de", "nadie");
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 18px;
+                                        alignment: start;
+                                        Casilla {
+                                            texto: "Reproducir sonido";
+                                            marcada: root.zumbido-sonido;
+                                            cambiada(m) => {
+                                                root.marcar("zumbido_sonido", m);
+                                            }
+                                        }
+
+                                        Casilla {
+                                            texto: "Abrir la conversación si está cerrada";
+                                            marcada: root.zumbido-abrir;
+                                            cambiada(m) => {
+                                                root.marcar("zumbido_abrir", m);
+                                            }
+                                        }
+
+                                        Casilla {
+                                            texto: "Temblar también en grupos";
+                                            marcada: root.zumbido-grupos;
+                                            cambiada(m) => {
+                                                root.marcar("zumbido_grupos", m);
+                                            }
+                                        }
+                                    }
+
+                                    Nota {
+                                        text: "De quien no aceptas zumbidos solo ves la línea «te ha enviado un zumbido», sin temblor ni sonido.";
+                                    }
+                                }
+                            }
+
+                            // Módulos y cuentas.
+                            if root.seccion == 2: VerticalLayout {
+                                spacing: 12px;
+                                for s in root.servicios: BloqueServicio {
+                                    servicio: s;
+                                    confirmando: root.confirmando;
+                                    activar(a) => {
+                                        root.confirmando = "";
+                                        root.activar-servicio(s.clave, a);
+                                    }
+                                    pausar(c) => {
+                                        root.pausar(c);
+                                    }
+                                    reanudar(c) => {
+                                        root.reanudar(c);
+                                    }
+                                    confirmar(c) => {
+                                        root.confirmando = c;
+                                    }
+                                    quitar(c) => {
+                                        root.confirmando = "";
+                                        root.quitar-cuenta(c);
+                                    }
+                                    anadir => {
+                                        root.anadir-cuenta(s.clave);
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Text {
+                                        text: "Más adelante:";
+                                        font-size: 12px;
+                                        color: Estilo.secundario;
+                                        vertical-alignment: center;
+                                    }
+
+                                    for nombre in ["Discord", "Instagram", "X / Twitter"]: Rectangle {
+                                        height: 22px;
+                                        width: ficha.preferred-width + 18px;
+                                        border-radius: 11px;
+                                        border-width: 1px;
+                                        border-color: #b6c2cf;
+                                        ficha := Text {
+                                            text: nombre;
+                                            font-size: 12px;
+                                            color: Estilo.secundario;
+                                        }
+                                    }
+                                }
+
+                                if root.aviso-modulos != "": Text {
+                                    text: root.aviso-modulos;
+                                    font-size: 12px;
+                                    color: #8a5200;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            // Notificaciones.
+                            if root.seccion == 3: VerticalLayout {
+                                spacing: 8px;
+                                Subtitulo {
+                                    text: "Avisar de los mensajes nuevos";
+                                }
+
+                                Opcion {
+                                    texto: "Con el aviso de Zumby";
+                                    detalle: root.wayland ? "En Wayland no se puede colocar en la esquina: se usa la notificación del sistema." : "Sale abajo a la derecha sin quitarte el foco y se cierra solo a los 7 segundos.";
+                                    habilitada: !root.wayland;
+                                    marcada: root.avisos != "sistema" && root.avisos != "ninguno";
+                                    clicked => {
+                                        root.elegir("avisos", "zumby");
+                                    }
+                                }
+
+                                Opcion {
+                                    texto: "Con la notificación del sistema";
+                                    detalle: "La del centro de notificaciones de tu ordenador.";
+                                    marcada: root.avisos == "sistema";
+                                    clicked => {
+                                        root.elegir("avisos", "sistema");
+                                    }
+                                }
+
+                                Opcion {
+                                    texto: "No avisar";
+                                    marcada: root.avisos == "ninguno";
+                                    clicked => {
+                                        root.elegir("avisos", "ninguno");
+                                    }
+                                }
+
+                                Nota {
+                                    text: "Nunca se avisa de la conversación que tienes abierta delante, de los chats silenciados en su servicio ni de los canales, ni con tu estado en Ocupado.";
+                                }
+                            }
+
+                            // Rendimiento.
+                            if root.seccion == 4: VerticalLayout {
+                                spacing: 16px;
+                                VerticalLayout {
+                                    spacing: 8px;
+                                    Subtitulo {
+                                        text: "Renderizado";
+                                    }
+
+                                    Opcion {
+                                        texto: "CPU";
+                                        detalle: "Usa menos memoria y algo más de procesador.";
+                                        marcada: root.render != "gpu";
+                                        clicked => {
+                                            root.elegir("render", "cpu");
+                                        }
+                                    }
+
+                                    Opcion {
+                                        texto: "GPU (aceleración gráfica)";
+                                        detalle: "Usa menos procesador y más memoria (unos 50 MB por ventana); recomendable si tienes RAM de sobra.";
+                                        marcada: root.render == "gpu";
+                                        clicked => {
+                                            root.elegir("render", "gpu");
+                                        }
+                                    }
+
+                                    if root.render != root.render-actual: Text {
+                                        text: "Se aplicará la próxima vez que abras Zumby.";
+                                        font-size: 12px;
+                                        color: #8a5200;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Subtitulo {
+                                        text: "Stickers animados";
+                                    }
+
+                                    Casilla {
+                                        texto: "Animarlos siempre";
+                                        marcada: root.stickers-siempre;
+                                        cambiada(m) => {
+                                            root.marcar("stickers_siempre", m);
+                                        }
+                                    }
+
+                                    Nota {
+                                        text: "Si no, dan 3 vueltas y se paran; vuelven a animarse al pasar el ratón. Mientras se animan gastan más procesador.";
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Subtitulo {
+                                        text: "Memoria";
+                                    }
+
+                                    Text {
+                                        text: "Zumby: " + root.memoria-app + " · módulos: " + root.memoria-modulos;
+                                        font-size: 12px;
+                                        color: Estilo.texto;
+                                    }
+
+                                    Nota {
+                                        text: "Cada conversación abierta suma unos 15 MB. Las cuentas en pausa no gastan nada.";
+                                    }
+                                }
+                            }
+
+                            // Privacidad y datos.
+                            if root.seccion == 5: VerticalLayout {
+                                spacing: 16px;
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Subtitulo {
+                                        text: "Dónde se guardan";
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        Text {
+                                            text: root.carpeta-datos;
+                                            font-size: 12px;
+                                            color: Estilo.texto;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                        }
+
+                                        BotonSecundario {
+                                            texto: "Abrir carpeta";
+                                            clicked => {
+                                                root.abrir-carpeta();
+                                            }
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Subtitulo {
+                                        text: "Cifrado en este ordenador";
+                                    }
+
+                                    Nota {
+                                        text: "Los mensajes que guarda Zumby y las sesiones de las cuentas van cifrados. La clave está " + root.donde-clave + ".";
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Subtitulo {
+                                        text: "Cifrado de las conversaciones";
+                                    }
+
+                                    Nota {
+                                        text: "El pie de cada conversación dice si va cifrada de extremo a extremo (candado cerrado) o si su servicio puede leer los mensajes (candado abierto). En la lista, las cifradas de extremo a extremo llevan un candado verde.";
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Pie: memoria de los módulos (en Módulos y cuentas) y Aceptar.
+                    Rectangle {
+                        height: 1px;
+                        background: #e1e9f3;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: root.seccion == 2 ? "Memoria total de los módulos: " + root.memoria-modulos : "";
+                            font-size: 12px;
+                            color: Estilo.secundario;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+
+                        BotonPrincipal {
+                            texto: "Aceptar";
+                            height: 30px;
+                            clicked => {
+                                root.cerrar();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

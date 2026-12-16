@@ -59,6 +59,12 @@ const ANCHO_PANEL_VIDEO: f32 = 560.0;
 /// Vueltas de un sticker animado antes de pararse (§5).
 const VUELTAS_STICKER: u32 = 3;
 
+/// Vueltas de un sticker animado: 3, o sin fin si así está en Ajustes (§5).
+fn vueltas_sticker() -> u32 {
+    let siempre = crate::APP.with(|a| a.borrow().as_ref().is_some_and(|app| app.prefs().stickers_siempre));
+    if siempre { u32::MAX } else { VUELTAS_STICKER }
+}
+
 /// Lo que hace falta de cada fila para decidir la cabecera de la siguiente y para su multimedia.
 #[derive(Clone)]
 struct InfoFila {
@@ -171,6 +177,7 @@ impl Conversacion {
         ventana.set_fondo_contacto(fondo);
         ventana.set_tinta_contacto(tinta);
         ventana.set_iniciales_propias(iniciales(&nombre_propio).into());
+        ventana.set_imagenes_izquierda(app.prefs().imagenes == "izquierda");
         if let Ok(Some(borrador)) = app.nucleo.borrador(cuenta, &chat.id) {
             ventana.set_borrador(borrador.into());
         }
@@ -340,7 +347,9 @@ impl Conversacion {
                 con(&|c, app| {
                     app.nucleo.enviar_texto(&c.cuenta, &c.chat, FormattedText::plain("📳"));
                     // Tu propia ventana también tiembla (§8).
-                    app.sonido.zumbido();
+                    if app.prefs().zumbido_sonido {
+                        app.sonido.zumbido();
+                    }
                     c.temblar(app.temblor_contenido);
                     c.cuenta_atras(ESPERA_ZUMBIDO);
                 })
@@ -433,9 +442,21 @@ impl Conversacion {
                 app.nucleo.marcar_leido(&self.cuenta, &self.chat);
             }
         }
-        // Zumbido recibido en directo: tiembla y suena. En grupos, solo la línea (§8).
-        if en_directo && !mensaje.outgoing && es_zumbido(mensaje.content.text()) && self.tipo == ChatKind::Direct {
-            app.sonido.zumbido();
+        // Zumbido recibido en directo: tiembla y suena, si se aceptan de este chat. En grupos, solo
+        // la línea salvo que en Ajustes se pida temblar también (§8).
+        if en_directo && !mensaje.outgoing && es_zumbido(mensaje.content.text()) {
+            let (tiembla, suena) = {
+                let p = app.prefs();
+                let tiembla = p.acepta_zumbido(&self.cuenta, &self.chat)
+                    && (self.tipo == ChatKind::Direct || (self.tipo == ChatKind::Group && p.zumbido_grupos));
+                (tiembla, p.zumbido_sonido)
+            };
+            if !tiembla {
+                return;
+            }
+            if suena {
+                app.sonido.zumbido();
+            }
             self.temblar(app.temblor_contenido);
             self.ventana.window().with_winit_window(|w| {
                 w.request_user_attention(Some(winit::window::UserAttentionType::Informational));
@@ -831,7 +852,7 @@ impl Conversacion {
                 let primera = fotogramas[0].clone();
                 self.animaciones
                     .borrow_mut()
-                    .insert(id.to_string(), Animacion { fotogramas, indice: 0, vueltas: VUELTAS_STICKER });
+                    .insert(id.to_string(), Animacion { fotogramas, indice: 0, vueltas: vueltas_sticker() });
                 self.arrancar_animaciones(retardo);
                 primera
             }
@@ -873,8 +894,18 @@ impl Conversacion {
         let mut animaciones = self.animaciones.borrow_mut();
         let Some(a) = animaciones.get_mut(id) else { return };
         if a.vueltas == 0 {
-            a.vueltas = VUELTAS_STICKER;
+            a.vueltas = vueltas_sticker();
             drop(animaciones);
+            self.arrancar_animaciones(Duration::from_millis(40));
+        }
+    }
+
+    /// Cambia el ajuste «Animar los stickers siempre» con la ventana abierta.
+    pub fn stickers_siempre(&self, siempre: bool) {
+        for a in self.animaciones.borrow_mut().values_mut() {
+            a.vueltas = if siempre { u32::MAX } else { a.vueltas.min(1) };
+        }
+        if siempre {
             self.arrancar_animaciones(Duration::from_millis(40));
         }
     }

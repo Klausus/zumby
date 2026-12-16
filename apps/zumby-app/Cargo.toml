@@ -23,6 +23,8 @@ zumby-core = { version = "0.0.1", path = "../../crates/zumby-core" }
 zumby-web = { path = "../zumby-web" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Memoria de los módulos (huella física, como el Monitor de Actividad).
+libc = "0.2.191"
 # Zona de la pantalla sin el Dock, para colocar los avisos (las mismas versiones que usa wry).
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSScreen", "objc2-core-foundation"] }

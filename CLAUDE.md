@@ -291,8 +291,8 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 **Diferencias con lo decidido:**
 - `AjustesApariencia.dc.html` muestra las opciones "A la derecha (MSN clásico)" y "A la izquierda (Windows Live)". En la app real van sin esos nombres (§0).
 - `Multimedia.dc.html` y `EnlacesStickers.dc.html` muestran el vídeo y YouTube dentro del mensaje. En la app nativa se ve la miniatura dentro del mensaje y se reproduce en el visor de `zumby-web` (§5).
-- Los ajustes necesitan una sección **Rendimiento** que no está en los mockups: renderizado CPU/GPU (§2) y "Animar stickers siempre" (§5).
-- Falta en los mockups el ajuste **"Abrir los vídeos"** (dentro del chat, ventana aparte, VLC o navegador, §5) y el menú contextual del vídeo.
+- Los ajustes tienen una sección **Rendimiento** que no está en los mockups: renderizado CPU/GPU (§2), "Animar stickers siempre" (§5) y la memoria. El ajuste **"Abrir los vídeos"** (§5), que tampoco está, va en **General**.
+- Falta en los mockups el menú contextual del vídeo.
 
 | Archivo | Pantalla |
 |---|---|
@@ -537,6 +537,17 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - Preferencia `avisos` en `preferencias.json`: `zumby` (por defecto), `sistema` (notificación del sistema con `notify-rust`) o `ninguno`; para probar, `--avisos FORMA`. En Wayland siempre la del sistema (§15). Irá en Ajustes.
      - Pendiente: zona de trabajo exacta en Windows (`SPI_GETWORKAREA`) y X11, pulsar la notificación del sistema para abrir el chat, sonido de mensaje nuevo, contador en el Dock o la barra de tareas.
      - Columna de imágenes con degradado: el contacto (100 px) o el grupo y sus 6 primeros participantes, y la tuya abajo (72 px).
+   - **Ajustes (16/12/2026):** `ui/ajustes.slint` (como `Ajustes.dc.html` y `AjustesApariencia.dc.html`) y `src/ajustes.rs`; se abre con el botón de los deslizadores junto al de la persona. Los cambios se guardan en `preferencias.json` y se aplican al momento («Aceptar» solo cierra). Secciones:
+     - **General:** «Abrir los vídeos» (§5); VLC sale desactivado si no está instalado y, en Linux, «dentro del chat».
+     - **Apariencia y ventanas:** modo (Lite desactivado hasta hacerlo), imágenes a la derecha o a la izquierda (también en las ventanas abiertas), paquetes de emojis (solo Noto; importar, más adelante) y zumbidos (§8: de todos, solo favoritos o nadie —de los demás solo la línea—, sonido, abrir la conversación, temblar en grupos).
+     - **Módulos y cuentas:** un bloque por servicio con interruptor y sus cuentas, con estado y **memoria de cada módulo** (huella física en macOS con `proc_pid_rusage`; RSS en Linux; Windows pendiente). WhatsApp y Signal, «próximamente».
+       - **Pausar** una cuenta para su proceso (`EstadoCuenta::EnPausa`, distinta de la pausa por fallos) y **sus chats se siguen viendo**. Se recuerda en `cuentas.json` (`pausada`). **Desactivar un servicio** pausa todas sus cuentas y se recuerda en `preferencias.json`; al activarlo vuelven las que no se pausaron a mano.
+       - **Cerrar sesión** (con confirmación): `logout` en el servicio, y la cuenta se quita con sus datos (`Nucleo::cerrar_sesion` → `Aviso::SesionCerrada`). Si la cuenta está en pausa, el servicio no se entera: se avisa de que hay que cerrarla también desde el móvil. Un id de cuenta cuya carpeta aún se está borrando no se reutiliza.
+     - **Notificaciones:** aviso de Zumby, notificación del sistema o ninguno.
+     - **Rendimiento:** renderizado CPU/GPU (se aplica al reiniciar; `--render` sigue mandando), «Animar los stickers siempre» y memoria de Zumby y de los módulos.
+     - **Privacidad y datos:** carpeta de datos (con «Abrir carpeta») y dónde está la clave de cifrado.
+     - Opción de prueba: `--ajustes N` abre la sección N y, con `--captura`, la guarda.
+     - Pendiente: «Cerrar sesión» no se ha probado con la cuenta real de Telegram (cerraría la sesión de verdad); el nombre propio de cada cuenta («Personal», «Trabajo») llegará con VincularCuenta.
      - **Protocolo:** método `get_chat_info {chat_id}` → `ChatInfo` (total de participantes, unos cuantos con `is_self`, descripción). Telegram: grupo básico entero; supergrupo, los 50 más recientes (en los grupos que ocultan a sus miembros llegan menos); de un contacto, su bio. Probado con la cuenta real (~0,1 s). No se guarda: se pide al abrir la ventana.
 4. **Módulo WhatsApp** (cuando haya un número secundario): QR, guardar el history sync inicial, lista de chats, enviar y recibir texto.
 5. **Contenido:** multimedia (con `zumby-web` para el vídeo), grupos, confirmaciones de lectura, "escribiendo…", texto enriquecido y vistas previas de enlaces.

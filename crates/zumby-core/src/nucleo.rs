@@ -60,6 +60,8 @@ pub struct DescripcionCuenta {
     pub id: String,
     pub binario: PathBuf,
     pub args: Vec<String>,
+    /// Empieza en pausa (la pausó el usuario o su servicio está desactivado).
+    pub pausada: bool,
 }
 
 /// Lo que el núcleo cuenta a la interfaz.
@@ -116,6 +118,12 @@ pub enum Aviso {
     Login {
         cuenta: String,
         estado: EstadoLogin,
+    },
+    /// Terminó [`Nucleo::cerrar_sesion`]. `en_servicio` es `false` si el servicio no se
+    /// enteró (cuenta en pausa o sin conexión): la sesión sigue abierta allí.
+    SesionCerrada {
+        cuenta: String,
+        en_servicio: bool,
     },
     Error {
         cuenta: String,
@@ -181,6 +189,7 @@ impl Interno {
             args: d.args,
             carpeta_datos: carpeta_modulo,
             clave: Some(self.clave.clone()),
+            pausada: d.pausada,
         };
         let cuenta = Cuenta::lanzar(config, Politica::default(), self.eventos.clone());
         let viva = CuentaViva { cuenta, almacen: Mutex::new(almacen), nombre_propio: Mutex::new(None) };
@@ -260,6 +269,45 @@ impl Nucleo {
                 eprintln!("[nucleo] no se pudo borrar {}: {e}", carpeta.display());
             }
         });
+    }
+
+    /// Cierra la sesión en el servicio (el dispositivo desaparece de la cuenta) y quita la
+    /// cuenta con sus datos. Al terminar avisa con [`Aviso::SesionCerrada`].
+    pub fn cerrar_sesion(&self, id: &str) {
+        let quitada = self.interno.cuentas.write().unwrap_or_else(|e| e.into_inner()).remove(id);
+        let Some(viva) = quitada else { return };
+        let Some(runtime) = &self.runtime else { return };
+        let carpeta = self.interno.carpeta.join("cuentas").join(id);
+        let avisar = self.interno.avisar.clone();
+        let cuenta = id.to_string();
+        runtime.spawn(async move {
+            let respuesta =
+                tokio::time::timeout(Duration::from_secs(15), viva.cuenta.llamar(methods::LOGOUT, Value::Null)).await;
+            let en_servicio = matches!(respuesta, Ok(Ok(_)));
+            if !en_servicio {
+                eprintln!("[nucleo] {cuenta}: el servicio no confirmó el cierre de sesión: {respuesta:?}");
+            }
+            viva.cuenta.detener();
+            // Espera a que el proceso del módulo haya soltado sus ficheros.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            drop(viva);
+            if let Err(e) = std::fs::remove_dir_all(&carpeta) {
+                eprintln!("[nucleo] no se pudo borrar {}: {e}", carpeta.display());
+            }
+            avisar(Aviso::SesionCerrada { cuenta, en_servicio });
+        });
+    }
+
+    /// Para el módulo de la cuenta y la deja en pausa (sus chats se siguen viendo).
+    pub fn pausar(&self, cuenta: &str) {
+        if let Ok(viva) = self.interno.cuenta(cuenta) {
+            viva.cuenta.pausar();
+        }
+    }
+
+    /// El proceso del módulo de la cuenta, si está en marcha (para medir su memoria).
+    pub fn pid(&self, cuenta: &str) -> Option<u32> {
+        self.interno.cuenta(cuenta).ok()?.cuenta.pid()
     }
 
     /// Ids de las cuentas.

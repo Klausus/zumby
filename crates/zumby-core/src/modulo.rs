@@ -40,6 +40,8 @@ type Pendientes = Arc<Mutex<HashMap<u64, oneshot::Sender<Response>>>>;
 /// Un módulo en marcha. Al soltarlo se mata el proceso.
 pub struct Modulo {
     hijo: Mutex<Child>,
+    /// Id del proceso (para medir su memoria).
+    pid: Option<u32>,
     stdin: Mutex<ChildStdin>,
     siguiente_id: AtomicU64,
     pendientes: Pendientes,
@@ -75,14 +77,20 @@ impl Modulo {
         tokio::spawn(leer(stdout, pendientes.clone(), tx_eventos, tx_cerrado));
         tokio::spawn(registros(stderr, etiqueta.to_string()));
 
+        let pid = hijo.id();
         let modulo = Self {
             hijo: Mutex::new(hijo),
+            pid,
             stdin: Mutex::new(stdin),
             siguiente_id: AtomicU64::new(1),
             pendientes,
             cerrado,
         };
         Ok((modulo, rx_eventos))
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     /// Espera a que el módulo termine (por sí solo, porque se cae o porque se le para).

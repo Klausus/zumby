@@ -248,6 +248,7 @@ export component MainWindow inherits Window {
     callback abrir(string, string);
     callback favorito(string, string);
     callback anadir-cuenta();
+    callback ajustes();
     // Pulsar un módulo de la barra de abajo (p. ej. una cuenta sin vincular).
     callback modulo(string);
 
@@ -534,6 +535,17 @@ export component MainWindow inherits Window {
                         trazo-verde: "M 16 6 L 16 12 M 13 9 L 19 9";
                         clicked => {
                             root.anadir-cuenta();
+                        }
+                    }
+                }
+
+                // Ajustes (dos deslizadores). TODO: el botón del modo lite irá delante.
+                VerticalLayout {
+                    alignment: center;
+                    BotonIcono {
+                        trazo: "M 3 6 L 5 6 M 9 6 L 17 6 M 3 14 L 11 14 M 15 14 L 17 14 M 9 6 A 2 2 0 1 1 5 6 A 2 2 0 1 1 9 6 M 15 14 A 2 2 0 1 1 11 14 A 2 2 0 1 1 15 14";
+                        clicked => {
+                            root.ajustes();
                         }
                     }
                 }

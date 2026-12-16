@@ -184,6 +184,15 @@ impl Avisos {
         }
     }
 
+    /// Cierra los avisos de una cuenta (al quitarla).
+    pub fn cerrar_cuenta(&self, cuenta: &str) {
+        let chats: Vec<String> =
+            self.abiertos.borrow().iter().filter(|a| a.cuenta == cuenta).map(|a| a.chat.clone()).collect();
+        for chat in chats {
+            self.cerrar(cuenta, &chat);
+        }
+    }
+
     /// El más nuevo abajo, en la esquina; los anteriores, encima.
     fn recolocar(&self) {
         let abiertos = self.abiertos.borrow();

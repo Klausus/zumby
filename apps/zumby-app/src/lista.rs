@@ -16,8 +16,8 @@ use crate::{FilaLista, FiltroCuenta, cuentas, texto};
 pub const ESTADOS: i32 = 1;
 pub const CANALES: i32 = 2;
 
-/// Lo que el usuario ha elegido en la lista y se recuerda entre sesiones.
-#[derive(Debug, Default, Serialize, Deserialize)]
+/// Lo que el usuario ha elegido (en la lista y en Ajustes) y se recuerda entre sesiones.
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferencias {
     /// "disponible", "ausente", "ocupado" o "invisible".
@@ -29,6 +29,44 @@ pub struct Preferencias {
     pub plegadas: BTreeSet<String>,
     /// Cómo avisar de los mensajes nuevos: "zumby" (aviso de la esquina), "sistema" o "ninguno".
     pub avisos: String,
+    /// Cómo abrir los vídeos: "integrado", "ventana", "vlc" o "navegador" (§5).
+    pub video: String,
+    /// Columna de imágenes de la conversación: "derecha" o "izquierda" (§5).
+    pub imagenes: String,
+    /// De quién se aceptan zumbidos: "todos", "favoritos" o "nadie" (§8). De los demás solo se
+    /// ve la línea.
+    pub zumbidos_de: String,
+    pub zumbido_sonido: bool,
+    /// Abrir la conversación si está cerrada (chats individuales).
+    pub zumbido_abrir: bool,
+    pub zumbido_grupos: bool,
+    /// Renderizado: "cpu" o "gpu" (§2). Se aplica al reiniciar.
+    pub render: String,
+    /// Animar los stickers siempre, no solo 3 vueltas (§5).
+    pub stickers_siempre: bool,
+    /// Servicios desactivados en Ajustes ("telegram"…): sus cuentas no arrancan.
+    pub servicios_desactivados: BTreeSet<String>,
+}
+
+impl Default for Preferencias {
+    fn default() -> Self {
+        Self {
+            estado: "disponible".into(),
+            mensaje_personal: String::new(),
+            favoritos: BTreeSet::new(),
+            plegadas: BTreeSet::new(),
+            avisos: "zumby".into(),
+            video: "integrado".into(),
+            imagenes: "derecha".into(),
+            zumbidos_de: "todos".into(),
+            zumbido_sonido: true,
+            zumbido_abrir: true,
+            zumbido_grupos: false,
+            render: "cpu".into(),
+            stickers_siempre: false,
+            servicios_desactivados: BTreeSet::new(),
+        }
+    }
 }
 
 impl Preferencias {
@@ -37,12 +75,7 @@ impl Preferencias {
     }
 
     pub fn cargar(datos: &Path) -> Self {
-        let mut p: Self =
-            std::fs::read(Self::ruta(datos)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        if p.estado.is_empty() {
-            p.estado = "disponible".into();
-        }
-        p
+        std::fs::read(Self::ruta(datos)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
     pub fn guardar(&self, datos: &Path) {
@@ -62,6 +95,15 @@ impl Preferencias {
         let k = clave(cuenta, chat);
         if !self.favoritos.remove(&k) {
             self.favoritos.insert(k);
+        }
+    }
+
+    /// ¿Se aceptan zumbidos de este chat? Si no, solo se ve la línea (§8).
+    pub fn acepta_zumbido(&self, cuenta: &str, chat: &str) -> bool {
+        match self.zumbidos_de.as_str() {
+            "nadie" => false,
+            "favoritos" => self.es_favorito(cuenta, chat),
+            _ => true,
         }
     }
 
@@ -245,6 +287,23 @@ mod tests {
         vista.busqueda = "nadie".into();
         let (f, vacio) = filas(&chats(), &vista, &prefs);
         assert!(f.is_empty() && vacio.contains("nadie"));
+    }
+
+    #[test]
+    fn preferencias_antiguas_y_zumbidos() {
+        // Un fichero de antes de Ajustes: lo que falta toma el valor por defecto.
+        let mut p: Preferencias = serde_json::from_str(r#"{"estado":"ausente","avisos":""}"#).unwrap();
+        assert_eq!(p.estado, "ausente");
+        assert!(p.zumbido_sonido && p.zumbido_abrir && !p.zumbido_grupos && !p.stickers_siempre);
+        assert_eq!((p.video.as_str(), p.imagenes.as_str(), p.render.as_str()), ("integrado", "derecha", "cpu"));
+
+        assert!(p.acepta_zumbido("tg-1", "5"));
+        p.zumbidos_de = "favoritos".into();
+        assert!(!p.acepta_zumbido("tg-1", "5"));
+        p.alternar_favorito("tg-1", "5");
+        assert!(p.acepta_zumbido("tg-1", "5"));
+        p.zumbidos_de = "nadie".into();
+        assert!(!p.acepta_zumbido("tg-1", "5"));
     }
 
     #[test]

@@ -2,12 +2,13 @@
 //!
 //! Arranca el núcleo con las cuentas de `<datos>/cuentas.json` (al desarrollar, por defecto la de
 //! pruebas, `zumby-mod-fake`), muestra la lista de chats y abre una ventana de conversación por
-//! chat (modo clásico, §5) con doble clic. «+ Telegram» añade una cuenta de Telegram y abre la
-//! ventana del QR.
+//! chat (modo clásico, §5) con doble clic. El botón de la persona añade una cuenta de Telegram
+//! y abre la ventana del QR; el de los deslizadores abre Ajustes.
 //!
 //! Uso: `cargo run --release -p zumby-app -- [opciones]`
-//!   --render cpu|gpu      cpu: renderizador por software (por defecto; menos RAM)
+//!   --render cpu|gpu      cpu: renderizador por software (menos RAM)
 //!                         gpu: aceleración gráfica con OpenGL (más RAM, menos CPU)
+//!                         (por defecto, el de Ajustes › Rendimiento)
 //!   --datos RUTA          carpeta de datos (por defecto, datos-dev/app en el repositorio o
 //!                         la carpeta de datos del sistema)
 //!   --llavero             guarda la clave de cifrado en el llavero del sistema también al
@@ -25,11 +26,15 @@
 //!   --anadir-telegram     como pulsar «+ Telegram»; con --captura, guarda la ventana del QR a los 8 s
 //!   --salir-tras S        sale a los S segundos (para medir)
 //!
+//!   --ajustes N           abre Ajustes en la sección N (0 General … 5 Privacidad); con
+//!                         --captura, la guarda a los 3 s y sale
+//!
 //! `SLINT_BACKEND` tiene prioridad sobre `--render`. `ZUMBY_RECURSOS` indica dónde están la
 //! fuente de emojis y el diccionario (por defecto, `datos-dev/descargas` en el repositorio).
 
 slint::include_modules!();
 
+mod ajustes;
 mod avisos;
 mod conversacion;
 mod corrector;
@@ -37,6 +42,7 @@ mod cuentas;
 mod lista;
 mod markdown;
 mod medios;
+mod memoria;
 mod sonido;
 mod texto;
 mod video;
@@ -65,7 +71,8 @@ use vincular::Vinculacion;
 const CUENTA_PRUEBAS: &str = "fake-1";
 
 struct Opciones {
-    render_gpu: bool,
+    /// Si no se da, el de las preferencias.
+    render_gpu: Option<bool>,
     datos: Option<PathBuf>,
     llavero: bool,
     mensajes_cada: u64,
@@ -80,11 +87,12 @@ struct Opciones {
     salir_tras: Option<u64>,
     /// "zumby", "sistema" o "ninguno" (para probar; se elegirá en Ajustes).
     avisos: Option<String>,
+    ajustes: Option<i32>,
 }
 
 fn opciones() -> Opciones {
     let mut o = Opciones {
-        render_gpu: false,
+        render_gpu: None,
         datos: None,
         llavero: false,
         mensajes_cada: 45,
@@ -98,11 +106,12 @@ fn opciones() -> Opciones {
         enviar: None,
         salir_tras: None,
         avisos: None,
+        ajustes: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--render" => o.render_gpu = args.next().as_deref() == Some("gpu"),
+            "--render" => o.render_gpu = Some(args.next().as_deref() == Some("gpu")),
             "--datos" => o.datos = args.next().map(PathBuf::from),
             "--llavero" => o.llavero = true,
             "--mensajes-cada" => o.mensajes_cada = args.next().and_then(|s| s.parse().ok()).unwrap_or(45),
@@ -115,6 +124,7 @@ fn opciones() -> Opciones {
             "--captura-lista" => o.captura_lista = args.next().map(PathBuf::from),
             "--enviar" => o.enviar = args.next(),
             "--avisos" => o.avisos = args.next(),
+            "--ajustes" => o.ajustes = args.next().and_then(|s| s.parse().ok()),
             "--salir-tras" => o.salir_tras = args.next().and_then(|s| s.parse().ok()),
             otro => eprintln!("[zumby] opción desconocida: {otro}"),
         }
@@ -156,6 +166,12 @@ pub struct App {
     pub avisos: avisos::Avisos,
     /// Forma de avisar elegida con `--avisos` (si no, la de las preferencias).
     forma_avisos: Option<avisos::Forma>,
+    /// La ventana de Ajustes, si está abierta.
+    ajustes: RefCell<Option<Rc<ajustes::Ajustes>>>,
+    /// El renderizado con el que ha arrancado ("cpu" o "gpu"): cambiarlo pide reiniciar.
+    render_actual: String,
+    /// La clave de cifrado está en un fichero (al desarrollar) y no en el llavero.
+    clave_en_fichero: bool,
 }
 
 /// En Wayland las apps no pueden colocar ni mover sus ventanas (§8, §15).
@@ -175,7 +191,10 @@ enum EstadoVisible {
     Conectada,
     SinVincular,
     Reconectando(String),
+    /// Detenida tras demasiados fallos.
     Pausada(String),
+    /// En pausa porque lo ha pedido el usuario (o su servicio está desactivado).
+    EnPausa,
     Parada,
 }
 
@@ -302,6 +321,10 @@ fn conectar_principal(app: &Rc<App>) {
         let con = con.clone();
         move || con(&|app| app.anadir_cuenta(Servicio::Telegram))
     });
+    p.on_ajustes({
+        let con = con.clone();
+        move || con(&|app| app.abrir_ajustes(None))
+    });
     p.on_modulo({
         let con = con.clone();
         move |cuenta| {
@@ -318,10 +341,17 @@ fn conectar_principal(app: &Rc<App>) {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let op = opciones();
+    let (datos, desarrollo) = match &op.datos {
+        Some(d) => (d.clone(), true),
+        None => carpeta_datos(),
+    };
+    eprintln!("[zumby] datos en {}", datos.display());
+    let prefs = lista::Preferencias::cargar(&datos);
 
     // Renderizado elegido por el usuario (§2). Se decide antes de crear ninguna ventana.
+    let gpu = op.render_gpu.unwrap_or(prefs.render == "gpu");
     if std::env::var_os("SLINT_BACKEND").is_none() {
-        let renderizador = if op.render_gpu { "femtovg" } else { "software" };
+        let renderizador = if gpu { "femtovg" } else { "software" };
         slint::BackendSelector::new()
             .backend_name("winit".into())
             .renderer_name(renderizador.into())
@@ -341,18 +371,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     };
 
-    let (datos, desarrollo) = match &op.datos {
-        Some(d) => (d.clone(), true),
-        None => carpeta_datos(),
-    };
-    eprintln!("[zumby] datos en {}", datos.display());
     // La clave que cifra las bases (§3): del llavero, salvo al desarrollar.
     let clave =
         if desarrollo && !op.llavero { Clave::de_fichero(&datos.join("clave-dev")) } else { Clave::del_llavero() }
             .map_err(|e| format!("no se pudo obtener la clave de cifrado: {e}"))?;
     let guardadas = cuentas::cargar(&datos, desarrollo);
-    let descripciones =
-        guardadas.iter().map(|c| cuentas::descripcion(c, &carpeta_binarios(), op.mensajes_cada)).collect();
+    let descripciones = guardadas
+        .iter()
+        .map(|c| {
+            let desactivado = prefs.servicios_desactivados.contains(c.servicio.clave());
+            cuentas::descripcion(c, &carpeta_binarios(), op.mensajes_cada, desactivado)
+        })
+        .collect();
     let nucleo = Nucleo::arrancar(&datos, &clave, descripciones, |aviso| {
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(app) = APP.with(|a| a.borrow().clone()) {
@@ -372,7 +402,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         temblor_contenido: es_wayland(),
         estados: RefCell::default(),
         nombres: RefCell::default(),
-        prefs: RefCell::new(lista::Preferencias::cargar(&datos)),
+        prefs: RefCell::new(prefs),
         vista: RefCell::default(),
         filas: Rc::new(VecModel::default()),
         guardar_prefs: Timer::default(),
@@ -385,6 +415,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         reloj_nota: Timer::default(),
         avisos: avisos::Avisos::default(),
         forma_avisos: op.avisos.as_deref().map(avisos::Forma::de),
+        ajustes: RefCell::default(),
+        render_actual: if gpu { "gpu" } else { "cpu" }.into(),
+        clave_en_fichero: desarrollo && !op.llavero,
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
@@ -490,6 +523,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         });
         t
     });
+    let _ajustes = op.ajustes.map(|seccion| {
+        let debil = Rc::downgrade(&app);
+        let captura = op.captura.clone();
+        let t = Timer::default();
+        t.start(slint::TimerMode::SingleShot, Duration::from_millis(1500), move || {
+            let Some(app) = debil.upgrade() else { return };
+            app.abrir_ajustes(Some(seccion));
+            let Some(ruta) = captura.clone() else { return };
+            let debil = Rc::downgrade(&app);
+            Timer::single_shot(Duration::from_secs(3), move || {
+                if let Some(a) = debil.upgrade().and_then(|app| app.ajustes.borrow().clone()) {
+                    guardar_captura(a.ventana.window(), &ruta);
+                }
+                let _ = slint::quit_event_loop();
+            });
+        });
+        t
+    });
     let _salida = op.salir_tras.map(|s| {
         let t = Timer::default();
         t.start(slint::TimerMode::SingleShot, Duration::from_secs(s), || {
@@ -511,6 +562,10 @@ impl App {
     fn atender(self: &Rc<Self>, aviso: Aviso) {
         match aviso {
             Aviso::Estado { cuenta, estado } => {
+                // Una cuenta quitada (cierre de sesión en curso) ya no se pinta.
+                if !self.guardadas.borrow().iter().any(|c| c.id == cuenta) {
+                    return;
+                }
                 let visible = match estado {
                     EstadoCuenta::Arrancando => EstadoVisible::Conectando,
                     EstadoCuenta::Conectada { .. } => EstadoVisible::Conectada,
@@ -520,10 +575,12 @@ impl App {
                         espera.as_secs()
                     )),
                     EstadoCuenta::Pausada { motivo } => EstadoVisible::Pausada(motivo),
+                    EstadoCuenta::EnPausa => EstadoVisible::EnPausa,
                     EstadoCuenta::Parada => EstadoVisible::Parada,
                 };
                 self.estados.borrow_mut().insert(cuenta, visible);
                 self.refrescar_modulos();
+                self.refrescar_ajustes_modulos();
             }
             Aviso::Chats { .. } => self.refrescar_chats(),
             Aviso::Mensaje { cuenta, mensaje, nuevo, en_directo } => {
@@ -535,13 +592,15 @@ impl App {
                 match abierta {
                     // Solo la ventana que tiene ese chat abierto se entera (§5).
                     Some(c) => c.mensaje_nuevo(self, &mensaje, en_directo),
-                    // Un zumbido en directo de un chat individual abre la conversación (§8; será
-                    // configurable). Al abrirla ya lee el mensaje de la base, y después tiembla.
+                    // Un zumbido en directo de un chat individual abre la conversación (§8, si así
+                    // está en Ajustes). Al abrirla ya lee el mensaje de la base, y después tiembla.
                     None if nuevo
                         && en_directo
                         && !mensaje.outgoing
                         && zumby_core::zumbido::es_zumbido(mensaje.content.text())
-                        && self.es_individual(&cuenta, &mensaje.chat_id) =>
+                        && self.es_individual(&cuenta, &mensaje.chat_id)
+                        && self.prefs().zumbido_abrir
+                        && self.prefs().acepta_zumbido(&cuenta, &mensaje.chat_id) =>
                     {
                         if let Some(c) = self.abrir_conversacion(&cuenta, &mensaje.chat_id) {
                             c.mensaje_nuevo(self, &mensaje, en_directo);
@@ -592,7 +651,25 @@ impl App {
                     c.descargado(self, &fichero, &ruta);
                 }
             }
-            Aviso::Login { cuenta, estado } => self.cambio_login(&cuenta, estado),
+            Aviso::Login { cuenta, estado } => {
+                if self.guardadas.borrow().iter().any(|c| c.id == cuenta) {
+                    self.cambio_login(&cuenta, estado);
+                }
+            }
+            Aviso::SesionCerrada { cuenta, en_servicio } => {
+                // TODO(i18n): con Fluent (§9).
+                let texto = if en_servicio {
+                    format!("Se ha cerrado la sesión de {} y se han borrado sus datos.", cuentas::nombre(&cuenta))
+                } else {
+                    format!(
+                        "Se han borrado los datos de {} en Zumby, pero el servicio no confirmó el cierre de sesión: ciérrala también desde el móvil (Dispositivos).",
+                        cuentas::nombre(&cuenta)
+                    )
+                };
+                if let Some(a) = self.ajustes.borrow().as_ref() {
+                    a.avisar(&texto);
+                }
+            }
             Aviso::Error { cuenta, texto } => eprintln!("[zumby] {cuenta}: {texto}"),
         }
     }
@@ -710,9 +787,11 @@ impl App {
             let _ = v.ventana.show();
             return;
         }
-        let id = cuentas::id_libre(&self.guardadas.borrow(), servicio);
-        let nueva = CuentaGuardada { id: id.clone(), servicio };
-        let descripcion = cuentas::descripcion(&nueva, &carpeta_binarios(), self.mensajes_cada);
+        // Ni el id de una cuenta guardada ni el de una carpeta que aún se está borrando.
+        let carpeta_cuentas = self.datos.join("cuentas");
+        let id = cuentas::id_libre(&self.guardadas.borrow(), servicio, |id| carpeta_cuentas.join(id).exists());
+        let nueva = CuentaGuardada { id: id.clone(), servicio, pausada: false };
+        let descripcion = cuentas::descripcion(&nueva, &carpeta_binarios(), self.mensajes_cada, false);
         if !descripcion.binario.exists() {
             eprintln!("[zumby] falta el módulo {} (cargo build -p zumby-mod-telegram)", descripcion.binario.display());
             return;
@@ -837,7 +916,8 @@ impl App {
                     EstadoVisible::Conectando => (ambar, true, "conectando…".into()),
                     EstadoVisible::SinVincular => (ambar, true, "sin vincular (pulsa para vincular)".into()),
                     EstadoVisible::Reconectando(d) => (ambar, true, d.clone()),
-                    EstadoVisible::Pausada(m) => (ambar, false, format!("pausada: {m}")),
+                    EstadoVisible::Pausada(m) => (ambar, false, format!("detenida: {m}")),
+                    EstadoVisible::EnPausa => (ambar, false, "en pausa".into()),
                     EstadoVisible::Parada => (ambar, false, "parada".into()),
                 };
                 if estado != EstadoVisible::Conectada && problema.is_none() {
@@ -880,6 +960,169 @@ impl App {
 
     fn guardar_preferencias(&self) {
         self.prefs.borrow().guardar(&self.datos);
+    }
+
+    pub fn prefs(&self) -> std::cell::Ref<'_, lista::Preferencias> {
+        self.prefs.borrow()
+    }
+
+    /// Abre Ajustes (o la trae delante), en la sección pedida si se da.
+    pub fn abrir_ajustes(self: &Rc<Self>, seccion: Option<i32>) {
+        let abierta = self.ajustes.borrow().clone();
+        let a = match abierta {
+            Some(a) => {
+                let _ = a.ventana.show();
+                a.ventana.window().with_winit_window(|w| w.focus_window());
+                a
+            }
+            None => match ajustes::Ajustes::abrir(self) {
+                Ok(a) => {
+                    *self.ajustes.borrow_mut() = Some(a.clone());
+                    a
+                }
+                Err(e) => {
+                    eprintln!("[zumby] no se pudieron abrir los ajustes: {e}");
+                    return;
+                }
+            },
+        };
+        if let Some(s) = seccion {
+            a.ventana.set_seccion(s);
+        }
+    }
+
+    pub fn cerrar_ajustes(&self) {
+        let Some(a) = self.ajustes.borrow_mut().take() else { return };
+        let _ = a.ventana.hide();
+        // Se suelta fuera del callback que la está cerrando.
+        Timer::single_shot(Duration::ZERO, move || drop(a));
+    }
+
+    fn refrescar_ajustes(&self) {
+        if let Some(a) = self.ajustes.borrow().as_ref() {
+            a.refrescar(self);
+        }
+    }
+
+    fn refrescar_ajustes_modulos(&self) {
+        if let Some(a) = self.ajustes.borrow().as_ref() {
+            a.refrescar_modulos(self);
+        }
+    }
+
+    /// Una opción de varias en Ajustes (vídeos, imágenes, zumbidos, avisos, renderizado).
+    pub fn elegir_ajuste(&self, clave: &str, valor: &str) {
+        {
+            let mut p = self.prefs.borrow_mut();
+            let campo = match clave {
+                "video" => &mut p.video,
+                "imagenes" => &mut p.imagenes,
+                "zumbidos_de" => &mut p.zumbidos_de,
+                "avisos" => &mut p.avisos,
+                "render" => &mut p.render,
+                otra => {
+                    eprintln!("[zumby] ajuste desconocido: {otra}");
+                    return;
+                }
+            };
+            *campo = valor.to_string();
+        }
+        self.guardar_preferencias();
+        if clave == "imagenes" {
+            for c in self.conversaciones.borrow().values() {
+                c.ventana.set_imagenes_izquierda(valor == "izquierda");
+            }
+        }
+        self.refrescar_ajustes();
+    }
+
+    /// Una casilla de Ajustes.
+    pub fn marcar_ajuste(&self, clave: &str, marcada: bool) {
+        {
+            let mut p = self.prefs.borrow_mut();
+            let campo = match clave {
+                "zumbido_sonido" => &mut p.zumbido_sonido,
+                "zumbido_abrir" => &mut p.zumbido_abrir,
+                "zumbido_grupos" => &mut p.zumbido_grupos,
+                "stickers_siempre" => &mut p.stickers_siempre,
+                otra => {
+                    eprintln!("[zumby] ajuste desconocido: {otra}");
+                    return;
+                }
+            };
+            *campo = marcada;
+        }
+        self.guardar_preferencias();
+        if clave == "stickers_siempre" {
+            for c in self.conversaciones.borrow().values() {
+                c.stickers_siempre(marcada);
+            }
+        }
+        self.refrescar_ajustes();
+    }
+
+    /// Activa o desactiva un servicio: sus cuentas se pausan (sin proceso ni memoria) o vuelven,
+    /// salvo las que el usuario pausó a mano.
+    pub fn activar_servicio(&self, clave: &str, activo: bool) {
+        {
+            let mut p = self.prefs.borrow_mut();
+            if activo {
+                p.servicios_desactivados.remove(clave);
+            } else {
+                p.servicios_desactivados.insert(clave.to_string());
+            }
+        }
+        self.guardar_preferencias();
+        for c in self.guardadas.borrow().iter().filter(|c| c.servicio.clave() == clave) {
+            if !activo {
+                self.nucleo.pausar(&c.id);
+            } else if !c.pausada {
+                self.nucleo.reanudar(&c.id);
+            }
+        }
+        self.refrescar_ajustes();
+    }
+
+    /// Pausa (o reanuda) una cuenta y lo recuerda para el próximo arranque.
+    pub fn pausar_cuenta(&self, cuenta: &str, pausar: bool) {
+        if let Some(c) = self.guardadas.borrow_mut().iter_mut().find(|c| c.id == cuenta) {
+            c.pausada = pausar;
+        }
+        cuentas::guardar(&self.datos, &self.guardadas.borrow());
+        if pausar {
+            self.nucleo.pausar(cuenta);
+        } else {
+            self.nucleo.reanudar(cuenta);
+        }
+        self.refrescar_ajustes_modulos();
+    }
+
+    /// Cierra la sesión de la cuenta en su servicio y la quita de Zumby con sus datos.
+    pub fn quitar_cuenta(&self, cuenta: &str) {
+        self.guardadas.borrow_mut().retain(|c| c.id != cuenta);
+        cuentas::guardar(&self.datos, &self.guardadas.borrow());
+        let abiertas: Vec<String> =
+            self.conversaciones.borrow().keys().filter(|(c, _)| c == cuenta).map(|(_, chat)| chat.clone()).collect();
+        for chat in abiertas {
+            self.cerrar_conversacion(cuenta, &chat);
+        }
+        self.avisos.cerrar_cuenta(cuenta);
+        self.estados.borrow_mut().remove(cuenta);
+        self.nombres.borrow_mut().remove(cuenta);
+        {
+            let mut vista = self.vista.borrow_mut();
+            if vista.filtro.as_deref() == Some(cuenta) {
+                vista.filtro = None;
+            }
+        }
+        self.nucleo.cerrar_sesion(cuenta);
+        if let Some(a) = self.ajustes.borrow().as_ref() {
+            a.avisar("Cerrando la sesión…");
+        }
+        self.refrescar_perfil();
+        self.refrescar_modulos();
+        self.refrescar_chats();
+        self.refrescar_ajustes_modulos();
     }
 
     /// Abre (o trae al frente) la conversación de un chat.

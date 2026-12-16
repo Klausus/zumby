@@ -14,6 +14,7 @@ fn cuenta(args: &[&str]) -> DescripcionCuenta {
         id: "fake-1".into(),
         binario: PathBuf::from(env!("CARGO_BIN_EXE_zumby-mod-fake")),
         args: args.iter().map(|a| a.to_string()).collect(),
+        pausada: false,
     }
 }
 
@@ -117,4 +118,34 @@ fn mensajes_espontaneos() {
         .unwrap();
     let llegado = esperar(&rx, |a| matches!(a, Aviso::Mensaje { .. }));
     assert!(matches!(llegado, Aviso::Mensaje { en_directo: true, nuevo: true, .. }));
+}
+
+/// Pausar deja la cuenta sin proceso pero con sus chats; cerrar sesión la quita con sus datos.
+#[test]
+fn pausar_y_cerrar_sesion() {
+    let datos = carpeta("sesion");
+    let clave = Clave::generar().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&["--mensajes-cada", "0"])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+    esperar(&rx, |a| matches!(a, Aviso::Estado { estado: EstadoCuenta::Conectada { .. }, .. }));
+    esperar(&rx, |a| matches!(a, Aviso::Chats { .. }));
+    assert!(nucleo.pid("fake-1").is_some());
+
+    nucleo.pausar("fake-1");
+    esperar(&rx, |a| matches!(a, Aviso::Estado { estado: EstadoCuenta::EnPausa, .. }));
+    assert_eq!(nucleo.pid("fake-1"), None);
+    assert!(!nucleo.chats().unwrap().is_empty(), "en pausa se siguen viendo sus chats");
+    nucleo.reanudar("fake-1");
+    esperar(&rx, |a| matches!(a, Aviso::Estado { estado: EstadoCuenta::Conectada { .. }, .. }));
+
+    let carpeta_cuenta = datos.join("cuentas").join("fake-1");
+    assert!(carpeta_cuenta.exists());
+    nucleo.cerrar_sesion("fake-1");
+    assert!(nucleo.chats().unwrap().is_empty(), "la cuenta sale al momento");
+    let fin = esperar(&rx, |a| matches!(a, Aviso::SesionCerrada { .. }));
+    assert!(matches!(fin, Aviso::SesionCerrada { en_servicio: true, .. }));
+    assert!(!carpeta_cuenta.exists(), "sus datos se borran");
 }

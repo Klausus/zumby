@@ -13,6 +13,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -65,6 +66,8 @@ pub struct ConfigCuenta {
     pub carpeta_datos: PathBuf,
     /// Clave para que el módulo cifre su almacén (se le pasa en el saludo, por stdin).
     pub clave: Option<crate::clave::Clave>,
+    /// Empieza en pausa (la pausó el usuario): no arranca el módulo hasta `reanudar`.
+    pub pausada: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,7 +86,9 @@ pub enum EstadoCuenta {
     Pausada {
         motivo: String,
     },
-    /// Parada a petición de la app (módulo desactivado o app cerrándose).
+    /// En pausa porque lo pidió el usuario (`pausar`): el módulo no corre hasta `reanudar`.
+    EnPausa,
+    /// Parada a petición de la app (cuenta quitada o app cerrándose).
     Parada,
 }
 
@@ -103,6 +108,7 @@ pub struct Evento {
 enum Orden {
     Llamar { metodo: String, params: Value, respuesta: oneshot::Sender<Result<Value, ModuloError>> },
     Reanudar,
+    Pausar,
     Parar,
 }
 
@@ -111,6 +117,8 @@ pub struct Cuenta {
     id: String,
     ordenes: mpsc::UnboundedSender<Orden>,
     tarea: JoinHandle<()>,
+    /// Proceso del módulo en marcha (0 si no hay ninguno).
+    pid: Arc<AtomicU32>,
 }
 
 impl Cuenta {
@@ -118,8 +126,9 @@ impl Cuenta {
     pub fn lanzar(config: ConfigCuenta, politica: Politica, eventos: mpsc::UnboundedSender<Evento>) -> Self {
         let (ordenes, rx_ordenes) = mpsc::unbounded_channel();
         let id = config.id.clone();
-        let tarea = tokio::spawn(vigilar(config, politica, rx_ordenes, eventos));
-        Self { id, ordenes, tarea }
+        let pid = Arc::new(AtomicU32::new(0));
+        let tarea = tokio::spawn(vigilar(config, politica, rx_ordenes, eventos, pid.clone()));
+        Self { id, ordenes, tarea, pid }
     }
 
     pub fn id(&self) -> &str {
@@ -137,6 +146,16 @@ impl Cuenta {
     /// Vuelve a intentarlo con una cuenta pausada (o adelanta un reintento pendiente).
     pub fn reanudar(&self) {
         let _ = self.ordenes.send(Orden::Reanudar);
+    }
+
+    /// Para el módulo y deja la cuenta en pausa hasta `reanudar`.
+    pub fn pausar(&self) {
+        let _ = self.ordenes.send(Orden::Pausar);
+    }
+
+    /// El proceso del módulo, si está en marcha.
+    pub fn pid(&self) -> Option<u32> {
+        Some(self.pid.load(Ordering::Relaxed)).filter(|p| *p != 0)
     }
 
     /// Para el módulo y espera a que la tarea termine.
@@ -160,7 +179,23 @@ enum FinSesion {
     },
     /// Incompatible: no tiene sentido reintentar.
     Incompatible(String),
+    /// El usuario la ha pausado.
+    EnPausa,
     Parada,
+}
+
+/// Espera en pausa a que la app pida reanudar (`true`) o parar (`false`).
+async fn esperar_reanudar(ordenes: &mut mpsc::UnboundedReceiver<Orden>) -> bool {
+    loop {
+        match ordenes.recv().await {
+            Some(Orden::Reanudar) => return true,
+            Some(Orden::Llamar { respuesta, .. }) => {
+                let _ = respuesta.send(Err(ModuloError::NoConectada));
+            }
+            Some(Orden::Pausar) => {}
+            Some(Orden::Parar) | None => return false,
+        }
+    }
 }
 
 async fn vigilar(
@@ -168,15 +203,33 @@ async fn vigilar(
     politica: Politica,
     mut ordenes: mpsc::UnboundedReceiver<Orden>,
     eventos: mpsc::UnboundedSender<Evento>,
+    pid: Arc<AtomicU32>,
 ) {
     let avisar = |estado: EstadoCuenta| {
         let _ = eventos.send(Evento { cuenta: config.id.clone(), evento: EventoCuenta::Estado(estado) });
     };
     let mut fallos = 0u32;
+    if config.pausada {
+        avisar(EstadoCuenta::EnPausa);
+        if !esperar_reanudar(&mut ordenes).await {
+            avisar(EstadoCuenta::Parada);
+            return;
+        }
+    }
     loop {
         avisar(EstadoCuenta::Arrancando);
-        let motivo = match sesion(&config, &mut ordenes, &eventos, &avisar).await {
+        let fin = sesion(&config, &mut ordenes, &eventos, &avisar, &pid).await;
+        pid.store(0, Ordering::Relaxed);
+        let motivo = match fin {
             FinSesion::Parada => break,
+            FinSesion::EnPausa => {
+                avisar(EstadoCuenta::EnPausa);
+                if !esperar_reanudar(&mut ordenes).await {
+                    break;
+                }
+                fallos = 0;
+                continue;
+            }
             FinSesion::Incompatible(motivo) => {
                 fallos = politica.max_reintentos;
                 motivo
@@ -194,21 +247,10 @@ async fn vigilar(
         if fallos > politica.max_reintentos {
             avisar(EstadoCuenta::Pausada { motivo });
             // Pausada: no se reintenta hasta que la app lo pida.
-            loop {
-                match ordenes.recv().await {
-                    Some(Orden::Reanudar) => {
-                        fallos = 0;
-                        break;
-                    }
-                    Some(Orden::Llamar { respuesta, .. }) => {
-                        let _ = respuesta.send(Err(ModuloError::NoConectada));
-                    }
-                    Some(Orden::Parar) | None => {
-                        avisar(EstadoCuenta::Parada);
-                        return;
-                    }
-                }
+            if !esperar_reanudar(&mut ordenes).await {
+                break;
             }
+            fallos = 0;
             continue;
         }
 
@@ -220,6 +262,15 @@ async fn vigilar(
                 () = tokio::time::sleep_until(hasta) => break,
                 orden = ordenes.recv() => match orden {
                     Some(Orden::Reanudar) => break,
+                    Some(Orden::Pausar) => {
+                        avisar(EstadoCuenta::EnPausa);
+                        if !esperar_reanudar(&mut ordenes).await {
+                            avisar(EstadoCuenta::Parada);
+                            return;
+                        }
+                        fallos = 0;
+                        break;
+                    }
                     Some(Orden::Llamar { respuesta, .. }) => {
                         let _ = respuesta.send(Err(ModuloError::NoConectada));
                     }
@@ -240,6 +291,7 @@ async fn sesion(
     ordenes: &mut mpsc::UnboundedReceiver<Orden>,
     eventos: &mpsc::UnboundedSender<Evento>,
     avisar: &impl Fn(EstadoCuenta),
+    pid: &AtomicU32,
 ) -> FinSesion {
     let inicio = Instant::now();
     let caida = |motivo: String| FinSesion::Caida { motivo, duracion: inicio.elapsed() };
@@ -249,6 +301,7 @@ async fn sesion(
         Ok(arrancado) => arrancado,
         Err(e) => return caida(e.to_string()),
     };
+    pid.store(modulo.pid().unwrap_or(0), Ordering::Relaxed);
     let modulo = Arc::new(modulo);
     let hola = match modulo.saludar(&config.id, &config.carpeta_datos, config.clave.as_ref()).await {
         Ok(hola) => hola,
@@ -271,6 +324,10 @@ async fn sesion(
                     });
                 }
                 Some(Orden::Reanudar) => {}
+                Some(Orden::Pausar) => {
+                    let _ = modulo.parar().await;
+                    return FinSesion::EnPausa;
+                }
                 Some(Orden::Parar) | None => {
                     let _ = modulo.parar().await;
                     return FinSesion::Parada;

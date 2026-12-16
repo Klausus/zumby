@@ -17,7 +17,44 @@ fn config(args: &[&str]) -> ConfigCuenta {
         args: args.iter().map(|a| a.to_string()).collect(),
         carpeta_datos: std::env::temp_dir(),
         clave: None,
+        pausada: false,
     }
+}
+
+/// Pausar a mano: el módulo se para (sin proceso) y no vuelve hasta reanudar.
+#[tokio::test]
+async fn pausar_y_reanudar_a_mano() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let cuenta = Cuenta::lanzar(config(&[]), rapida(), tx);
+    assert_eq!(estado(&mut rx).await, EstadoCuenta::Arrancando);
+    assert!(matches!(estado(&mut rx).await, EstadoCuenta::Conectada { .. }));
+    assert!(cuenta.pid().is_some());
+
+    cuenta.pausar();
+    assert_eq!(estado(&mut rx).await, EstadoCuenta::EnPausa);
+    assert_eq!(cuenta.pid(), None);
+    let error = cuenta.llamar(methods::LIST_CHATS, Value::Null).await.unwrap_err();
+    assert!(matches!(error, ModuloError::NoConectada));
+
+    cuenta.reanudar();
+    assert_eq!(estado(&mut rx).await, EstadoCuenta::Arrancando);
+    assert!(matches!(estado(&mut rx).await, EstadoCuenta::Conectada { .. }));
+    cuenta.parar().await;
+    assert_eq!(estado(&mut rx).await, EstadoCuenta::Parada);
+}
+
+/// Una cuenta guardada en pausa no arranca su módulo hasta reanudar.
+#[tokio::test]
+async fn empieza_en_pausa() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let cuenta = Cuenta::lanzar(ConfigCuenta { pausada: true, ..config(&[]) }, rapida(), tx);
+    assert_eq!(estado(&mut rx).await, EstadoCuenta::EnPausa);
+    assert_eq!(cuenta.pid(), None);
+    cuenta.reanudar();
+    assert_eq!(estado(&mut rx).await, EstadoCuenta::Arrancando);
+    assert!(matches!(estado(&mut rx).await, EstadoCuenta::Conectada { .. }));
+    cuenta.parar().await;
+    assert_eq!(estado(&mut rx).await, EstadoCuenta::Parada);
 }
 
 /// Política rápida para los tests: 50 ms, 100 ms… y pausa tras 2 reintentos.

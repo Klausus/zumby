@@ -38,9 +38,14 @@ impl ModoVideo {
     }
 }
 
-/// El ajuste del usuario. TODO: leerlo de los ajustes (fase 3); de momento, el valor por defecto.
+/// El ajuste del usuario (Ajustes › General › Abrir los vídeos). VLC, si no está instalado, pasa a
+/// la ventana aparte.
 pub fn modo_por_defecto() -> ModoVideo {
-    ModoVideo::Integrado
+    let elegido = crate::APP.with(|a| a.borrow().as_ref().and_then(|app| ModoVideo::desde(&app.prefs().video)));
+    match elegido.unwrap_or(ModoVideo::Integrado) {
+        ModoVideo::Vlc if vlc().is_none() => ModoVideo::Ventana,
+        modo => modo,
+    }
 }
 
 pub fn titulo(ruta: &Path) -> String {
