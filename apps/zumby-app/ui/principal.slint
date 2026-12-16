@@ -5,7 +5,7 @@
 // Es una vista "tonta": Rust le da las filas ya filtradas y agrupadas (`src/lista.rs`).
 
 import { ListView, Palette } from "std-widgets.slint";
-import { Avatar, Etiqueta, BarraTitulo, MarcoVentana, Estilo } from "comunes.slint";
+import { Avatar, Etiqueta, BarraTitulo, MarcoVentana, Estilo, Punto, IconoGrupo } from "comunes.slint";
 
 // Una fila de la lista: cabecera de sección o chat.
 export struct FilaLista {
@@ -165,30 +165,6 @@ component FichaFiltro inherits Rectangle {
             root.clicked();
         }
     }
-}
-
-// Punto de presencia de 10 px.
-component Punto inherits Rectangle {
-    in property <color> relleno;
-    in property <color> anillo;
-    width: 10px;
-    height: 10px;
-    border-radius: 5px;
-    background: root.relleno;
-    border-width: 1.5px;
-    border-color: root.anillo;
-}
-
-// Dos personas: chats de grupo.
-component IconoGrupo inherits Path {
-    width: 14px;
-    height: 14px;
-    viewbox-width: 16;
-    viewbox-height: 16;
-    stroke: #3d6fa8;
-    stroke-width: 1.3px;
-    fill: transparent;
-    commands: "M 8.4 5.5 A 2.4 2.4 0 1 1 3.6 5.5 A 2.4 2.4 0 1 1 8.4 5.5 M 1.5 13 C 1.9 10.6 3.7 9.2 6 9.2 C 8.3 9.2 10.1 10.6 10.5 13 M 13.4 6 A 1.9 1.9 0 1 1 9.6 6 A 1.9 1.9 0 1 1 13.4 6 M 11.8 9.6 C 13.4 9.8 14.4 10.9 14.7 12.6";
 }
 
 // Cuadro de texto con el aspecto de los mockups (sin el estilo del sistema).

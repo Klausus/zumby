@@ -161,12 +161,39 @@ pub fn historial(chat: &str, antes: Option<&str>, limite: u32) -> Vec<ChatMessag
     (inicio..=fin).map(|n| mensaje(chat, n)).collect()
 }
 
-/// Quién contesta cuando escribes en un chat (en los canales y bots, nadie).
-pub fn quien_contesta(chat: &str) -> Option<(&'static str, &'static str)> {
-    let (_, _, tipo, _, participantes, _) = buscar(chat)?;
+/// Participantes de un grupo (contigo).
+pub fn info(chat: &str) -> zumby_protocol::ChatInfo {
+    let Some(&(_, _, tipo, _, participantes, _)) = buscar(chat) else { return Default::default() };
+    if tipo == ChatKind::Direct && chat == "1" {
+        // Como en el mockup de la conversación.
+        return zumby_protocol::ChatInfo {
+            description: Some("De vuelta de Lisboa. ¡Tengo fotos!".into()),
+            ..Default::default()
+        };
+    }
+    if tipo != ChatKind::Group {
+        return Default::default();
+    }
+    let mut members: Vec<_> = participantes
+        .iter()
+        .map(|(id, nombre)| zumby_protocol::ChatMemberInfo { id: (*id).into(), name: (*nombre).into(), is_self: false })
+        .collect();
+    members.push(zumby_protocol::ChatMemberInfo { id: "yo".into(), name: NOMBRE_PROPIO.into(), is_self: true });
+    zumby_protocol::ChatInfo {
+        member_count: Some(members.len() as u32),
+        members,
+        description: Some("Grupo de prueba".into()),
+    }
+}
+
+/// Quién contesta cuando escribes en un chat: el contacto o, en un grupo, los dos primeros
+/// (para probar "X e Y están escribiendo"). En los canales y bots, nadie.
+pub fn quien_contesta(chat: &str) -> Vec<(&'static str, &'static str)> {
+    let Some((_, _, tipo, _, participantes, _)) = buscar(chat) else { return Vec::new() };
     match tipo {
-        ChatKind::Direct | ChatKind::Group => participantes.first().copied(),
-        ChatKind::Bot | ChatKind::Channel => None,
+        ChatKind::Direct => participantes.iter().take(1).copied().collect(),
+        ChatKind::Group => participantes.iter().take(2).copied().collect(),
+        ChatKind::Bot | ChatKind::Channel => Vec::new(),
     }
 }
 

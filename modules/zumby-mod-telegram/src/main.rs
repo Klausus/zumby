@@ -21,10 +21,10 @@ use tdlib_rs::{enums, functions, types};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use zumby_protocol::{
-    self as proto, Capabilities, ChatKind, ChatSummary, CheckPasswordParams, DownloadFileParams, DownloadFileResult,
-    GetHistoryParams, HelloParams, HelloResult, LoggedInEvent, MarkReadParams, Message, MessageDeletedEvent,
-    MessageEditedEvent, Notification, PROTOCOL_VERSION, PasswordNeededEvent, QrCodeEvent, Response, RpcError,
-    SendTextParams, TypingEvent, events, methods,
+    self as proto, Capabilities, ChatInfo, ChatKind, ChatMemberInfo, ChatSummary, CheckPasswordParams,
+    DownloadFileParams, DownloadFileResult, GetChatInfoParams, GetHistoryParams, HelloParams, HelloResult,
+    LoggedInEvent, MarkReadParams, Message, MessageDeletedEvent, MessageEditedEvent, Notification, PROTOCOL_VERSION,
+    PasswordNeededEvent, QrCodeEvent, Response, RpcError, SendTextParams, TypingEvent, events, methods,
 };
 
 /// Chats que se cargan de la lista principal (los más recientes).
@@ -251,6 +251,10 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
             Ok(Value::Null)
         }
         methods::SET_TYPING => Ok(Value::Null),
+        methods::GET_CHAT_INFO => {
+            let p: GetChatInfoParams = parametros(params)?;
+            Ok(json!(info_chat(m, id_numerico(&p.chat_id)?).await?))
+        }
         methods::DOWNLOAD_FILE => {
             let p: DownloadFileParams = parametros(params)?;
             let id =
@@ -373,6 +377,73 @@ async fn enviar_texto(m: &Arc<Modulo>, p: &SendTextParams) -> Result<proto::Chat
     let enviado = resultado.map_err(|e| RpcError::new(1000, format!("Telegram: {e}")))?;
     let estado = m.estado();
     Ok(convertir::mensaje(&enviado, |r| remitente(&estado, r)))
+}
+
+/// Participantes que se piden de un supergrupo.
+const PARTICIPANTES: i32 = 50;
+
+/// Participantes (y descripción) de un grupo; de un chat individual, la bio.
+async fn info_chat(m: &Arc<Modulo>, chat: i64) -> Result<ChatInfo, RpcError> {
+    let enums::Chat::Chat(c) = functions::get_chat(chat, m.cliente).await.map_err(error_td)?;
+    let mut info = ChatInfo::default();
+    let miembros = match c.r#type {
+        enums::ChatType::BasicGroup(g) => {
+            let enums::BasicGroupFullInfo::BasicGroupFullInfo(i) =
+                functions::get_basic_group_full_info(g.basic_group_id, m.cliente).await.map_err(error_td)?;
+            info.member_count = Some(i.members.len() as u32);
+            info.description = Some(i.description).filter(|d| !d.is_empty());
+            i.members
+        }
+        enums::ChatType::Supergroup(g) => {
+            let enums::Supergroup::Supergroup(s) =
+                functions::get_supergroup(g.supergroup_id, m.cliente).await.map_err(error_td)?;
+            info.member_count = u32::try_from(s.member_count).ok().filter(|n| *n > 0);
+            // En los canales y en algunos grupos la lista no se puede ver: se deja vacía.
+            if g.is_channel {
+                Vec::new()
+            } else {
+                match functions::get_supergroup_members(
+                    g.supergroup_id,
+                    Some(enums::SupergroupMembersFilter::Recent),
+                    0,
+                    PARTICIPANTES,
+                    m.cliente,
+                )
+                .await
+                {
+                    Ok(enums::ChatMembers::ChatMembers(lista)) => {
+                        if info.member_count.is_none() {
+                            info.member_count = u32::try_from(lista.total_count).ok();
+                        }
+                        lista.members
+                    }
+                    Err(_) => Vec::new(),
+                }
+            }
+        }
+        enums::ChatType::Private(u) => {
+            // De un contacto, su bio (el "mensaje personal" del mockup, §5).
+            if let Ok(enums::UserFullInfo::UserFullInfo(i)) = functions::get_user_full_info(u.user_id, m.cliente).await
+            {
+                info.description = i.bio.map(|b| b.text).filter(|b| !b.is_empty());
+            }
+            Vec::new()
+        }
+        _ => Vec::new(),
+    };
+    // TDLib manda los usuarios (updateUser) antes que la respuesta: se espera a procesarlos.
+    m.barrera().await;
+    let estado = m.estado();
+    let yo = estado.yo.map(|yo| yo.to_string());
+    info.members = miembros
+        .iter()
+        .filter_map(|miembro| {
+            let (id, nombre) = remitente(&estado, &miembro.member_id);
+            let is_self = yo.as_deref() == Some(id.as_str());
+            Some(ChatMemberInfo { id, name: nombre?, is_self })
+        })
+        .collect();
+    Ok(info)
 }
 
 fn remitente(estado: &Estado, r: &enums::MessageSender) -> (String, Option<String>) {

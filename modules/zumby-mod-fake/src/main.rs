@@ -134,6 +134,10 @@ fn atender(metodo: &str, params: Value, version: u32, salida: &Salida) -> Result
             contestar(salida.clone(), p.chat_id, p.text.text);
             Ok(json!(enviado))
         }
+        methods::GET_CHAT_INFO => {
+            let p: zumby_protocol::GetChatInfoParams = parametros(params)?;
+            Ok(json!(datos::info(&p.chat_id)))
+        }
         methods::DOWNLOAD_FILE => {
             let p: DownloadFileParams = parametros(params)?;
             let carpeta = datos::MEDIOS.get().ok_or_else(|| RpcError::new(1000, "sin multimedia de prueba"))?;
@@ -187,23 +191,26 @@ fn mensaje_nuevo(chat: &str, autor: Option<(&str, &str)>, content: MessageConten
 }
 
 /// El contacto escribe y contesta. A un zumbido contesta con otro (para probar el temblor).
+/// En un grupo escriben dos a la vez y contestan uno tras otro.
 fn contestar(salida: Salida, chat: String, recibido: String) {
-    let Some((id, nombre)) = datos::quien_contesta(&chat) else { return };
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(1200));
-        let escribiendo = |activo: bool| TypingEvent {
-            chat_id: chat.clone(),
-            sender_id: id.into(),
-            sender_name: Some(nombre.into()),
-            typing: activo,
-        };
-        salida.evento(events::TYPING, json!(escribiendo(true)));
-        std::thread::sleep(Duration::from_millis(2500));
-        salida.evento(events::TYPING, json!(escribiendo(false)));
-        let texto = datos::respuesta(&recibido);
-        let mensaje = mensaje_nuevo(&chat, Some((id, nombre)), MessageContent::Text { text: texto });
-        salida.evento(events::MESSAGE, json!(mensaje));
-    });
+    for (i, (id, nombre)) in datos::quien_contesta(&chat).into_iter().enumerate() {
+        let (salida, chat, recibido) = (salida.clone(), chat.clone(), recibido.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1200 + 400 * i as u64));
+            let escribiendo = |activo: bool| TypingEvent {
+                chat_id: chat.clone(),
+                sender_id: id.into(),
+                sender_name: Some(nombre.into()),
+                typing: activo,
+            };
+            salida.evento(events::TYPING, json!(escribiendo(true)));
+            std::thread::sleep(Duration::from_millis(2500 + 1500 * i as u64));
+            salida.evento(events::TYPING, json!(escribiendo(false)));
+            let texto = datos::respuesta(&recibido);
+            let mensaje = mensaje_nuevo(&chat, Some((id, nombre)), MessageContent::Text { text: texto });
+            salida.evento(events::MESSAGE, json!(mensaje));
+        });
+    }
 }
 
 /// Cada `cada`, un contacto distinto manda un mensaje.

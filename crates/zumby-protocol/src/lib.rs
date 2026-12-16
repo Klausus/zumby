@@ -30,6 +30,9 @@ pub mod methods {
     pub const EDIT: &str = "edit";
     pub const DELETE: &str = "delete";
     pub const GET_CAPABILITIES: &str = "get_capabilities";
+    /// Datos de un chat que no van en la lista: participantes de un grupo, descripción.
+    /// Contesta con `ChatInfo`.
+    pub const GET_CHAT_INFO: &str = "get_chat_info";
     /// Descarga un fichero (`MediaFile::id` o `thumbnail_id`). Contesta con
     /// `DownloadFileResult` cuando está entero en disco.
     pub const DOWNLOAD_FILE: &str = "download_file";
@@ -333,6 +336,35 @@ pub struct MediaFile {
     pub file_name: Option<String>,
     /// Forma de onda de una nota de voz: valores de 0 a 31 (la manda Telegram).
     pub waveform: Option<Vec<u8>>,
+}
+
+/// Parámetros de `get_chat_info`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetChatInfoParams {
+    pub chat_id: String,
+}
+
+/// Respuesta de `get_chat_info`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChatInfo {
+    /// Participantes en total (en un grupo grande no vienen todos en `members`).
+    #[serde(default)]
+    pub member_count: Option<u32>,
+    /// Algunos participantes (los más recientes o activos; como mucho unos 50).
+    #[serde(default)]
+    pub members: Vec<ChatMemberInfo>,
+    /// Descripción del grupo o bio del contacto.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatMemberInfo {
+    pub id: String,
+    pub name: String,
+    /// Eres tú (la columna de imágenes no te repite).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_self: bool,
 }
 
 /// Parámetros de `download_file`.

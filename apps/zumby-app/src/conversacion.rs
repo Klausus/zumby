@@ -24,14 +24,14 @@ use slint::{
 };
 use zumby_core::almacen::MensajeGuardado;
 use zumby_core::protocolo::{
-    ChatKind, ChatMessage, ChatSummary, FormattedText, MediaFile, MessageContent, TypingEvent,
+    ChatInfo, ChatKind, ChatMessage, ChatSummary, FormattedText, MediaFile, MessageContent, TypingEvent,
 };
 use zumby_core::zumbido::es_zumbido;
 
 use crate::markdown::a_markdown;
 use crate::medios::{Decodificada, Peticion};
 use crate::video::{self, ModoVideo};
-use crate::{App, Dudosa, Mensaje, Recursos, TipoMensaje, VentanaConversacion, corrector};
+use crate::{App, Dudosa, InfoParticipante, Mensaje, Recursos, TipoMensaje, VentanaConversacion, corrector};
 
 /// Mensajes por página de historial.
 const PAGINA: u32 = 50;
@@ -42,6 +42,8 @@ const RETARDO_CORRECTOR: Duration = Duration::from_millis(400);
 /// Tiempo mínimo entre dos zumbidos enviados (§8).
 const ESPERA_ZUMBIDO: i32 = 10;
 /// Si no llega el "ha dejado de escribir", el aviso se quita solo.
+/// Participantes que caben en la columna de imágenes; el resto, en "Participantes".
+const EN_COLUMNA: usize = 6;
 const ESCRIBIENDO_MAXIMO: Duration = Duration::from_secs(6);
 
 /// Colores de nombre de los participantes de un grupo (sacados de los mockups).
@@ -126,6 +128,8 @@ pub struct Conversacion {
     espera_zumbido: Rc<Timer>,
     espera_corrector: Timer,
     escribiendo: Timer,
+    /// Quién está escribiendo (id, nombre, hasta cuándo se le cree sin otro aviso).
+    escritores: RefCell<Vec<(String, String, Instant)>>,
     /// Imagen que se ve de cada mensaje (por id), para no decodificarla otra vez.
     imagenes: RefCell<HashMap<String, Image>>,
     /// Mensajes cuya imagen ya se ha pedido.
@@ -153,6 +157,9 @@ impl Conversacion {
         let (fondo, tinta) = colores_avatar(&chat.title);
         ventana.set_titulo(crate::texto::una_linea(&chat.title).into());
         ventana.set_subtitulo(subtitulo(chat.kind).into());
+        ventana.set_grupo(chat.kind == ChatKind::Group);
+        // TODO: cifrado de extremo a extremo en WhatsApp y Signal (y en los chats secretos de Telegram).
+        ventana.set_pie(format!("Vía {}", crate::nombre_cuenta(cuenta)).into());
         let (etiqueta, color) = crate::etiqueta_cuenta(cuenta);
         ventana.set_etiqueta(etiqueta.into());
         ventana.set_color_etiqueta(color);
@@ -184,6 +191,7 @@ impl Conversacion {
             espera_zumbido: Rc::default(),
             espera_corrector: Timer::default(),
             escribiendo: Timer::default(),
+            escritores: RefCell::default(),
             imagenes: RefCell::default(),
             pedidas: RefCell::default(),
             pendientes: RefCell::default(),
@@ -208,6 +216,10 @@ impl Conversacion {
         eprintln!("[zumby] conversación «{}» abierta en {:.1?}", chat.title, t.elapsed());
 
         c.conectar(app);
+        // Participantes del grupo, o la bio del contacto.
+        if matches!(chat.kind, ChatKind::Group | ChatKind::Direct) {
+            app.nucleo.pedir_info(cuenta, &chat.id);
+        }
         c.ventana.show()?;
         c.bajar_al_final();
         c.ventana.invoke_enfocar_entrada();
@@ -413,7 +425,7 @@ impl Conversacion {
             self.bajar_al_final();
         }
         if !mensaje.outgoing {
-            self.dejar_de_escribir();
+            self.deja_de_escribir(&mensaje.sender_id);
             if self.enfocada.get() {
                 app.nucleo.marcar_leido(&self.cuenta, &self.chat);
             }
@@ -441,24 +453,67 @@ impl Conversacion {
     }
 
     pub fn escribiendo(self: &Rc<Self>, evento: &TypingEvent) {
-        if !evento.typing {
-            self.dejar_de_escribir();
-            return;
+        let mut escritores = self.escritores.borrow_mut();
+        escritores.retain(|(id, ..)| *id != evento.sender_id);
+        if evento.typing {
+            let nombre = evento.sender_name.clone().unwrap_or_else(|| self.titulo.clone());
+            let nombre = crate::texto::una_linea(&nombre);
+            escritores.push((evento.sender_id.clone(), nombre, Instant::now() + ESCRIBIENDO_MAXIMO));
         }
-        let nombre = evento.sender_name.clone().unwrap_or_else(|| self.titulo.clone());
-        // TODO(i18n): con Fluent (§9).
-        self.ventana.set_escribiendo(format!("{nombre} está escribiendo un mensaje...").into());
-        let debil = Rc::downgrade(self);
-        self.escribiendo.start(TimerMode::SingleShot, ESCRIBIENDO_MAXIMO, move || {
-            if let Some(c) = debil.upgrade() {
-                c.dejar_de_escribir();
-            }
-        });
+        drop(escritores);
+        self.pintar_escritores();
+        // Quien no vuelve a avisar en un rato deja de salir.
+        if !self.escribiendo.running() {
+            let debil = Rc::downgrade(self);
+            self.escribiendo.start(TimerMode::Repeated, Duration::from_secs(1), move || {
+                if let Some(c) = debil.upgrade() {
+                    let ahora = Instant::now();
+                    c.escritores.borrow_mut().retain(|(.., hasta)| *hasta > ahora);
+                    c.pintar_escritores();
+                }
+            });
+        }
     }
 
-    fn dejar_de_escribir(&self) {
-        self.escribiendo.stop();
-        self.ventana.set_escribiendo(SharedString::new());
+    /// Ha llegado un mensaje de `autor`: ya no está escribiendo.
+    fn deja_de_escribir(&self, autor: &str) {
+        self.escritores.borrow_mut().retain(|(id, ..)| id != autor);
+        self.pintar_escritores();
+    }
+
+    fn pintar_escritores(&self) {
+        let escritores = self.escritores.borrow();
+        let nombres: Vec<&str> = escritores.iter().map(|(_, n, _)| n.as_str()).collect();
+        self.ventana.set_escribiendo(texto_escribiendo(&nombres).into());
+        if escritores.is_empty() {
+            self.escribiendo.stop();
+        }
+    }
+
+    /// Han llegado los datos del chat: participantes (en un grupo) o la bio del contacto.
+    pub fn info_recibida(&self, info: &ChatInfo) {
+        if self.tipo == ChatKind::Direct {
+            if let Some(bio) = &info.description {
+                self.ventana.set_subtitulo(crate::texto::una_linea(bio).into());
+            }
+            return;
+        }
+        let otros: Vec<&str> = info.members.iter().filter(|m| !m.is_self).map(|m| m.name.as_str()).collect();
+        let total = info.member_count.unwrap_or(info.members.len() as u32);
+        let (subtitulo, mas) = resumen_participantes(total, &otros);
+        self.ventana.set_subtitulo(subtitulo.into());
+        let filas: Vec<InfoParticipante> = otros
+            .iter()
+            .map(|nombre| {
+                let nombre = crate::texto::una_linea(nombre);
+                let (fondo, tinta) = colores_avatar(&nombre);
+                InfoParticipante { iniciales: iniciales(&nombre).into(), nombre: nombre.into(), fondo, tinta }
+            })
+            .collect();
+        let columna: Vec<InfoParticipante> = filas.iter().take(EN_COLUMNA).cloned().collect();
+        self.ventana.set_en_columna(ModelRc::new(VecModel::from(columna)));
+        self.ventana.set_participantes(ModelRc::new(VecModel::from(filas)));
+        self.ventana.set_mas_participantes(mas.into());
     }
 
     /// Guarda el borrador (al cerrar la ventana).
@@ -545,12 +600,14 @@ impl Conversacion {
             nuevas.push(fila);
             infos.push(info);
         }
-        // La que era la primera puede dejar de necesitar cabecera.
+        // La que era la primera puede dejar de necesitar cabecera y separador de día.
         if let (Some(ultima), Some(primera)) = (infos.last(), self.filas.borrow().first())
             && let Some(mut fila) = self.modelo.row_data(0)
-            && fila.tipo == TipoMensaje::Texto
         {
-            fila.cabecera = lleva_cabecera(Some(ultima), primera);
+            if fila.tipo == TipoMensaje::Texto {
+                fila.cabecera = lleva_cabecera(Some(ultima), primera);
+            }
+            fila.dia = separador(Some(ultima), primera.fecha).into();
             self.modelo.set_row_data(0, fila);
         }
         for (i, fila) in nuevas.into_iter().enumerate() {
@@ -627,6 +684,7 @@ impl Conversacion {
             propio: m.outgoing,
             hora: hora(m.date).into(),
             cabecera,
+            dia: separador(anterior, m.date).into(),
             tipo,
             cuerpo,
             solo_emojis,
@@ -1023,23 +1081,95 @@ fn ensanchar(v: &VentanaConversacion, cuanto: f32) {
 fn lleva_cabecera(anterior: Option<&InfoFila>, actual: &InfoFila) -> bool {
     match anterior {
         None => true,
-        Some(a) => a.sistema || a.autor != actual.autor || actual.fecha - a.fecha > NUEVA_CABECERA,
+        Some(a) => {
+            a.sistema
+                || a.autor != actual.autor
+                || actual.fecha - a.fecha > NUEVA_CABECERA
+                || dia_de(a.fecha) != dia_de(actual.fecha)
+        }
     }
 }
 
-/// "12:41" si es de hoy, "ayer 12:41" o "14/12 12:41".
-fn hora(fecha: i64) -> String {
-    let Some(t) = Local.timestamp_opt(fecha, 0).single() else { return String::new() };
-    let hoy = Local::now().date_naive();
-    let dia = t.date_naive();
-    // TODO(i18n): formato de fecha según el idioma (§9).
-    if dia == hoy {
-        t.format("%H:%M").to_string()
-    } else if hoy.pred_opt() == Some(dia) {
-        t.format("ayer %H:%M").to_string()
-    } else {
-        t.format("%d/%m %H:%M").to_string()
+fn dia_de(fecha: i64) -> Option<chrono::NaiveDate> {
+    Local.timestamp_opt(fecha, 0).single().map(|t| t.date_naive())
+}
+
+/// Texto del separador si el mensaje es el primero de su día (o el primero cargado).
+fn separador(anterior: Option<&InfoFila>, fecha: i64) -> String {
+    match anterior {
+        Some(a) if dia_de(a.fecha) == dia_de(fecha) => String::new(),
+        _ => nombre_dia(fecha, Local::now().date_naive()),
     }
+}
+
+/// "Hoy", "Ayer", "lunes, 14 de diciembre" o, de otro año, "14 de diciembre de 2025".
+fn nombre_dia(fecha: i64, hoy: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    // TODO(i18n): con Fluent (§9).
+    const DIAS: [&str; 7] = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
+    const MESES: [&str; 12] = [
+        "enero",
+        "febrero",
+        "marzo",
+        "abril",
+        "mayo",
+        "junio",
+        "julio",
+        "agosto",
+        "septiembre",
+        "octubre",
+        "noviembre",
+        "diciembre",
+    ];
+    let Some(dia) = dia_de(fecha) else { return String::new() };
+    let mes = MESES[dia.month0() as usize];
+    if dia == hoy {
+        "Hoy".into()
+    } else if hoy.pred_opt() == Some(dia) {
+        "Ayer".into()
+    } else if dia.year() == hoy.year() {
+        format!("{}, {} de {mes}", DIAS[dia.weekday().num_days_from_monday() as usize], dia.day())
+    } else {
+        format!("{} de {mes} de {}", dia.day(), dia.year())
+    }
+}
+
+/// "12:41" (el día va en el separador).
+fn hora(fecha: i64) -> String {
+    Local.timestamp_opt(fecha, 0).single().map(|t| t.format("%H:%M").to_string()).unwrap_or_default()
+}
+
+/// "Ana está escribiendo un mensaje...", "Ana y Pau están escribiendo..." o "Ana, Pau y 2 más…".
+fn texto_escribiendo(nombres: &[&str]) -> String {
+    // TODO(i18n): con Fluent (§9).
+    match nombres {
+        [] => String::new(),
+        [uno] => format!("{uno} está escribiendo un mensaje..."),
+        [a, b] => format!("{a} y {b} están escribiendo..."),
+        [a, b, resto @ ..] => format!("{a}, {b} y {} más están escribiendo...", resto.len()),
+    }
+}
+
+/// Subtítulo de un grupo ("6 participantes · Laura, Pedro, Sergio, Marta y 2 más") y la línea
+/// "y 2 más" de la columna de imágenes (que muestra 6).
+fn resumen_participantes(total: u32, otros: &[&str]) -> (String, String) {
+    const EN_SUBTITULO: usize = 4;
+    let primeros: Vec<&str> =
+        otros.iter().take(EN_SUBTITULO).map(|n| n.split_whitespace().next().unwrap_or(n)).collect();
+    // Los que no se nombran: del total (que te incluye) se quitan los nombrados y tú.
+    let total = total.max(otros.len() as u32 + 1);
+    let sin_nombrar = (total as usize).saturating_sub(primeros.len() + 1);
+    let mut subtitulo = format!("{total} participantes");
+    if !primeros.is_empty() {
+        subtitulo.push_str(" · ");
+        subtitulo.push_str(&primeros.join(", "));
+        if sin_nombrar > 0 {
+            subtitulo.push_str(&format!(" y {sin_nombrar} más"));
+        }
+    }
+    let fuera_columna = (total as usize).saturating_sub(otros.len().min(EN_COLUMNA) + 1);
+    let mas = if fuera_columna > 0 { format!("y {fuera_columna} más") } else { String::new() };
+    (subtitulo, mas)
 }
 
 fn subtitulo(tipo: ChatKind) -> &'static str {
@@ -1278,6 +1408,36 @@ mod tests {
         assert_eq!(o.len(), BARRAS_ONDA);
         assert_eq!((o[0], *o.iter().max().unwrap()), (2, 24));
         assert_eq!(onda(None), vec![6; BARRAS_ONDA]);
+    }
+
+    #[test]
+    fn dias_escritores_y_participantes() {
+        let hoy = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let a_las =
+            |d: chrono::NaiveDate| Local.from_local_datetime(&d.and_hms_opt(12, 0, 0).unwrap()).unwrap().timestamp();
+        assert_eq!(nombre_dia(a_las(hoy), hoy), "Hoy");
+        assert_eq!(nombre_dia(a_las(hoy.pred_opt().unwrap()), hoy), "Ayer");
+        assert_eq!(
+            nombre_dia(a_las(chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap()), hoy),
+            "lunes, 14 de diciembre"
+        );
+        assert_eq!(nombre_dia(a_las(chrono::NaiveDate::from_ymd_opt(2025, 3, 2).unwrap()), hoy), "2 de marzo de 2025");
+
+        assert_eq!(texto_escribiendo(&[]), "");
+        assert_eq!(texto_escribiendo(&["Ana"]), "Ana está escribiendo un mensaje...");
+        assert_eq!(texto_escribiendo(&["Laura", "Pedro"]), "Laura y Pedro están escribiendo...");
+        assert_eq!(texto_escribiendo(&["A", "B", "C", "D"]), "A, B y 2 más están escribiendo...");
+
+        // Como en el mockup: 6 participantes (tú incluido), se nombran 4.
+        let otros = ["Laura Martín", "Pedro Sanz", "Sergio Vidal", "Marta Ruiz", "Eva Gil"];
+        assert_eq!(
+            resumen_participantes(6, &otros),
+            ("6 participantes · Laura, Pedro, Sergio, Marta y 1 más".into(), String::new())
+        );
+        // Grupo grande: solo llegan algunos.
+        let (subtitulo, mas) = resumen_participantes(120, &otros[..2]);
+        assert_eq!(subtitulo, "120 participantes · Laura, Pedro y 117 más");
+        assert_eq!(mas, "y 117 más");
     }
 
     #[test]

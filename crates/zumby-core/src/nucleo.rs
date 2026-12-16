@@ -20,9 +20,9 @@ use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use zumby_protocol::{
-    ChatMessage, ChatSummary, CheckPasswordParams, DownloadFileParams, DownloadFileResult, FormattedText,
-    GetHistoryParams, LoggedInEvent, LoginParams, MarkReadParams, MessageDeletedEvent, MessageEditedEvent,
-    Notification, PasswordNeededEvent, QrCodeEvent, SendTextParams, TypingEvent, events, methods,
+    ChatInfo, ChatMessage, ChatSummary, CheckPasswordParams, DownloadFileParams, DownloadFileResult, FormattedText,
+    GetChatInfoParams, GetHistoryParams, LoggedInEvent, LoginParams, MarkReadParams, MessageDeletedEvent,
+    MessageEditedEvent, Notification, PasswordNeededEvent, QrCodeEvent, SendTextParams, TypingEvent, events, methods,
 };
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
@@ -99,6 +99,12 @@ pub enum Aviso {
         cuenta: String,
         chat: String,
         cuantos: usize,
+    },
+    /// Lo que se pidió con [`Nucleo::pedir_info`]: participantes, descripción…
+    InfoChat {
+        cuenta: String,
+        chat: String,
+        info: ChatInfo,
     },
     /// Un fichero pedido con [`Nucleo::descargar`] ya está en disco (o no se pudo bajar).
     Descargado {
@@ -342,6 +348,21 @@ impl Nucleo {
             let cuantos = mensajes.len();
             viva.almacen().guardar_mensajes(&mensajes)?;
             (interno.avisar)(Aviso::Anteriores { cuenta: id, chat: params.chat_id, cuantos });
+            Ok(())
+        });
+    }
+
+    /// Pide al módulo los datos del chat que no van en la lista (participantes de un grupo).
+    /// Llegan como `Aviso::InfoChat`; no se guardan.
+    pub fn pedir_info(&self, cuenta: &str, chat: &str) {
+        let params = GetChatInfoParams { chat_id: chat.into() };
+        let interno = self.interno.clone();
+        let id = cuenta.to_string();
+        self.en_segundo_plano(cuenta, async move {
+            let viva = interno.cuenta(&id)?;
+            let valor = viva.cuenta.llamar(methods::GET_CHAT_INFO, json!(params)).await?;
+            let info: ChatInfo = serde_json::from_value(valor).map_err(ModuloError::from)?;
+            (interno.avisar)(Aviso::InfoChat { cuenta: id, chat: params.chat_id, info });
             Ok(())
         });
     }

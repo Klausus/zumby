@@ -256,3 +256,150 @@ export component Avatar inherits Rectangle {
         }
     }
 }
+
+// Punto de presencia de 10 px (§5; "desconocida" = blanco con anillo gris).
+export component Punto inherits Rectangle {
+    in property <color> relleno: #ffffff;
+    in property <color> anillo: Estilo.sin-presencia;
+    width: 10px;
+    height: 10px;
+    border-radius: 5px;
+    background: root.relleno;
+    border-width: 1.5px;
+    border-color: root.anillo;
+}
+
+// Dos personas: chats de grupo.
+export component IconoGrupo inherits Path {
+    width: 14px;
+    height: 14px;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    stroke: #3d6fa8;
+    stroke-width: 1.3px;
+    fill: transparent;
+    commands: "M 8.4 5.5 A 2.4 2.4 0 1 1 3.6 5.5 A 2.4 2.4 0 1 1 8.4 5.5 M 1.5 13 C 1.9 10.6 3.7 9.2 6 9.2 C 8.3 9.2 10.1 10.6 10.5 13 M 13.4 6 A 1.9 1.9 0 1 1 9.6 6 A 1.9 1.9 0 1 1 13.4 6 M 11.8 9.6 C 13.4 9.8 14.4 10.9 14.7 12.6";
+}
+
+// Imagen de un grupo: marco gris y el icono de personas.
+export component AvatarGrupo inherits Rectangle {
+    in property <length> tamano: 88px;
+    width: root.tamano;
+    height: root.tamano;
+    border-radius: root.tamano * 0.136;
+    background: @linear-gradient(180deg, #cfd8e3 0%, #9aa6b3 100%);
+    drop-shadow-blur: 4px;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-color: #14284650;
+    Rectangle {
+        x: 4px;
+        y: 4px;
+        width: parent.width - 8px;
+        height: parent.height - 8px;
+        border-radius: root.tamano * 0.1;
+        background: #d9d2f3;
+        IconoGrupo {
+            width: root.tamano * 0.45;
+            height: root.tamano * 0.45;
+            stroke: #3f2a78;
+            stroke-width: 1.6px;
+        }
+    }
+}
+
+// Participante de un grupo: cuadradito con las iniciales y su nombre.
+export component Participante inherits HorizontalLayout {
+    in property <string> iniciales;
+    in property <string> nombre;
+    in property <color> fondo;
+    in property <color> tinta;
+    spacing: 6px;
+    Rectangle {
+        width: 26px;
+        height: 26px;
+        border-radius: 6px;
+        background: root.fondo;
+        Text {
+            text: root.iniciales;
+            color: root.tinta;
+            font-size: 10px;
+            font-weight: 700;
+        }
+    }
+
+    Text {
+        text: root.nombre;
+        color: #2c3e52;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Botón principal (Enviar): degradado azul.
+export component BotonPrincipal inherits Rectangle {
+    in property <string> texto;
+    callback clicked();
+    height: 32px;
+    width: etiqueta.preferred-width + 32px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: #1857a8;
+    background: zona.pressed ? #1a5fb5 : (zona.has-hover ? @linear-gradient(180deg, #4a95ea 0%, #2477d9 100%) : @linear-gradient(180deg, #3d8be6 0%, #1f6fd1 100%));
+    etiqueta := Text {
+        text: root.texto;
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 600;
+    }
+
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Botón plano de una barra (cabecera de la conversación, barra de herramientas): icono y texto.
+export component BotonBarra inherits Rectangle {
+    in property <string> texto;
+    in property <string> icono;
+    in property <bool> activo: true;
+    callback clicked();
+    height: 30px;
+    width: fila.preferred-width + 18px;
+    border-radius: 4px;
+    background: zona.has-hover && root.activo ? #dbe9fb : transparent;
+    opacity: root.activo ? 1 : 0.5;
+    fila := HorizontalLayout {
+        x: 9px;
+        spacing: 5px;
+        if root.icono != "": Path {
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            commands: root.icono;
+            stroke: #1f5fb8;
+            stroke-width: 1.3px;
+            fill: transparent;
+        }
+        Text {
+            text: root.texto;
+            color: #1f4f8a;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+
+    zona := TouchArea {
+        mouse-cursor: root.activo ? pointer : default;
+        clicked => {
+            if (root.activo) {
+                root.clicked();
+            }
+        }
+    }
+}

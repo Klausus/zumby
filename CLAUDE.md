@@ -519,6 +519,13 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - Abajo, un punto por cuenta (verde conectada, ámbar conectando o sin vincular, anillo pausada); al pasar el ratón dice qué le pasa y, si está sin vincular, al pulsar se abre el QR.
      - Estado, mensaje personal, favoritos y secciones plegadas se guardan en `<datos>/preferencias.json`.
      - Faltan el modo lite y los ajustes (sus botones irán junto al de la persona), y la presencia real.
+   - **Ventana de conversación y de grupo (16/12/2026):** como `Conversacion.dc.html` y `ConversacionGrupo.dc.html`:
+     - Cabecera con el nombre, la etiqueta de la cuenta y, debajo, la bio del contacto o «6 participantes · Laura, Pedro, Sergio, Marta y 2 más». En los grupos, botón «Participantes» con la lista completa.
+     - Separador de día («Hoy», «Ayer», «lunes, 14 de diciembre»); la cabecera de cada mensaje lleva solo la hora. En los grupos, el nombre en negrita y con el color de cada participante.
+     - «Laura y Pedro están escribiendo...» con varios a la vez.
+     - Cuadro de escribir con barra (Zumbido y «Enviando como…»), botón Enviar en degradado y pie «Vía …».
+     - Columna de imágenes con degradado: el contacto (100 px) o el grupo y sus 6 primeros participantes, y la tuya abajo (72 px).
+     - **Protocolo:** método `get_chat_info {chat_id}` → `ChatInfo` (total de participantes, unos cuantos con `is_self`, descripción). Telegram: grupo básico entero; supergrupo, los 50 más recientes (en los grupos que ocultan a sus miembros llegan menos); de un contacto, su bio. Probado con la cuenta real (~0,1 s). No se guarda: se pide al abrir la ventana.
 4. **Módulo WhatsApp** (cuando haya un número secundario): QR, guardar el history sync inicial, lista de chats, enviar y recibir texto.
 5. **Contenido:** multimedia (con `zumby-web` para el vídeo), grupos, confirmaciones de lectura, "escribiendo…", texto enriquecido y vistas previas de enlaces.
 6. **Zumbidos y paquetes de emojis.**
