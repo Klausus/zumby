@@ -112,6 +112,11 @@ pub struct Avisos {
 }
 
 impl Avisos {
+    /// Avisos de Zumby a la vista.
+    pub fn cuantos(&self) -> usize {
+        self.abiertos.borrow().len()
+    }
+
     pub fn mostrar(&self, forma: Forma, contenido: Contenido) {
         let forma = if forma == Forma::Sistema && !sistema_disponible() { Forma::Zumby } else { forma };
         match forma {

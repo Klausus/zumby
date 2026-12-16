@@ -44,7 +44,7 @@ mod cuentas;
 mod lista;
 mod markdown;
 mod medios;
-mod memoria;
+mod procesos;
 mod sonido;
 mod sonidos;
 mod texto;

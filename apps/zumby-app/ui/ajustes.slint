@@ -20,6 +20,20 @@ export struct CuentaAjustes {
     alias: string,
 }
 
+// Una fila de Rendimiento › Consumo: un proceso (o el total).
+export struct FilaConsumo {
+    nombre: string,
+    detalle: string,
+    cpu: string,
+    memoria: string,
+    // Parte de la memoria total (0–1), para la barra.
+    fraccion: float,
+    color: color,
+    // La cuenta está en pausa: no hay proceso.
+    apagado: bool,
+    total: bool,
+}
+
 export struct ServicioAjustes {
     clave: string,
     nombre: string,
@@ -371,6 +385,129 @@ component BloqueServicio inherits Rectangle {
     }
 }
 
+// Rendimiento › Consumo: un administrador de tareas sencillo.
+component TablaConsumo inherits Rectangle {
+    in property <[FilaConsumo]> filas;
+    border-width: 1px;
+    border-color: #d5e1ef;
+    border-radius: 6px;
+    clip: true;
+    VerticalLayout {
+        // Cabecera
+        Rectangle {
+            height: 28px;
+            background: #f3f7fc;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Proceso";
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: Estilo.secundario;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    width: 64px;
+                    text: "CPU";
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: Estilo.secundario;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    width: 72px;
+                    text: "Memoria";
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: Estilo.secundario;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        for f in root.filas: Rectangle {
+            height: f.total ? 34px : 50px;
+            background: f.total ? #f3f7fc : transparent;
+            Rectangle {
+                y: 0;
+                height: 1px;
+                background: #e1e9f3;
+            }
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                if !f.total: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 10px;
+                        height: 10px;
+                        border-radius: 3px;
+                        background: f.apagado ? #ffffff : f.color;
+                        border-width: f.apagado ? 1px : 0px;
+                        border-color: Estilo.sin-presencia;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: f.nombre;
+                        font-weight: 600;
+                        color: f.apagado ? Estilo.secundario-2 : Estilo.texto;
+                        overflow: elide;
+                    }
+
+                    if !f.total: Text {
+                        text: f.detalle;
+                        font-size: 11px;
+                        color: Estilo.secundario;
+                        overflow: elide;
+                    }
+                    if !f.total: Rectangle {
+                        height: 3px;
+                        border-radius: 1.5px;
+                        background: #e6edf6;
+                        Rectangle {
+                            x: 0;
+                            width: parent.width * f.fraccion;
+                            border-radius: 1.5px;
+                            background: f.color;
+                        }
+                    }
+                }
+
+                Text {
+                    width: 64px;
+                    text: f.cpu;
+                    font-weight: f.total ? 600 : 400;
+                    color: f.apagado ? Estilo.secundario-2 : Estilo.texto;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    width: 72px;
+                    text: f.memoria;
+                    font-weight: f.total ? 600 : 400;
+                    color: f.apagado ? Estilo.secundario-2 : Estilo.texto;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
 // Un momento con sonido: su lista de sonidos, escuchar, añadir uno propio y quitarlo.
 component FilaSonido inherits VerticalLayout {
     in property <string> titulo;
@@ -481,7 +618,7 @@ export component VentanaAjustes inherits Window {
     in property <string> render;
     in property <string> render-actual;
     in property <bool> stickers-siempre;
-    in property <string> memoria-app;
+    in property <[FilaConsumo]> consumo;
     // Privacidad y datos.
     in property <string> carpeta-datos;
     in property <string> donde-clave;
@@ -1048,6 +1185,21 @@ export component VentanaAjustes inherits Window {
                             if root.seccion == 4: VerticalLayout {
                                 spacing: 16px;
                                 VerticalLayout {
+                                    spacing: 6px;
+                                    Subtitulo {
+                                        text: "Consumo";
+                                    }
+
+                                    TablaConsumo {
+                                        filas: root.consumo;
+                                    }
+
+                                    Nota {
+                                        text: "Cada 2 segundos. CPU: 100 % es un núcleo entero. Las ventanas van dentro del proceso de Zumby y no se miden por separado: cada conversación suma unos 15 MB con CPU (unos 50 MB con GPU). El vídeo dentro del chat usa además procesos de WebKit (unos 115 MB mientras se ve) que no salen aquí.";
+                                    }
+                                }
+
+                                VerticalLayout {
                                     spacing: 8px;
                                     Subtitulo {
                                         text: "Renderizado";
@@ -1097,22 +1249,6 @@ export component VentanaAjustes inherits Window {
                                     }
                                 }
 
-                                VerticalLayout {
-                                    spacing: 6px;
-                                    Subtitulo {
-                                        text: "Memoria";
-                                    }
-
-                                    Text {
-                                        text: "Zumby: " + root.memoria-app + " · módulos: " + root.memoria-modulos;
-                                        font-size: 12px;
-                                        color: Estilo.texto;
-                                    }
-
-                                    Nota {
-                                        text: "Cada conversación abierta suma unos 15 MB. Las cuentas en pausa no gastan nada.";
-                                    }
-                                }
                             }
 
                             // Privacidad y datos.

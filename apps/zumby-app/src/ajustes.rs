@@ -4,14 +4,15 @@
 //! aplica al momento, salvo el renderizado, que se elige antes de crear la primera ventana.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use slint::{Color, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use crate::cuentas::{self, Servicio};
 use crate::sonidos::{self, Evento};
-use crate::{App, CuentaAjustes, EstadoVisible, ServicioAjustes, VentanaAjustes, memoria};
+use crate::{App, CuentaAjustes, EstadoVisible, FilaConsumo, ServicioAjustes, VentanaAjustes, procesos};
 
 /// Cada cuánto se vuelve a medir la memoria con la ventana abierta.
 const REFRESCO: Duration = Duration::from_secs(2);
@@ -21,12 +22,19 @@ pub struct Ajustes {
     reloj: Timer,
     /// Los valores de las opciones de sonido, en el orden de la lista.
     valores_sonido: RefCell<Vec<String>>,
+    /// Última medida de CPU de cada proceso (pid → tiempo de CPU y cuándo), para el %.
+    cpu_antes: RefCell<HashMap<u32, (u64, Instant)>>,
 }
 
 impl Ajustes {
     pub fn abrir(app: &Rc<App>) -> Result<Rc<Self>, slint::PlatformError> {
         let ventana = VentanaAjustes::new()?;
-        let a = Rc::new(Self { ventana, reloj: Timer::default(), valores_sonido: RefCell::default() });
+        let a = Rc::new(Self {
+            ventana,
+            reloj: Timer::default(),
+            valores_sonido: RefCell::default(),
+            cpu_antes: RefCell::default(),
+        });
         let v = &a.ventana;
         v.set_vlc_disponible(crate::video::vlc().is_some());
         v.set_video_integrado_disponible(!cfg!(target_os = "linux"));
@@ -179,8 +187,10 @@ impl Ajustes {
         let (debil_app, debil) = (Rc::downgrade(app), Rc::downgrade(&a));
         a.reloj.start(TimerMode::Repeated, REFRESCO, move || {
             let (Some(app), Some(a)) = (debil_app.upgrade(), debil.upgrade()) else { return };
-            if matches!(a.ventana.get_seccion(), 2 | 4) {
-                a.refrescar_modulos(&app);
+            match a.ventana.get_seccion() {
+                2 => a.refrescar_modulos(&app),
+                4 => a.refrescar_consumo(&app),
+                _ => {}
             }
         });
         a.ventana.show()?;
@@ -203,6 +213,99 @@ impl Ajustes {
         }
         self.refrescar_sonidos(app);
         self.refrescar_modulos(app);
+        self.refrescar_consumo(app);
+    }
+
+    /// Rendimiento › Consumo: CPU y memoria de Zumby, de cada cuenta y de los demás procesos que
+    /// ha abierto (el visor de vídeo), y el total.
+    pub fn refrescar_consumo(&self, app: &App) {
+        let ahora = Instant::now();
+        let mut antes = self.cpu_antes.borrow_mut();
+        let mut nuevas = HashMap::new();
+        // Memoria y % de CPU desde la medida anterior (sin anterior aún no se sabe).
+        let mut medir = |pid: u32| -> (Option<u64>, Option<f32>) {
+            let m = procesos::medir(pid);
+            let cpu = m.cpu_ns.and_then(|ns| {
+                nuevas.insert(pid, (ns, ahora));
+                let (ns_antes, cuando) = antes.get(&pid)?;
+                Some(procesos::porcentaje_cpu(*ns_antes, ns, ahora - *cuando))
+            });
+            (m.memoria, cpu)
+        };
+        let mut filas: Vec<(FilaConsumo, Option<u64>, Option<f32>)> = Vec::new();
+        let fila = |nombre: String, detalle: String, color: Color| FilaConsumo {
+            nombre: nombre.into(),
+            detalle: detalle.into(),
+            color,
+            ..FilaConsumo::default()
+        };
+
+        // Zumby: la interfaz (todas las ventanas) y el núcleo van en el mismo proceso.
+        let yo = std::process::id();
+        let (memoria, cpu) = medir(yo);
+        filas.push((fila("Zumby".into(), ventanas_abiertas(app), Color::from_rgb_u8(0x1f, 0x6f, 0xd1)), memoria, cpu));
+
+        // Cada cuenta, en su proceso.
+        let mut modulos = Vec::new();
+        for c in app.guardadas.borrow().iter() {
+            let estado = app.estados.borrow().get(&c.id).cloned().unwrap_or(EstadoVisible::Conectando);
+            let color = crate::etiqueta_cuenta(&c.id).1;
+            let mut f = fila(
+                cuentas::nombre(&c.id),
+                format!("Módulo de {} · {}", c.servicio.nombre(), texto_estado(&estado)),
+                color,
+            );
+            match app.nucleo.pid(&c.id) {
+                Some(pid) => {
+                    modulos.push(pid);
+                    let (memoria, cpu) = medir(pid);
+                    filas.push((f, memoria, cpu));
+                }
+                None => {
+                    f.apagado = true;
+                    f.detalle =
+                        format!("Módulo de {} · {} · no se ejecuta", c.servicio.nombre(), texto_estado(&estado)).into();
+                    filas.push((f, None, None));
+                }
+            }
+        }
+
+        // Otros procesos que ha abierto Zumby (el visor de vídeo en ventana aparte, VLC…).
+        for pid in procesos::hijos(yo).into_iter().filter(|p| !modulos.contains(p)) {
+            let ejecutable = procesos::nombre(pid).unwrap_or_else(|| format!("proceso {pid}"));
+            let (nombre, detalle) = match ejecutable.as_str() {
+                "zumby-web" => ("Visor de vídeo".to_string(), "Vídeo en ventana aparte".to_string()),
+                _ => (ejecutable, "Abierto por Zumby".to_string()),
+            };
+            let (memoria, cpu) = medir(pid);
+            filas.push((fila(nombre, detalle, Color::from_rgb_u8(0x7a, 0x5a, 0xb0)), memoria, cpu));
+        }
+        *antes = nuevas;
+        drop(antes);
+
+        let memoria_total: u64 = filas.iter().filter_map(|f| f.1).sum();
+        let cpu_total: Option<f32> = filas.iter().filter(|f| f.1.is_some()).map(|f| f.2).sum();
+        let mut modelo: Vec<FilaConsumo> = filas
+            .into_iter()
+            .map(|(mut f, memoria, cpu)| {
+                f.memoria = memoria.map_or_else(|| "—".into(), procesos::texto_memoria).into();
+                f.cpu = match (cpu, f.apagado) {
+                    (_, true) => "—".into(),
+                    (Some(c), _) => procesos::texto_cpu(c).into(),
+                    (None, _) => "…".into(),
+                };
+                f.fraccion = memoria.map_or(0.0, |m| m as f32 / memoria_total.max(1) as f32);
+                f
+            })
+            .collect();
+        modelo.push(FilaConsumo {
+            nombre: "Total".into(),
+            cpu: cpu_total.map_or_else(|| "…".into(), procesos::texto_cpu).into(),
+            memoria: procesos::texto_memoria(memoria_total).into(),
+            total: true,
+            ..FilaConsumo::default()
+        });
+        self.ventana.set_consumo(ModelRc::new(VecModel::from(modelo)));
     }
 
     /// Las listas de sonidos (incluidos y propios) y lo elegido para cada momento.
@@ -292,9 +395,7 @@ impl Ajustes {
         let (servicios, total) = servicios(app);
         let v = &self.ventana;
         v.set_servicios(ModelRc::new(VecModel::from(servicios)));
-        v.set_memoria_modulos(memoria::texto(total).into());
-        let propia = memoria::de_proceso(std::process::id()).map_or_else(|| "?".to_string(), memoria::texto);
-        v.set_memoria_app(propia.into());
+        v.set_memoria_modulos(procesos::texto_memoria(total).into());
     }
 
     pub fn avisar(&self, texto: &str) {
@@ -321,21 +422,13 @@ fn servicios(app: &App) -> (Vec<ServicioAjustes>, u64) {
             .filter(|c| c.servicio == servicio)
             .map(|c| {
                 let estado = estados.get(&c.id).cloned().unwrap_or(EstadoVisible::Conectando);
-                let bytes = app.nucleo.pid(&c.id).and_then(memoria::de_proceso);
+                let bytes = app.nucleo.pid(&c.id).and_then(procesos::medir_memoria);
                 memoria_servicio += bytes.unwrap_or(0);
                 // TODO(i18n): con Fluent (§9).
-                let mut detalle = match &estado {
-                    EstadoVisible::Conectada => "conectada".to_string(),
-                    EstadoVisible::Conectando => "conectando…".into(),
-                    EstadoVisible::SinVincular => "sin vincular".into(),
-                    EstadoVisible::Reconectando(d) => d.clone(),
-                    EstadoVisible::Pausada(m) => format!("detenida: {m}"),
-                    EstadoVisible::EnPausa => "en pausa".into(),
-                    EstadoVisible::Parada => "parada".into(),
-                };
+                let mut detalle = texto_estado(&estado);
                 if let Some(b) = bytes {
                     detalle.push_str(" · ");
-                    detalle.push_str(&memoria::texto(b));
+                    detalle.push_str(&procesos::texto_memoria(b));
                 }
                 let alias = c.nombre.clone().unwrap_or_default();
                 if !alias.is_empty() {
@@ -359,8 +452,8 @@ fn servicios(app: &App) -> (Vec<ServicioAjustes>, u64) {
         let resumen = match (activado, n) {
             (false, _) => "desactivado".to_string(),
             (true, 0) => "sin cuentas".into(),
-            (true, 1) => format!("1 cuenta · {}", memoria::texto(memoria_servicio)),
-            (true, n) => format!("{n} cuentas · {}", memoria::texto(memoria_servicio)),
+            (true, 1) => format!("1 cuenta · {}", procesos::texto_memoria(memoria_servicio)),
+            (true, n) => format!("{n} cuentas · {}", procesos::texto_memoria(memoria_servicio)),
         };
         ServicioAjustes {
             clave: servicio.clave().into(),
@@ -394,6 +487,44 @@ fn servicios(app: &App) -> (Vec<ServicioAjustes>, u64) {
         v.push(bloque(Servicio::Pruebas, "PR", Color::from_rgb_u8(0x7a, 0x87, 0x97)));
     }
     (v, total)
+}
+
+/// Las ventanas abiertas, que van dentro del proceso de Zumby. TODO(i18n): con Fluent (§9).
+fn ventanas_abiertas(app: &App) -> String {
+    let conversaciones = app.conversaciones.borrow();
+    let videos = conversaciones.values().filter(|c| c.video_abierto()).count();
+    let mut partes = vec!["lista de contactos".to_string()];
+    let plural = |n: usize, uno: &str, varios: &str| if n == 1 { format!("1 {uno}") } else { format!("{n} {varios}") };
+    if !conversaciones.is_empty() {
+        partes.push(plural(conversaciones.len(), "conversación", "conversaciones"));
+    }
+    partes.push("Ajustes".into());
+    let avisos = app.avisos.cuantos();
+    if avisos > 0 {
+        partes.push(plural(avisos, "aviso", "avisos"));
+    }
+    if !app.vinculaciones.borrow().is_empty() {
+        partes.push("Añadir cuenta".into());
+    }
+    let total = 2 + conversaciones.len() + avisos + app.vinculaciones.borrow().len();
+    let mut texto = format!("Interfaz y núcleo · {total} ventanas: {}", partes.join(", "));
+    if videos > 0 {
+        texto.push_str(&format!(" · {} dentro del chat", plural(videos, "vídeo", "vídeos")));
+    }
+    texto
+}
+
+fn texto_estado(estado: &EstadoVisible) -> String {
+    // TODO(i18n): con Fluent (§9).
+    match estado {
+        EstadoVisible::Conectada => "conectada".to_string(),
+        EstadoVisible::Conectando => "conectando…".into(),
+        EstadoVisible::SinVincular => "sin vincular".into(),
+        EstadoVisible::Reconectando(d) => d.clone(),
+        EstadoVisible::Pausada(m) => format!("detenida: {m}"),
+        EstadoVisible::EnPausa => "en pausa".into(),
+        EstadoVisible::Parada => "parada".into(),
+    }
 }
 
 /// Lo guardado para un momento (vacío: el de por defecto).

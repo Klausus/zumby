@@ -155,6 +155,11 @@ pub struct Conversacion {
 }
 
 impl Conversacion {
+    /// Tiene un vídeo abierto dentro (WebKit en el proceso de Zumby).
+    pub fn video_abierto(&self) -> bool {
+        self.video.abierto()
+    }
+
     /// Crea la ventana con la última página del historial.
     pub fn abrir(
         app: &Rc<App>,

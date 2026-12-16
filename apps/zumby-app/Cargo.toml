@@ -24,8 +24,12 @@ wry = "0.58.2"
 zumby-core = { version = "0.0.1", path = "../../crates/zumby-core" }
 zumby-web = { path = "../zumby-web" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# CPU de los procesos (`sysconf`), en Ajustes › Rendimiento.
+libc = "0.2.191"
+
 [target.'cfg(target_os = "macos")'.dependencies]
-# Memoria de los módulos (huella física, como el Monitor de Actividad).
+# Memoria y CPU de los procesos (huella física, como el Monitor de Actividad).
 libc = "0.2.191"
 # Zona de la pantalla sin el Dock, para colocar los avisos (las mismas versiones que usa wry).
 objc2 = "0.6.5"
