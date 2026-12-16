@@ -225,12 +225,14 @@ pub fn respuesta(recibido: &str) -> FormattedText {
 /// El mensaje espontáneo número `n`: (chat, id del autor, nombre, texto). Uno de cada seis es
 /// un zumbido de Ana (para probar que abre la conversación).
 pub fn espontaneo(n: u64) -> (&'static str, &'static str, &'static str, &'static str) {
-    // Cada vez un chat distinto: individuales, grupos, el bot y el canal (que no debe avisar), y
-    // un zumbido de Ana de vez en cuando.
+    // Cada vez un chat distinto: individuales, grupos, el bot y el canal (que no debe avisar), un
+    // zumbido de Ana y otro de Pau en Familia.
     const RONDA: &[(&str, &str, &str, &str)] = &[
         ("1", "ana", "Ana García", "¿Estás por aquí?"),
         ("4", "rosa", "Tía Rosa", "¿Quién trae el postre el domingo? 🍰"),
         ("5", "laura", "Laura Vidal", "El deploy en PREPRO ha ido bien ✅"),
+        // Zumbido en un grupo: solo la línea, salvo con «Temblar también en grupos».
+        ("4", "pau", "Pau", "📳"),
         ("2", "marc", "Marc Puig", "¿Has visto el partido? ⚽"),
         ("3", "mama", "Mamá", "¿Vienes a cenar el viernes?"),
         ("1", "ana", "Ana García", "📳"),

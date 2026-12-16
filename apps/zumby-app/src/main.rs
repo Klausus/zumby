@@ -598,9 +598,7 @@ impl App {
                         && en_directo
                         && !mensaje.outgoing
                         && zumby_core::zumbido::es_zumbido(mensaje.content.text())
-                        && self.es_individual(&cuenta, &mensaje.chat_id)
-                        && self.prefs().zumbido_abrir
-                        && self.prefs().acepta_zumbido(&cuenta, &mensaje.chat_id) =>
+                        && self.zumbido_abre(&cuenta, &mensaje.chat_id) =>
                     {
                         // Al abrirla ya lee el mensaje de la base; el temblor espera a que la
                         // ventana esté colocada.
@@ -835,8 +833,8 @@ impl App {
         if !avisos::hay_que_avisar(&estado, &chat, mensaje, en_directo, enfocada) {
             return;
         }
-        // Un zumbido de un chat individual ya abre la conversación (§8).
-        if chat.kind == ChatKind::Direct && zumby_core::zumbido::es_zumbido(mensaje.content.text()) {
+        // Un zumbido que abre la conversación no necesita aviso (§8).
+        if zumby_core::zumbido::es_zumbido(mensaje.content.text()) && self.zumbido_abre(cuenta, &chat.id) {
             return;
         }
         let forma = self.forma_avisos.unwrap_or_else(|| avisos::Forma::de(&self.prefs.borrow().avisos));
@@ -863,8 +861,14 @@ impl App {
         }
     }
 
-    fn es_individual(&self, cuenta: &str, chat: &str) -> bool {
-        matches!(self.nucleo.chat(cuenta, chat), Ok(Some(c)) if c.kind == zumby_core::protocolo::ChatKind::Direct)
+    /// ¿Un zumbido de este chat abre su conversación si está cerrada? En los individuales sí; en
+    /// los grupos, solo con «Temblar también en grupos». Siempre que se acepten de ese chat y
+    /// esté marcado «Abrir la conversación si está cerrada» (§8).
+    fn zumbido_abre(&self, cuenta: &str, chat: &str) -> bool {
+        let Ok(Some(c)) = self.nucleo.chat(cuenta, chat) else { return false };
+        let p = self.prefs();
+        let tipo = c.kind == ChatKind::Direct || (c.kind == ChatKind::Group && p.zumbido_grupos);
+        tipo && p.zumbido_abrir && p.acepta_zumbido(cuenta, chat)
     }
 
     /// Vuelve a leer la lista de chats (unos 0,05 ms por cuenta) y la pinta según la pestaña,
