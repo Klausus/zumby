@@ -285,6 +285,10 @@ impl Ajustes {
 
     /// Servicios, cuentas y memoria.
     pub fn refrescar_modulos(&self, app: &App) {
+        // Rehacer la lista recrea las filas: el campo del nombre perdería el foco y lo escrito.
+        if !self.ventana.get_renombrando().is_empty() {
+            return;
+        }
         let (servicios, total) = servicios(app);
         let v = &self.ventana;
         v.set_servicios(ModelRc::new(VecModel::from(servicios)));

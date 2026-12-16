@@ -282,6 +282,9 @@ component BloqueServicio inherits Rectangle {
                         text: c.alias;
                         placeholder-text: "Nombre de la cuenta (Personal, Trabajo…)";
                         horizontal-stretch: 1;
+                        init => {
+                            self.focus();
+                        }
                         accepted(texto) => {
                             root.guardar-nombre(c.id, texto);
                         }
