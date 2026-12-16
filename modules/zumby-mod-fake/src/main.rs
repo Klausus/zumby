@@ -48,7 +48,9 @@ impl Salida {
 }
 
 /// Ids de los mensajes nuevos (los del historial van del 1 al N de cada chat).
-static SIGUIENTE_ID: AtomicU64 = AtomicU64::new(1_000_000);
+/// Ids de los mensajes nuevos. Empiezan en la hora de arranque (en milisegundos) para no repetir
+/// los de otra sesión: un id ya guardado no cuenta como mensaje nuevo (sin aviso ni no leído).
+static SIGUIENTE_ID: AtomicU64 = AtomicU64::new(0);
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -74,6 +76,8 @@ fn main() {
     if let Some(carpeta) = medios.or_else(|| std::env::var_os("ZUMBY_FAKE_MEDIOS").map(PathBuf::from)) {
         let _ = datos::MEDIOS.set(carpeta);
     }
+    let inicio = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    SIGUIENTE_ID.store(inicio, Ordering::Relaxed);
     let version = opcion("--version-protocolo").map_or(PROTOCOL_VERSION, |v| v as u32);
     let salida = Salida(Arc::new(Mutex::new(io::stdout())));
     if let Some(segundos) = opcion("--mensajes-cada").filter(|s| *s > 0) {

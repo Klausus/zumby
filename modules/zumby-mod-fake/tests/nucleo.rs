@@ -110,14 +110,25 @@ fn sincroniza_envia_y_recibe() {
 #[test]
 fn mensajes_espontaneos() {
     let datos = carpeta("espontaneos");
+    let clave = Clave::generar().unwrap();
     let (tx, rx) = mpsc::channel();
-    let _nucleo =
-        Nucleo::arrancar(&datos, &Clave::generar().unwrap(), vec![cuenta(&["--mensajes-cada", "1"])], move |a| {
-            let _ = tx.send(a);
-        })
-        .unwrap();
+    let _nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&["--mensajes-cada", "1"])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
     let llegado = esperar(&rx, |a| matches!(a, Aviso::Mensaje { .. }));
     assert!(matches!(llegado, Aviso::Mensaje { en_directo: true, nuevo: true, .. }));
+    drop(_nucleo);
+
+    // Con la misma base, otra sesión: sus mensajes también son nuevos (antes repetían los ids de
+    // la sesión anterior y no avisaban).
+    let (tx, rx) = mpsc::channel();
+    let _nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&["--mensajes-cada", "1"])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+    let llegado = esperar(&rx, |a| matches!(a, Aviso::Mensaje { .. }));
+    assert!(matches!(llegado, Aviso::Mensaje { en_directo: true, nuevo: true, .. }), "{llegado:?}");
 }
 
 /// Pausar deja la cuenta sin proceso pero con sus chats; cerrar sesión la quita con sus datos.

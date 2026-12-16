@@ -225,24 +225,23 @@ pub fn respuesta(recibido: &str) -> FormattedText {
 /// El mensaje espontáneo número `n`: (chat, id del autor, nombre, texto). Uno de cada seis es
 /// un zumbido de Ana (para probar que abre la conversación).
 pub fn espontaneo(n: u64) -> (&'static str, &'static str, &'static str, &'static str) {
-    if n % 6 == 5 {
-        return ("1", "ana", "Ana García", "📳");
-    }
-    const QUIEN: &[(&str, &str, &str)] = &[
-        ("1", "ana", "Ana García"),
-        ("4", "rosa", "Tía Rosa"),
-        ("5", "laura", "Laura Vidal"),
-        ("2", "marc", "Marc Puig"),
+    // Cada vez un chat distinto: individuales, grupos, el bot y el canal (que no debe avisar), y
+    // un zumbido de Ana de vez en cuando.
+    const RONDA: &[(&str, &str, &str, &str)] = &[
+        ("1", "ana", "Ana García", "¿Estás por aquí?"),
+        ("4", "rosa", "Tía Rosa", "¿Quién trae el postre el domingo? 🍰"),
+        ("5", "laura", "Laura Vidal", "El deploy en PREPRO ha ido bien ✅"),
+        ("2", "marc", "Marc Puig", "¿Has visto el partido? ⚽"),
+        ("3", "mama", "Mamá", "¿Vienes a cenar el viernes?"),
+        ("1", "ana", "Ana García", "📳"),
+        ("5", "sergi", "Sergi Mas", "¿Alguien me revisa el PR antes de las seis?"),
+        ("6", "bot", "Despliegues", "Despliegue #482 terminado en 3 min"),
+        ("4", "abuela", "Abuela Carmen", "Os he hecho croquetas 😋"),
+        ("7", "canal", "Noticias Tech", "Ya está aquí la nueva versión de Rust"),
+        ("2", "marc", "Marc Puig", "Te paso las fotos luego 📸"),
+        ("5", "nuria", "Núria Ferrer", "Mañana hay daily a las 9:30"),
     ];
-    const TEXTOS: &[&str] = &[
-        "¿Estás por aquí?",
-        "¿Quién trae el postre el domingo? 🍰",
-        "El deploy en PREPRO ha ido bien ✅",
-        "¿Has visto el partido? ⚽",
-        "Te paso las fotos luego 📸",
-    ];
-    let (chat, id, nombre) = QUIEN[n as usize % QUIEN.len()];
-    (chat, id, nombre, TEXTOS[n as usize % TEXTOS.len()])
+    RONDA[n as usize % RONDA.len()]
 }
 
 // ───────────────────────────── Historial generado ─────────────────────────────
