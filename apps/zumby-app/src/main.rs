@@ -30,6 +30,7 @@
 
 slint::include_modules!();
 
+mod avisos;
 mod conversacion;
 mod corrector;
 mod cuentas;
@@ -49,10 +50,11 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use slint::winit_030::WinitWindowAccessor;
 use slint::{Color, ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use zumby_core::clave::Clave;
 use zumby_core::nucleo::{Aviso, EstadoLogin, Nucleo};
-use zumby_core::protocolo::ChatKind;
+use zumby_core::protocolo::{ChatKind, ChatMessage};
 use zumby_core::supervisor::EstadoCuenta;
 
 use conversacion::Conversacion;
@@ -76,6 +78,8 @@ struct Opciones {
     captura_lista: Option<PathBuf>,
     enviar: Option<String>,
     salir_tras: Option<u64>,
+    /// "zumby", "sistema" o "ninguno" (para probar; se elegirá en Ajustes).
+    avisos: Option<String>,
 }
 
 fn opciones() -> Opciones {
@@ -93,6 +97,7 @@ fn opciones() -> Opciones {
         captura_lista: None,
         enviar: None,
         salir_tras: None,
+        avisos: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -109,6 +114,7 @@ fn opciones() -> Opciones {
             "--anadir-telegram" => o.anadir_telegram = true,
             "--captura-lista" => o.captura_lista = args.next().map(PathBuf::from),
             "--enviar" => o.enviar = args.next(),
+            "--avisos" => o.avisos = args.next(),
             "--salir-tras" => o.salir_tras = args.next().and_then(|s| s.parse().ok()),
             otro => eprintln!("[zumby] opción desconocida: {otro}"),
         }
@@ -146,6 +152,15 @@ pub struct App {
     /// Nota de voz que suena: (cuenta, chat, mensaje). El reloj pinta su progreso.
     nota: RefCell<Option<(String, String, String)>>,
     reloj_nota: Timer,
+    /// Avisos de mensajes nuevos en la esquina.
+    pub avisos: avisos::Avisos,
+    /// Forma de avisar elegida con `--avisos` (si no, la de las preferencias).
+    forma_avisos: Option<avisos::Forma>,
+}
+
+/// En Wayland las apps no pueden colocar ni mover sus ventanas (§8, §15).
+pub fn es_wayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some()
 }
 
 thread_local! {
@@ -307,7 +322,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     // Renderizado elegido por el usuario (§2). Se decide antes de crear ninguna ventana.
     if std::env::var_os("SLINT_BACKEND").is_none() {
         let renderizador = if op.render_gpu { "femtovg" } else { "software" };
-        slint::BackendSelector::new().backend_name("winit".into()).renderer_name(renderizador.into()).select()?;
+        slint::BackendSelector::new()
+            .backend_name("winit".into())
+            .renderer_name(renderizador.into())
+            .with_winit_window_attributes_hook(avisos::atributos)
+            .select()?;
     }
 
     let recursos = carpeta_recursos();
@@ -350,7 +369,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         abiertas: Cell::new(0),
         corrector,
         sonido: sonido::Sonido::nuevo(),
-        temblor_contenido: std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        temblor_contenido: es_wayland(),
         estados: RefCell::default(),
         nombres: RefCell::default(),
         prefs: RefCell::new(lista::Preferencias::cargar(&datos)),
@@ -364,6 +383,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         imagenes: medios::hilo(),
         nota: RefCell::default(),
         reloj_nota: Timer::default(),
+        avisos: avisos::Avisos::default(),
+        forma_avisos: op.avisos.as_deref().map(avisos::Forma::de),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
@@ -508,6 +529,9 @@ impl App {
             Aviso::Mensaje { cuenta, mensaje, nuevo, en_directo } => {
                 let clave = (cuenta.clone(), mensaje.chat_id.clone());
                 let abierta = self.conversaciones.borrow().get(&clave).cloned();
+                if nuevo {
+                    self.avisar(&cuenta, &mensaje, en_directo, abierta.as_ref().is_some_and(|c| c.enfocada()));
+                }
                 match abierta {
                     // Solo la ventana que tiene ese chat abierto se entera (§5).
                     Some(c) => c.mensaje_nuevo(self, &mensaje, en_directo),
@@ -716,6 +740,38 @@ impl App {
         }
     }
 
+    /// Aviso emergente (o notificación del sistema) de un mensaje nuevo, si toca.
+    fn avisar(&self, cuenta: &str, mensaje: &ChatMessage, en_directo: bool, enfocada: bool) {
+        let Ok(Some(chat)) = self.nucleo.chat(cuenta, &mensaje.chat_id) else { return };
+        let estado = self.prefs.borrow().estado.clone();
+        if !avisos::hay_que_avisar(&estado, &chat, mensaje, en_directo, enfocada) {
+            return;
+        }
+        // Un zumbido de un chat individual ya abre la conversación (§8).
+        if chat.kind == ChatKind::Direct && zumby_core::zumbido::es_zumbido(mensaje.content.text()) {
+            return;
+        }
+        let forma = self.forma_avisos.unwrap_or_else(|| avisos::Forma::de(&self.prefs.borrow().avisos));
+        self.avisos.mostrar(
+            forma,
+            avisos::Contenido {
+                cuenta: cuenta.into(),
+                chat: chat.id.clone(),
+                titulo: chat.title.clone(),
+                nombre_cuenta: nombre_cuenta(cuenta),
+                texto: avisos::texto(&chat, mensaje),
+                grupo: chat.kind == ChatKind::Group,
+            },
+        );
+    }
+
+    /// Se ha pulsado un aviso: abre la conversación y la trae delante.
+    pub fn abrir_desde_aviso(self: &Rc<Self>, cuenta: &str, chat: &str) {
+        if let Some(c) = self.abrir_conversacion(cuenta, chat) {
+            c.ventana.window().with_winit_window(|w| w.focus_window());
+        }
+    }
+
     fn es_individual(&self, cuenta: &str, chat: &str) -> bool {
         matches!(self.nucleo.chat(cuenta, chat), Ok(Some(c)) if c.kind == zumby_core::protocolo::ChatKind::Direct)
     }
@@ -828,6 +884,8 @@ impl App {
 
     /// Abre (o trae al frente) la conversación de un chat.
     fn abrir_conversacion(self: &Rc<Self>, cuenta: &str, chat: &str) -> Option<Rc<Conversacion>> {
+        // Su aviso ya no hace falta.
+        self.avisos.cerrar(cuenta, chat);
         let clave = (cuenta.to_string(), chat.to_string());
         let abierta = self.conversaciones.borrow().get(&clave).cloned();
         if let Some(c) = abierta {

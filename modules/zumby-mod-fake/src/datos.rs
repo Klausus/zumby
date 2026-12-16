@@ -150,6 +150,7 @@ pub fn chats() -> Vec<ChatSummary> {
                 } else {
                     zumby_protocol::Encryption::ClientServer
                 }),
+                muted: false,
             }
         })
         .collect()

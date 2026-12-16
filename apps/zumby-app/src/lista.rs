@@ -27,6 +27,8 @@ pub struct Preferencias {
     pub favoritos: BTreeSet<String>,
     /// Claves de las secciones plegadas.
     pub plegadas: BTreeSet<String>,
+    /// Cómo avisar de los mensajes nuevos: "zumby" (aviso de la esquina), "sistema" o "ninguno".
+    pub avisos: String,
 }
 
 impl Preferencias {
@@ -204,6 +206,7 @@ mod tests {
             last_message: Some("hola".into()),
             last_activity: None,
             encryption: None,
+            muted: false,
         }
     }
 

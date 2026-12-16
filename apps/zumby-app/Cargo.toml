@@ -8,6 +8,7 @@ publish.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dirs = "7"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+notify-rust = "4.19.0"
 ogg = "0.9.2"
 opus-decoder = "0.1.1"
 qrcode = { version = "0.15.0", default-features = false }
@@ -20,6 +21,11 @@ unicode-normalization = "0.1.26"
 wry = "0.58.2"
 zumby-core = { version = "0.0.1", path = "../../crates/zumby-core" }
 zumby-web = { path = "../zumby-web" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Zona de la pantalla sin el Dock, para colocar los avisos (las mismas versiones que usa wry).
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSScreen", "objc2-core-foundation"] }
 
 [build-dependencies]
 slint-build = "1.19.1"

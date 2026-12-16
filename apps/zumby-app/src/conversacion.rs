@@ -455,6 +455,11 @@ impl Conversacion {
         self.modelo.set_row_data(i, fila);
     }
 
+    /// La ventana está activa (no hace falta avisar de sus mensajes).
+    pub fn enfocada(&self) -> bool {
+        self.enfocada.get()
+    }
+
     pub fn escribiendo(self: &Rc<Self>, evento: &TypingEvent) {
         let mut escritores = self.escritores.borrow_mut();
         escritores.retain(|(id, ..)| *id != evento.sender_id);
@@ -1377,7 +1382,7 @@ fn onda(valores: Option<&[u8]>) -> Vec<i32> {
         .collect()
 }
 
-fn descripcion(contenido: &MessageContent) -> String {
+pub fn descripcion(contenido: &MessageContent) -> String {
     let (icono, nombre) = match contenido {
         MessageContent::Photo { .. } => ("📷", "Foto"),
         MessageContent::Video { .. } => ("🎬", "Vídeo"),

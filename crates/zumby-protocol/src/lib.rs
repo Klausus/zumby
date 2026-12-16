@@ -217,6 +217,9 @@ pub struct ChatSummary {
     /// Cómo va cifrado el chat. `None`: el módulo no lo sabe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption: Option<Encryption>,
+    /// Silenciado en el servicio: no se avisa de sus mensajes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
 }
 
 /// Cifrado de un chat (CLAUDE.md §5: se muestra en el pie de la conversación).

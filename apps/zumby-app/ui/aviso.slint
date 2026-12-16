@@ -1,0 +1,182 @@
+// Aviso emergente de mensaje nuevo, en la esquina de la pantalla (`Aviso.dc.html`, §15).
+// Ventana sin marco, siempre encima y que no se lleva el foco.
+
+import { Estilo, LogoZumby, AvatarGrupo } from "comunes.slint";
+
+export component VentanaAviso inherits Window {
+    in property <string> titulo;
+    // "· Telegram" (la cuenta).
+    in property <string> cuenta;
+    in property <string> texto;
+    in property <bool> grupo;
+    in property <string> iniciales;
+    in property <color> fondo;
+    in property <color> tinta;
+    // El ratón está encima: el aviso no se cierra solo.
+    out property <bool> encima: zona.has-hover;
+
+    callback abrir();
+    callback cerrar();
+
+    title: "Zumby · aviso";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 280px;
+    height: 130px;
+    default-font-family: "Segoe UI";
+    default-font-size: 12px;
+
+    // Todo el aviso abre la conversación.
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.abrir();
+        }
+    }
+
+    Rectangle {
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Estilo.borde-ventana;
+        background: @linear-gradient(180deg, #ffffff 0%, #e6f0fb 100%);
+        clip: true;
+
+        VerticalLayout {
+            padding: 1px;
+            // Barra de título.
+            Rectangle {
+                height: 26px;
+                background: @linear-gradient(180deg, #f5f9fe 0%, #d6e4f5 100%);
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 2px;
+                    spacing: 6px;
+                    VerticalLayout {
+                        alignment: center;
+                        LogoZumby {
+                            width: 14px;
+                            height: 14px;
+                        }
+                    }
+
+                    Text {
+                        text: "Zumby";
+                        color: Estilo.titulo;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 26px;
+                            height: 22px;
+                            border-radius: 4px;
+                            background: cerrar.has-hover ? #c7d9ef : transparent;
+                            Path {
+                                width: 10px;
+                                height: 10px;
+                                viewbox-width: 12;
+                                viewbox-height: 12;
+                                commands: "M 3 3 L 9 9 M 9 3 L 3 9";
+                                stroke: Estilo.icono;
+                                stroke-width: 1.4px;
+                                fill: transparent;
+                            }
+
+                            cerrar := TouchArea {
+                                clicked => {
+                                    root.cerrar();
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: #b5cbe6;
+                }
+            }
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 10px;
+                padding-bottom: 8px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: start;
+                    if root.grupo: AvatarGrupo {
+                        tamano: 44px;
+                        drop-shadow-blur: 0;
+                    }
+                    if !root.grupo: Rectangle {
+                        width: 44px;
+                        height: 44px;
+                        border-radius: 8px;
+                        background: @linear-gradient(180deg, #cfd8e3 0%, #9aa6b3 100%);
+                        Rectangle {
+                            x: 2px;
+                            y: 2px;
+                            width: parent.width - 4px;
+                            height: parent.height - 4px;
+                            border-radius: 6px;
+                            background: root.fondo;
+                            Text {
+                                text: root.iniciales;
+                                color: root.tinta;
+                                font-size: 15px;
+                                font-weight: 600;
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    HorizontalLayout {
+                        spacing: 0;
+                        Text {
+                            text: root.titulo;
+                            color: Estilo.titulo;
+                            font-weight: 700;
+                            overflow: elide;
+                            max-width: self.preferred-width;
+                            horizontal-stretch: 0;
+                        }
+
+                        Text {
+                            text: " · " + root.cuenta;
+                            color: Estilo.secundario;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            min-width: 0;
+                        }
+                    }
+
+                    Text {
+                        text: root.texto;
+                        color: #1b2633;
+                        wrap: word-wrap;
+                        overflow: elide;
+                        vertical-stretch: 1;
+                        max-height: 34px;
+                    }
+
+                    Text {
+                        text: "Abrir conversación";
+                        color: zona.has-hover ? #123f7d : #1f5fb8;
+                        font-size: 11px;
+                        font-weight: 600;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -85,6 +85,9 @@ const MIGRACIONES: &[&str] = &[
     -- Cifrado del chat: 'e2e', 'servidor' o NULL (no se sabe).
     ALTER TABLE chats ADD COLUMN cifrado TEXT;
 ",
+    r"
+    ALTER TABLE chats ADD COLUMN silenciado INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 /// Un mensaje guardado, con lo que añade el core.
@@ -170,12 +173,12 @@ impl Almacen {
         let tx = self.db.transaction()?;
         {
             let mut sentencia = tx.prepare_cached(
-                "INSERT INTO chats (id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad, cifrado)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "INSERT INTO chats (id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad, cifrado, silenciado)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT (id) DO UPDATE SET titulo = ?2, tipo = ?3, no_leidos = ?4,
                      ultimo_mensaje = coalesce(?5, ultimo_mensaje),
                      ultima_actividad = max(coalesce(?6, 0), coalesce(ultima_actividad, 0)),
-                     cifrado = coalesce(?7, cifrado)",
+                     cifrado = coalesce(?7, cifrado), silenciado = ?8",
             )?;
             for c in chats {
                 sentencia.execute(params![
@@ -185,7 +188,8 @@ impl Almacen {
                     c.unread,
                     c.last_message,
                     c.last_activity,
-                    c.encryption.map(cifrado_a_texto)
+                    c.encryption.map(cifrado_a_texto),
+                    c.muted
                 ])?;
             }
         }
@@ -196,7 +200,7 @@ impl Almacen {
     /// Los chats, del más reciente al más antiguo.
     pub fn chats(&self) -> Result<Vec<ChatSummary>, AlmacenError> {
         let mut sentencia = self.db.prepare_cached(
-            "SELECT id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad, cifrado FROM chats
+            "SELECT id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad, cifrado, silenciado FROM chats
              ORDER BY ultima_actividad IS NULL, ultima_actividad DESC, titulo",
         )?;
         let filas = sentencia.query_map([], |f| {
@@ -208,6 +212,7 @@ impl Almacen {
                 last_message: f.get(4)?,
                 last_activity: f.get(5)?,
                 encryption: f.get::<_, Option<String>>(6)?.as_deref().and_then(texto_a_cifrado),
+                muted: f.get(7)?,
             })
         })?;
         Ok(filas.collect::<Result<_, _>>()?)
@@ -545,6 +550,7 @@ mod tests {
             last_message: None,
             last_activity: None,
             encryption: None,
+            muted: false,
         }
     }
 
@@ -566,6 +572,11 @@ mod tests {
         c.encryption = Some(Encryption::ClientServer);
         a.guardar_chats(&[c]).unwrap();
         assert_eq!(a.chat("1").unwrap().unwrap().encryption, Some(Encryption::ClientServer));
+        assert!(!a.chat("1").unwrap().unwrap().muted);
+        let mut c = chat("1", "Ana");
+        c.muted = true;
+        a.guardar_chats(&[c]).unwrap();
+        assert!(a.chat("1").unwrap().unwrap().muted);
     }
 
     #[test]

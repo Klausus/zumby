@@ -61,6 +61,8 @@ struct Chat {
     orden: i64,
     /// Chat secreto: el único cifrado de extremo a extremo en Telegram.
     secreto: bool,
+    /// Silenciado (`None`: lo que diga el ámbito: chats privados, grupos o canales).
+    silencio: Option<bool>,
 }
 
 #[derive(Default)]
@@ -70,6 +72,8 @@ struct Estado {
     quiere_qr: bool,
     pista_contrasena: Option<String>,
     yo: Option<i64>,
+    /// Silencio por defecto de los chats privados, los grupos y los canales.
+    silencio_ambito: [bool; 3],
     usuarios: HashMap<i64, (String, bool)>,
     chats: HashMap<i64, Chat>,
     /// Ya se ha contestado a `list_chats`: los cambios de chats se avisan con `chat_updated`.
@@ -300,12 +304,26 @@ async fn lista_chats(m: &Arc<Modulo>) -> Result<Vec<ChatSummary>, RpcError> {
     m.barrera().await;
     let mut estado = m.estado();
     estado.lista_cargada = true;
+    let ambitos = estado.silencio_ambito;
     let mut chats: Vec<(&i64, &Chat)> = estado.chats.iter().filter(|(_, c)| c.orden > 0).collect();
     chats.sort_by_key(|(_, c)| std::cmp::Reverse(c.orden));
-    Ok(chats.into_iter().take(MAX_CHATS).map(|(id, c)| resumen(*id, c)).collect())
+    Ok(chats.into_iter().take(MAX_CHATS).map(|(id, c)| resumen(*id, c, &ambitos)).collect())
 }
 
-fn resumen(id: i64, c: &Chat) -> ChatSummary {
+/// Ámbito de los avisos de Telegram: 0 chats privados, 1 grupos, 2 canales.
+fn ambito(tipo: ChatKind) -> usize {
+    match tipo {
+        ChatKind::Direct | ChatKind::Bot => 0,
+        ChatKind::Group => 1,
+        ChatKind::Channel => 2,
+    }
+}
+
+fn silencio_de(ajustes: &types::ChatNotificationSettings) -> Option<bool> {
+    (!ajustes.use_default_mute_for).then_some(ajustes.mute_for > 0)
+}
+
+fn resumen(id: i64, c: &Chat, ambitos: &[bool; 3]) -> ChatSummary {
     ChatSummary {
         id: id.to_string(),
         title: c.titulo.clone(),
@@ -316,6 +334,7 @@ fn resumen(id: i64, c: &Chat) -> ChatSummary {
         // Telegram solo cifra de extremo a extremo los chats secretos; el resto (también los
         // grupos y canales) va cifrado hasta sus servidores.
         encryption: Some(if c.secreto { Encryption::EndToEnd } else { Encryption::ClientServer }),
+        muted: c.silencio.unwrap_or(ambitos[ambito(c.tipo)]),
     }
 }
 
@@ -488,6 +507,7 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
             };
             let chat = Chat {
                 secreto: matches!(c.r#type, enums::ChatType::Secret(_)),
+                silencio: silencio_de(&c.notification_settings),
                 titulo: c.title,
                 tipo,
                 no_leidos: c.unread_count,
@@ -497,6 +517,17 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
             estado.chats.insert(c.id, chat);
         }
         U::ChatTitle(t) => cambio_chat(m, t.chat_id, |c| c.titulo = t.title),
+        U::ChatNotificationSettings(u) => {
+            cambio_chat(m, u.chat_id, |c| c.silencio = silencio_de(&u.notification_settings));
+        }
+        U::ScopeNotificationSettings(u) => {
+            let i = match u.scope {
+                enums::NotificationSettingsScope::PrivateChats => 0,
+                enums::NotificationSettingsScope::GroupChats => 1,
+                enums::NotificationSettingsScope::ChannelChats => 2,
+            };
+            m.estado().silencio_ambito[i] = u.notification_settings.mute_for > 0;
+        }
         U::ChatLastMessage(u) => cambio_chat(m, u.chat_id, |c| {
             c.ultimo = u.last_message.as_ref().map(ultimo_de);
             if let Some(orden) = orden_principal(&u.positions) {
@@ -573,7 +604,8 @@ fn cambio_chat(m: &Modulo, id: i64, cambio: impl FnOnce(&mut Chat)) {
         let cargada = estado.lista_cargada;
         let Some(chat) = estado.chats.get_mut(&id) else { return };
         cambio(chat);
-        (cargada && chat.orden > 0).then(|| resumen(id, chat))
+        let chat = &estado.chats[&id];
+        (cargada && chat.orden > 0).then(|| resumen(id, chat, &estado.silencio_ambito))
     };
     if let Some(resumen) = aviso {
         m.salida.evento(events::CHAT_UPDATED, resumen);
