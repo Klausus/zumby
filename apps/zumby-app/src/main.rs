@@ -47,6 +47,7 @@ mod conversacion;
 mod corrector;
 mod cuentas;
 mod enviar;
+mod fotograma;
 mod grabar;
 mod lista;
 mod lite;
@@ -439,7 +440,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         mensajes_cada: op.mensajes_cada,
         guardadas: RefCell::new(guardadas),
         vinculaciones: RefCell::default(),
-        imagenes: medios::hilo(),
+        imagenes: medios::hilo(datos.join("cache").join("fotogramas")),
         nota: RefCell::default(),
         reloj_nota: Timer::default(),
         avisos: avisos::Avisos::default(),

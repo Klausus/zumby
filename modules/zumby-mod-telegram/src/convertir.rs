@@ -191,11 +191,12 @@ fn archivo(f: &types::File) -> MediaFile {
     }
 }
 
-/// Id de la miniatura si es una imagen que la app sabe dibujar (no las animadas).
+/// Id de la miniatura si la app la sabe dibujar: una imagen, o un MP4 pequeño (la de las
+/// animaciones), del que la app saca un fotograma. TGS y WebM, no.
 fn miniatura(t: Option<&types::Thumbnail>) -> Option<String> {
     let t = t?;
-    matches!(t.format, enums::ThumbnailFormat::Jpeg | enums::ThumbnailFormat::Png | enums::ThumbnailFormat::Webp)
-        .then(|| id_fichero(&t.file))
+    use enums::ThumbnailFormat as F;
+    matches!(t.format, F::Jpeg | F::Png | F::Webp | F::Gif | F::Mpeg4).then(|| id_fichero(&t.file))
 }
 
 /// Prefijo de los ids remotos.

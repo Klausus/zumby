@@ -3,7 +3,8 @@
 //!
 //! Cada imagen se reduce al tamaño en que se muestra (por la escala de la pantalla): una foto de
 //! 1280 px se queda en lo que ocupa su hueco, no en 6 MB de píxeles. Los stickers WebP animados
-//! se decodifican con todos sus fotogramas (también reducidos).
+//! se decodifican con todos sus fotogramas (también reducidos). De un vídeo (MP4/MOV) se saca
+//! un fotograma (`fotograma.rs`).
 
 use std::fs::File;
 use std::io::BufReader;
@@ -38,13 +39,14 @@ pub enum Decodificada {
 }
 
 /// Lanza el hilo. Cada resultado se entrega en el hilo de la interfaz a `App::imagen_lista`.
-pub fn hilo() -> mpsc::Sender<Peticion> {
+/// `fotogramas` es la carpeta donde se guardan los fotogramas sacados de los vídeos.
+pub fn hilo(fotogramas: PathBuf) -> mpsc::Sender<Peticion> {
     let (tx, rx) = mpsc::channel::<Peticion>();
     std::thread::Builder::new()
         .name("zumby-imagenes".into())
         .spawn(move || {
             for p in rx {
-                let resultado = decodificar(&p).map_err(|e| e.to_string());
+                let resultado = decodificar(&p, &fotogramas).map_err(|e| e.to_string());
                 if let Err(e) = &resultado {
                     eprintln!("[zumby] no se pudo decodificar {}: {e}", p.ruta.display());
                 }
@@ -59,7 +61,12 @@ pub fn hilo() -> mpsc::Sender<Peticion> {
     tx
 }
 
-fn decodificar(p: &Peticion) -> Result<Decodificada, Box<dyn std::error::Error>> {
+fn decodificar(p: &Peticion, fotogramas: &std::path::Path) -> Result<Decodificada, Box<dyn std::error::Error>> {
+    // La miniatura de un vídeo que no vino como imagen: un fotograma.
+    if crate::fotograma::es_video(&p.ruta) {
+        let imagen = crate::fotograma::miniatura(&p.ruta, p.lado, fotogramas)?;
+        return Ok(Decodificada::Fija(a_buffer(&reducir(DynamicImage::ImageRgba8(imagen), p.lado))));
+    }
     // Si un sticker no resulta ser WebP, se lee como imagen normal (adivinando el formato).
     if p.animable
         && let Ok(decodificador) = WebPDecoder::new(BufReader::new(File::open(&p.ruta)?))

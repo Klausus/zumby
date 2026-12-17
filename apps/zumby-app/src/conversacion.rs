@@ -1457,6 +1457,9 @@ struct Multimedia {
     nombre: String,
 }
 
+/// Vídeos sin miniatura: hasta este tamaño se descargan para sacar un fotograma.
+const MAX_VIDEO_PARA_MINIATURA: u64 = 20 << 20;
+
 /// Barras de la onda de una nota de voz.
 const BARRAS_ONDA: usize = 32;
 
@@ -1495,9 +1498,11 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
             datos.redondo = *round;
             datos.duracion = duracion(*duration);
             datos.pie = pie(caption);
+            // Sin miniatura, el fotograma se saca del propio vídeo si pesa poco (hay que bajarlo).
+            let pequeno = file.size.is_some_and(|t| t <= MAX_VIDEO_PARA_MINIATURA) || file.path.is_some();
             let medio = Medio {
                 tipo: TipoMedio::Video,
-                imagen: miniatura(file),
+                imagen: miniatura(file).or_else(|| pequeno.then(|| fichero(file))),
                 animable: false,
                 fichero: fichero(file),
                 alternativo: String::new(),

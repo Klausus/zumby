@@ -78,8 +78,8 @@ pub fn crear_chats_extra(n: u32) {
 /// `video.mp4` y `video-miniatura.png`. Sin ella, el historial es solo de texto.
 pub static MEDIOS: OnceLock<PathBuf> = OnceLock::new();
 
-/// Los últimos mensajes del chat con Ana, con `--medios`: foto, sticker, nota de voz, vídeo y
-/// documento. Los ficheros no vienen descargados: se piden con `download_file` (el id es el
+/// Los últimos mensajes del chat con Ana, con `--medios`: foto, sticker, nota de voz, vídeos
+/// (uno con miniatura, dos como las animaciones de Telegram) y documento. Los ficheros no vienen descargados: se piden con `download_file` (el id es el
 /// nombre del fichero dentro de la carpeta).
 fn multimedia(n: u32) -> Option<MessageContent> {
     MEDIOS.get()?;
@@ -105,6 +105,23 @@ fn multimedia(n: u32) -> Option<MessageContent> {
                 ..f("nota.ogg", "audio/ogg", None, None)
             },
             duration: 3,
+        },
+        // Animaciones como las de Telegram (GIF convertidos a MP4): una con la miniatura en
+        // MP4 y otra sin miniatura (la app saca un fotograma del vídeo).
+        5 => MessageContent::Video {
+            file: MediaFile {
+                thumbnail_id: Some("video.mp4".into()),
+                ..f("video.mp4", "video/mp4", Some(1280), Some(720))
+            },
+            caption: FormattedText::plain("Animación con miniatura en MP4"),
+            duration: 12,
+            round: false,
+        },
+        3 => MessageContent::Video {
+            file: MediaFile { size: Some(4_700_000), ..f("video.mp4", "video/mp4", Some(1280), Some(720)) },
+            caption: FormattedText::plain("Animación sin miniatura"),
+            duration: 12,
+            round: false,
         },
         2 => MessageContent::Video {
             file: MediaFile {
