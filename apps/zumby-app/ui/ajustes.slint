@@ -2,7 +2,7 @@
 // izquierda y su contenido a la derecha. Los cambios se aplican al momento (salvo el renderizado,
 // que necesita reiniciar); «Aceptar» solo cierra.
 
-import { ComboBox, LineEdit, Palette } from "std-widgets.slint";
+import { ComboBox, LineEdit, Palette, ScrollView } from "std-widgets.slint";
 import {
     BarraTitulo, BotonPrincipal, BotonSecundario, Casilla, Estilo, Interruptor, MarcoVentana, Opcion,
 } from "comunes.slint";
@@ -575,7 +575,7 @@ component FilaSonido inherits VerticalLayout {
 export component VentanaAjustes inherits Window {
     title: "Opciones de Zumby";
     width: 760px;
-    height: 600px;
+    height: 680px;
     no-frame: true;
     background: transparent;
     default-font-family: "Segoe UI";
@@ -720,11 +720,16 @@ export component VentanaAjustes inherits Window {
                         }
                     }
 
-                    Flickable {
+                    // Con barra de desplazamiento: si no cabe, se ve que hay más.
+                    ScrollView {
                         vertical-stretch: 1;
-                        content-height: max(self.height, contenido.preferred-height);
+                        horizontal-scrollbar-policy: always-off;
+                        content-width: self.visible-width;
+                        content-height: max(self.visible-height, contenido.preferred-height);
                         contenido := VerticalLayout {
-                            width: parent.width;
+                            // Sin x, Slint lo centraría; los 14 px son de la barra.
+                            x: 0;
+                            width: parent.width - 14px;
                             alignment: start;
                             spacing: 16px;
 

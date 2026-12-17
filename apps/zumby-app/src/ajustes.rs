@@ -435,7 +435,12 @@ fn servicios(app: &App) -> (Vec<ServicioAjustes>, u64) {
                     detalle = format!("{alias} · {detalle}");
                 }
                 // El nombre de la persona en el servicio, si ya se sabe; si no, el de la cuenta.
-                let nombre = nombres.get(&c.id).map_or_else(|| cuentas::nombre(&c.id), |n| crate::texto::una_linea(n));
+                // (El nombre de la cuenta ya va en el detalle.)
+                let nombre = match nombres.get(&c.id) {
+                    Some(n) => crate::texto::una_linea(n),
+                    None if !alias.is_empty() => cuentas::servicio(&c.id).to_string(),
+                    None => cuentas::nombre(&c.id),
+                };
                 CuentaAjustes {
                     id: c.id.as_str().into(),
                     nombre: nombre.into(),
@@ -452,8 +457,15 @@ fn servicios(app: &App) -> (Vec<ServicioAjustes>, u64) {
         let resumen = match (activado, n) {
             (false, _) => "desactivado".to_string(),
             (true, 0) => "sin cuentas".into(),
-            (true, 1) => format!("1 cuenta · {}", procesos::texto_memoria(memoria_servicio)),
-            (true, n) => format!("{n} cuentas · {}", procesos::texto_memoria(memoria_servicio)),
+            (true, n) => {
+                let cuentas = if n == 1 { "1 cuenta".to_string() } else { format!("{n} cuentas") };
+                // Todas en pausa: no gastan nada.
+                if memoria_servicio == 0 {
+                    cuentas
+                } else {
+                    format!("{cuentas} · {}", procesos::texto_memoria(memoria_servicio))
+                }
+            }
         };
         ServicioAjustes {
             clave: servicio.clave().into(),
