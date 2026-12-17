@@ -22,12 +22,14 @@
 //!   --enviar TEXTO        (con --abrir) envía TEXTO al abrir; la captura se hace a los 6 s
 //!   --alto PX             (con --abrir) alto de la ventana de conversación, para capturar más
 //!   --pulsar ID           (con --abrir) pulsa el mensaje ID (reproduce la nota, abre el vídeo…)
-//!   --captura-lista RUTA.png  guarda una captura de la lista de chats a los 8 s y sale
+//!   --captura-lista RUTA.png  guarda una captura de la lista de chats (o de la ventana lite) a los
+//!                         8 s y sale
 //!   --anadir-telegram     como pulsar «+ Telegram»; con --captura, guarda la ventana del QR a los 8 s
 //!   --anadir SERVICIO     igual, con otro servicio (telegram o pruebas)
 //!   --vincular-numero TEL (con --anadir) pasa a «Usar número» y, si TEL no está vacío, lo manda
 //!   --salir-tras S        sale a los S segundos (para medir)
 //!
+//!   --modo lite|clasico   arranca en ese modo de ventanas (sin guardarlo)
 //!   --ajustes N           abre Ajustes en la sección N (0 General … 5 Privacidad); con
 //!                         --captura, la guarda a los 3 s y sale
 //!
@@ -42,6 +44,7 @@ mod conversacion;
 mod corrector;
 mod cuentas;
 mod lista;
+mod lite;
 mod markdown;
 mod medios;
 mod procesos;
@@ -83,6 +86,7 @@ struct Opciones {
     alto: Option<f32>,
     pulsar: Option<String>,
     captura: Option<PathBuf>,
+    modo: Option<String>,
     subir: bool,
     anadir: Option<Servicio>,
     vincular_numero: Option<String>,
@@ -104,6 +108,7 @@ fn opciones() -> Opciones {
         alto: None,
         pulsar: None,
         captura: None,
+        modo: None,
         subir: false,
         anadir: None,
         vincular_numero: None,
@@ -136,6 +141,7 @@ fn opciones() -> Opciones {
             "--captura-lista" => o.captura_lista = args.next().map(PathBuf::from),
             "--enviar" => o.enviar = args.next(),
             "--avisos" => o.avisos = args.next(),
+            "--modo" => o.modo = args.next(),
             "--ajustes" => o.ajustes = args.next().and_then(|s| s.parse().ok()),
             "--salir-tras" => o.salir_tras = args.next().and_then(|s| s.parse().ok()),
             otro => eprintln!("[zumby] opción desconocida: {otro}"),
@@ -186,6 +192,8 @@ pub struct App {
     clave_en_fichero: bool,
     /// Datos de desarrollo (`datos-dev`): se ofrece el módulo de pruebas al añadir cuentas.
     desarrollo: bool,
+    /// La ventana del modo lite, si es el modo elegido (§5).
+    lite: RefCell<Option<Rc<lite::Lite>>>,
 }
 
 /// En Wayland las apps no pueden colocar ni mover sus ventanas (§8, §15).
@@ -341,15 +349,11 @@ fn conectar_principal(app: &Rc<App>) {
     });
     p.on_modulo({
         let con = con.clone();
-        move |cuenta| {
-            con(&|app| {
-                let sin_vincular = app.estados.borrow().get(cuenta.as_str()) == Some(&EstadoVisible::SinVincular);
-                if sin_vincular {
-                    app.mostrar_vinculacion(&cuenta, false);
-                    app.nucleo.vincular(&cuenta);
-                }
-            })
-        }
+        move |cuenta| con(&|app| app.pulsar_modulo(&cuenta))
+    });
+    p.on_modo_lite({
+        let con = con.clone();
+        move || con(&|app| app.cambiar_modo("lite"))
     });
 }
 
@@ -433,6 +437,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         render_actual: if gpu { "gpu" } else { "cpu" }.into(),
         clave_en_fichero: desarrollo && !op.llavero,
         desarrollo,
+        lite: RefCell::default(),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
@@ -441,7 +446,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     app.refrescar_perfil();
     app.refrescar_modulos();
     app.refrescar_chats();
-    app.principal.show()?;
+    let modo = op.modo.clone().unwrap_or_else(|| app.prefs().modo.clone());
+    if modo == "lite" {
+        app.poner_lite()?;
+    } else {
+        app.principal.show()?;
+    }
 
     // Para probar sin ratón: abrir un chat y, si se pide, actuar, capturarlo y salir.
     let _automatico = op.abrir.clone().map(|chat| {
@@ -513,7 +523,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         let t = Timer::default();
         t.start(slint::TimerMode::SingleShot, Duration::from_secs(8), move || {
             if let Some(app) = debil.upgrade() {
-                guardar_captura(app.principal.window(), &ruta);
+                // En el modo lite, su ventana.
+                match app.lite() {
+                    Some(l) => guardar_captura(l.ventana.window(), &ruta),
+                    None => guardar_captura(app.principal.window(), &ruta),
+                }
             }
             let _ = slint::quit_event_loop();
         });
@@ -615,7 +629,9 @@ impl App {
                 let clave = (cuenta.clone(), mensaje.chat_id.clone());
                 let abierta = self.conversaciones.borrow().get(&clave).cloned();
                 if nuevo {
-                    let enfocada = abierta.as_ref().is_some_and(|c| c.enfocada());
+                    // En el modo lite, con la ventana delante, la pestaña naranja ya avisa.
+                    let enfocada = abierta.as_ref().is_some_and(|c| c.enfocada())
+                        || self.lite().is_some_and(|l| l.tiene(&cuenta, &mensaje.chat_id) && l.enfocada());
                     self.avisar(&cuenta, &mensaje, en_directo, enfocada);
                     if enfocada {
                         self.sonar_en_chat(&cuenta, &mensaje, en_directo);
@@ -626,6 +642,18 @@ impl App {
                     Some(c) => c.mensaje_nuevo(self, &mensaje, en_directo),
                     // Un zumbido en directo de un chat individual abre la conversación (§8, si así
                     // está en Ajustes). Al abrirla ya lee el mensaje de la base, y después tiembla.
+                    // En el modo lite, su pestaña se pone naranja y tiembla la ventana entera (§8).
+                    None if nuevo
+                        && en_directo
+                        && !mensaje.outgoing
+                        && zumby_core::zumbido::es_zumbido(mensaje.content.text())
+                        && self.lite().is_some()
+                        && self.zumbido_abre(&cuenta, &mensaje.chat_id) =>
+                    {
+                        if let (Some(l), Ok(Some(c))) = (self.lite(), self.nucleo.chat(&cuenta, &mensaje.chat_id)) {
+                            l.zumbido(self, &cuenta, &mensaje.chat_id, c.kind);
+                        }
+                    }
                     None if nuevo
                         && en_directo
                         && !mensaje.outgoing
@@ -646,6 +674,10 @@ impl App {
                         }
                     }
                     None => {}
+                }
+                // La lista del modo lite (vista previa, hora) y las pestañas con mensajes nuevos.
+                if nuevo && let Some(l) = self.lite() {
+                    l.refrescar_lista(self);
                 }
             }
             Aviso::Editado { cuenta, evento } => {
@@ -1012,6 +1044,78 @@ impl App {
         self.principal.set_canales_sin_leer(canales as i32);
         let cuentas: Vec<String> = self.guardadas.borrow().iter().map(|c| c.id.clone()).collect();
         self.principal.set_filtros(ModelRc::new(VecModel::from(lista::filtros(&cuentas, vista.filtro.as_deref()))));
+        drop(vista);
+        if let Some(l) = self.lite() {
+            l.refrescar_lista(self);
+        }
+    }
+
+    pub fn lite(&self) -> Option<Rc<lite::Lite>> {
+        self.lite.borrow().clone()
+    }
+
+    /// Pulsar una cuenta de la barra de abajo: si está sin vincular, se abre el QR.
+    fn pulsar_modulo(self: &Rc<Self>, cuenta: &str) {
+        let sin_vincular = self.estados.borrow().get(cuenta) == Some(&EstadoVisible::SinVincular);
+        if sin_vincular {
+            self.mostrar_vinculacion(cuenta, false);
+            self.nucleo.vincular(cuenta);
+        }
+    }
+
+    /// Crea la ventana lite y la muestra en lugar de la lista de contactos.
+    fn poner_lite(self: &Rc<Self>) -> Result<Rc<lite::Lite>, slint::PlatformError> {
+        let l = lite::Lite::crear(self)?;
+        *self.lite.borrow_mut() = Some(l.clone());
+        self.refrescar_perfil();
+        self.refrescar_modulos();
+        l.refrescar_lista(self);
+        let _ = self.principal.hide();
+        l.mostrar();
+        Ok(l)
+    }
+
+    /// Cambia entre el modo clásico y el lite (§5): las conversaciones abiertas pasan de ventanas a
+    /// pestañas, o al revés. Se guarda en las preferencias.
+    pub fn cambiar_modo(self: &Rc<Self>, modo: &str) {
+        let lite = modo == "lite";
+        if lite == self.lite().is_some() {
+            return;
+        }
+        self.prefs.borrow_mut().modo = modo.into();
+        self.guardar_preferencias();
+        if lite {
+            let abiertas: Vec<(String, String)> = self.conversaciones.borrow().keys().cloned().collect();
+            for (cuenta, chat) in &abiertas {
+                self.cerrar_conversacion(cuenta, chat);
+            }
+            let l = match self.poner_lite() {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("[zumby] no se pudo abrir el modo lite: {e}");
+                    return;
+                }
+            };
+            for (cuenta, chat) in &abiertas {
+                l.abrir_pestana(self, cuenta, chat);
+            }
+        } else {
+            let Some(l) = self.lite.borrow_mut().take() else { return };
+            // Las sacadas a su ventana siguen igual; las pestañas pasan a ventanas.
+            let pestanas = l.abiertas();
+            for (cuenta, chat) in &pestanas {
+                l.quitar(self, cuenta, chat);
+            }
+            let _ = l.ventana.hide();
+            let _ = self.principal.show();
+            for (cuenta, chat) in &pestanas {
+                self.abrir_ventana(cuenta, chat);
+            }
+            Timer::single_shot(Duration::ZERO, move || drop(l));
+        }
+        if let Some(a) = self.ajustes.borrow().clone() {
+            a.ventana.set_modo(modo.into());
+        }
     }
 
     /// Nombre, iniciales, estado y mensaje personal.
@@ -1031,6 +1135,14 @@ impl App {
         self.principal.set_estado_propio(prefs.estado.as_str().into());
         if self.principal.get_mensaje_personal() != prefs.mensaje_personal.as_str() {
             self.principal.set_mensaje_personal(prefs.mensaje_personal.as_str().into());
+        }
+        if let Some(l) = self.lite() {
+            l.poner_perfil(
+                &self.principal.get_nombre_propio(),
+                &self.principal.get_iniciales_propias(),
+                &prefs.estado,
+                &prefs.mensaje_personal,
+            );
         }
     }
 
@@ -1081,6 +1193,9 @@ impl App {
             resumen.push_str(&p);
         }
         self.principal.set_resumen_cuentas(resumen.into());
+        if let Some(l) = self.lite() {
+            l.poner_modulos(modulos.clone());
+        }
         self.principal.set_modulos(ModelRc::new(VecModel::from(modulos)));
     }
 
@@ -1151,6 +1266,16 @@ impl App {
 
     /// Una opción de varias en Ajustes (vídeos, imágenes, zumbidos, avisos, renderizado).
     pub fn elegir_ajuste(&self, clave: &str, valor: &str) {
+        // El modo de ventanas se cambia fuera del callback de Ajustes (cierra y abre ventanas).
+        if clave == "modo" {
+            let modo = valor.to_string();
+            Timer::single_shot(Duration::ZERO, move || {
+                if let Some(app) = APP.with(|a| a.borrow().clone()) {
+                    app.cambiar_modo(&modo);
+                }
+            });
+            return;
+        }
         {
             let mut p = self.prefs.borrow_mut();
             let campo = match clave {
@@ -1244,6 +1369,13 @@ impl App {
         for chat in abiertas {
             self.cerrar_conversacion(cuenta, &chat);
         }
+        if let Some(l) = self.lite() {
+            for (c, chat) in l.abiertas() {
+                if c == cuenta {
+                    l.quitar(self, &c, &chat);
+                }
+            }
+        }
         self.avisos.cerrar_cuenta(cuenta);
         self.estados.borrow_mut().remove(cuenta);
         self.nombres.borrow_mut().remove(cuenta);
@@ -1274,6 +1406,16 @@ impl App {
             let _ = c.ventana.show();
             return Some(c);
         }
+        // En el modo lite, en una pestaña.
+        if let Some(l) = self.lite() {
+            return l.abrir_pestana(self, cuenta, chat);
+        }
+        self.abrir_ventana(cuenta, chat)
+    }
+
+    /// Abre la conversación en su propia ventana (modo clásico o «Abrir en ventana» del lite).
+    fn abrir_ventana(self: &Rc<Self>, cuenta: &str, chat: &str) -> Option<Rc<Conversacion>> {
+        let clave = (cuenta.to_string(), chat.to_string());
         let resumen = match self.nucleo.chat(cuenta, chat) {
             Ok(Some(r)) => r,
             Ok(None) => return None,
@@ -1298,6 +1440,12 @@ impl App {
 
     /// Cierra y destruye la ventana de un chat (no se oculta, §5).
     pub fn cerrar_conversacion(&self, cuenta: &str, chat: &str) {
+        if let Some(l) = self.lite()
+            && l.tiene(cuenta, chat)
+        {
+            l.quitar(self, cuenta, chat);
+            return;
+        }
         let clave = (cuenta.to_string(), chat.to_string());
         let quitada = self.conversaciones.borrow_mut().remove(&clave);
         let Some(c) = quitada else { return };

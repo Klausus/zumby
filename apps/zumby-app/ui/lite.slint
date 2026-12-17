@@ -1,0 +1,408 @@
+// Piezas del modo lite (docs/mockup/ModoLite.dc.html): la ventana es la de conversación
+// (`VentanaConversacion` con `lite: true`), con estas piezas alrededor: a la izquierda el perfil,
+// el buscador y los chats de todas las cuentas; arriba las pestañas; abajo las cuentas.
+
+import { ListView, LineEdit } from "std-widgets.slint";
+import { Avatar, Estilo, Etiqueta, IconoGrupo } from "comunes.slint";
+import { EstadoModulo } from "principal.slint";
+
+export struct FilaLite {
+    cuenta: string,
+    id: string,
+    titulo: string,
+    preview: string,
+    hora: string,
+    unread: int,
+    etiqueta: string,
+    color-etiqueta: color,
+    iniciales: string,
+    fondo: color,
+    tinta: color,
+    grupo: bool,
+    // Abierta en una pestaña (o en ventana aparte).
+    abierta: bool,
+    activa: bool,
+}
+
+export struct PestanaLite {
+    titulo: string,
+    // Mensajes sin ver en una pestaña que no es la activa: se pone naranja.
+    nuevos: int,
+}
+
+// Botón de icono de 20×20 para la cabecera del panel.
+component BotonIconoLite inherits Rectangle {
+    in property <string> icono;
+    in property <string> ayuda;
+    callback clicked();
+    width: 32px;
+    height: 30px;
+    border-radius: 4px;
+    background: zona.has-hover ? #e3eefb : transparent;
+    Path {
+        width: 18px;
+        height: 18px;
+        viewbox-width: 20;
+        viewbox-height: 20;
+        commands: root.icono;
+        stroke: #1f5fb8;
+        stroke-width: 1.5px;
+        fill: transparent;
+    }
+
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component PanelLite inherits Rectangle {
+    in property <string> nombre;
+    in property <string> iniciales;
+    in property <string> estado-texto;
+    in property <color> estado-color;
+    in property <string> mensaje-personal;
+    in property <[FilaLite]> chats;
+    in-out property <string> busqueda;
+    callback buscar(string);
+    callback elegir(string, string);
+    callback modo-clasico();
+    callback ajustes();
+    width: 310px;
+    background: #fbfdff;
+
+    VerticalLayout {
+        // Perfil
+        Rectangle {
+            background: @linear-gradient(180deg, #e3eefb 0%, #fbfdff 100%);
+            HorizontalLayout {
+                padding: 12px;
+                spacing: 10px;
+                Avatar {
+                    tamano: 40px;
+                    iniciales: root.iniciales;
+                    fondo: #f2c48f;
+                    tinta: #6b3d10;
+                    estado: root.estado-color;
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    HorizontalLayout {
+                        spacing: 5px;
+                        alignment: start;
+                        Text {
+                            text: root.nombre;
+                            font-weight: 600;
+                            color: Estilo.texto;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            text: "(" + root.estado-texto + ")";
+                            font-size: 12px;
+                            color: root.estado-color.darker(20%);
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.mensaje-personal != "": Text {
+                        text: root.mensaje-personal;
+                        font-size: 11px;
+                        color: Estilo.secundario;
+                        overflow: elide;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    // Varias ventanas: el modo clásico.
+                    BotonIconoLite {
+                        icono: "M 2.5 4 L 10.5 4 L 10.5 12 L 2.5 12 Z M 9.5 8 L 17.5 8 L 17.5 16 L 9.5 16 Z";
+                        clicked => {
+                            root.modo-clasico();
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    // Deslizadores: Ajustes.
+                    BotonIconoLite {
+                        icono: "M 3 6 L 5 6 M 9 6 L 17 6 M 3 14 L 11 14 M 15 14 L 17 14 M 9 6 A 2 2 0 1 1 5 6 A 2 2 0 1 1 9 6 M 15 14 A 2 2 0 1 1 11 14 A 2 2 0 1 1 15 14";
+                        clicked => {
+                            root.ajustes();
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-bottom: 10px;
+            LineEdit {
+                text <=> root.busqueda;
+                placeholder-text: "Buscar en todas las cuentas...";
+                edited(texto) => {
+                    root.buscar(texto);
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: #e1e9f3;
+        }
+
+        ListView {
+            vertical-stretch: 1;
+            for c in root.chats: Rectangle {
+                height: 56px;
+                background: c.activa ? #dfeafa : zona-chat.has-hover ? #eef4fc : transparent;
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: #eef3f9;
+                }
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 36px;
+                            height: 36px;
+                            border-radius: 18px;
+                            background: c.fondo;
+                            if c.grupo: IconoGrupo {
+                                width: 18px;
+                                height: 18px;
+                                stroke: c.tinta;
+                            }
+                            if !c.grupo: Text {
+                                text: c.iniciales;
+                                color: c.tinta;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: c.titulo;
+                                font-weight: c.unread > 0 || c.abierta ? 600 : 400;
+                                color: Estilo.texto;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: c.hora;
+                                font-size: 11px;
+                                color: Estilo.secundario-2;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: c.preview;
+                                font-size: 12px;
+                                color: Estilo.secundario;
+                                overflow: elide;
+                            }
+
+                            if c.unread > 0: Rectangle {
+                                width: max(18px, cuenta-nuevos.preferred-width + 10px);
+                                height: 18px;
+                                border-radius: 9px;
+                                background: Estilo.no-leidos;
+                                cuenta-nuevos := Text {
+                                    text: c.unread > 99 ? "99+" : c.unread;
+                                    color: #ffffff;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Etiqueta {
+                                    texto: c.etiqueta;
+                                    fondo: c.color-etiqueta;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                zona-chat := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.elegir(c.cuenta, c.id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Las pestañas de las conversaciones abiertas. La que tiene mensajes nuevos parpadea en naranja.
+export component BarraPestanas inherits Rectangle {
+    in property <[PestanaLite]> pestanas;
+    in property <int> activa: -1;
+    // Alterna cada medio segundo mientras alguna tiene mensajes nuevos.
+    in property <bool> parpadeo;
+    callback elegir(int);
+    callback cerrar(int);
+    height: 40px;
+    background: #e6eef8;
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Estilo.borde-control;
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 6px;
+        spacing: 3px;
+        alignment: start;
+        for p[i] in root.pestanas: pestana := Rectangle {
+            property <bool> es-activa: i == root.activa;
+            property <bool> naranja: !self.es-activa && p.nuevos > 0 && root.parpadeo;
+            min-width: 90px;
+            max-width: 200px;
+            preferred-width: titulo-pestana.preferred-width + 48px;
+            horizontal-stretch: 1;
+            height: self.es-activa ? 34px : 30px;
+            y: parent.height - self.height;
+            border-width: 1px;
+            border-color: self.naranja ? #d08a1c : self.es-activa ? Estilo.borde-control : #c3d3e7;
+            border-top-left-radius: 6px;
+            border-top-right-radius: 6px;
+            background: self.naranja ? @linear-gradient(180deg, #ffd98a 0%, #f5ab3c 100%)
+                : self.es-activa ? #ffffff : zona-pestana.has-hover ? #fbfdff : #f3f7fc;
+            zona-pestana := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.elegir(i);
+                }
+            }
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 6px;
+                spacing: 6px;
+                titulo-pestana := Text {
+                    horizontal-stretch: 1;
+                    text: p.nuevos > 0 && !pestana.es-activa ? p.titulo + " (" + p.nuevos + ")" : p.titulo;
+                    font-size: 12px;
+                    font-weight: pestana.es-activa || p.nuevos > 0 ? 600 : 400;
+                    color: pestana.naranja ? #4a2c00 : pestana.es-activa ? Estilo.titulo : #4f5f73;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 18px;
+                        height: 18px;
+                        border-radius: 3px;
+                        background: zona-cerrar.has-hover ? #00000018 : transparent;
+                        Path {
+                            width: 8px;
+                            height: 8px;
+                            viewbox-width: 8;
+                            viewbox-height: 8;
+                            commands: "M 1 1 L 7 7 M 7 1 L 1 7";
+                            stroke: Estilo.secundario;
+                            stroke-width: 1.3px;
+                        }
+
+                        zona-cerrar := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.cerrar(i);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Abajo: un punto por cuenta y cuántas pestañas hay abiertas.
+export component BarraCuentas inherits Rectangle {
+    in property <[EstadoModulo]> modulos;
+    in property <string> resumen;
+    callback modulo(string);
+    height: 26px;
+    background: #f3f7fc;
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: #d5e1ef;
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 14px;
+        for m in root.modulos: HorizontalLayout {
+            spacing: 5px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 7px;
+                    height: 7px;
+                    border-radius: 3.5px;
+                    background: m.encendido ? m.color : transparent;
+                    border-width: m.encendido ? 0 : 1.5px;
+                    border-color: #8a96a3;
+                }
+            }
+
+            Text {
+                text: zona-modulo.has-hover && m.detalle != "" ? m.nombre + ": " + m.detalle : m.nombre;
+                color: zona-modulo.has-hover ? Estilo.acento : Estilo.secundario;
+                font-size: 11px;
+                vertical-alignment: center;
+                zona-modulo := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.modulo(m.cuenta);
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+
+        Text {
+            text: root.resumen;
+            color: Estilo.secundario;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+}

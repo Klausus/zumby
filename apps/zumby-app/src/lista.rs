@@ -50,6 +50,8 @@ pub struct Preferencias {
     pub stickers_siempre: bool,
     /// Servicios desactivados en Ajustes ("telegram"…): sus cuentas no arrancan.
     pub servicios_desactivados: BTreeSet<String>,
+    /// Modo de ventanas: "clasico" o "lite" (§5).
+    pub modo: String,
 }
 
 impl Default for Preferencias {
@@ -71,6 +73,7 @@ impl Default for Preferencias {
             render: "cpu".into(),
             stickers_siempre: false,
             servicios_desactivados: BTreeSet::new(),
+            modo: "clasico".into(),
         }
     }
 }
@@ -237,7 +240,7 @@ pub fn filtros(cuentas_activas: &[String], filtro: Option<&str>) -> Vec<FiltroCu
 }
 
 /// Para buscar: sin mayúsculas, sin acentos y con las letras "decorativas" como normales.
-fn normalizar(texto: &str) -> String {
+pub fn normalizar(texto: &str) -> String {
     texto.nfkd().filter(|c| !unicode_normalization::char::is_combining_mark(*c)).flat_map(char::to_lowercase).collect()
 }
 

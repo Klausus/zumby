@@ -160,7 +160,7 @@ impl Conversacion {
         self.video.abierto()
     }
 
-    /// Crea la ventana con la última página del historial.
+    /// Crea la ventana con la última página del historial (modo clásico).
     pub fn abrir(
         app: &Rc<App>,
         cuenta: &str,
@@ -168,6 +168,29 @@ impl Conversacion {
         posicion: usize,
     ) -> Result<Rc<Self>, slint::PlatformError> {
         let ventana = VentanaConversacion::new()?;
+        ventana.set_imagenes_izquierda(app.prefs().imagenes == "izquierda");
+        let desplazamiento = 30.0 * (posicion % 8) as f32;
+        ventana.window().set_position(slint::LogicalPosition::new(420.0 + desplazamiento, 80.0 + desplazamiento));
+        let c = Self::montar(app, ventana, cuenta, chat);
+        c.ventana.show()?;
+        c.bajar_al_final();
+        c.ventana.invoke_enfocar_entrada();
+        Ok(c)
+    }
+
+    /// Pone el chat en una ventana que ya existe: la suya (modo clásico) o la del modo lite, donde
+    /// se monta la conversación de la pestaña activa (§5). Todo lo de otro chat se borra antes.
+    pub fn montar(app: &Rc<App>, ventana: VentanaConversacion, cuenta: &str, chat: &ChatSummary) -> Rc<Self> {
+        ventana.set_hay_conversacion(true);
+        ventana.set_participantes(ModelRc::default());
+        ventana.set_en_columna(ModelRc::default());
+        ventana.set_mas_participantes(SharedString::new());
+        ventana.set_total_participantes(SharedString::new());
+        ventana.set_escribiendo(SharedString::new());
+        ventana.set_dudosas(ModelRc::default());
+        ventana.set_segundos_espera(0);
+        ventana.set_sacudida_x(0.0);
+        ventana.set_borrador(SharedString::new());
         let nombre_propio = app.nucleo.nombre_propio(cuenta).unwrap_or_else(|| "Yo".into());
         let (fondo, tinta) = colores_avatar(&chat.title);
         ventana.set_titulo(crate::texto::una_linea(&chat.title).into());
@@ -184,15 +207,15 @@ impl Conversacion {
         ventana.set_fondo_contacto(fondo);
         ventana.set_tinta_contacto(tinta);
         ventana.set_iniciales_propias(iniciales(&nombre_propio).into());
-        ventana.set_imagenes_izquierda(app.prefs().imagenes == "izquierda");
         if let Ok(Some(borrador)) = app.nucleo.borrador(cuenta, &chat.id) {
             ventana.set_borrador(borrador.into());
         }
-        let desplazamiento = 30.0 * (posicion % 8) as f32;
-        ventana.window().set_position(slint::LogicalPosition::new(420.0 + desplazamiento, 80.0 + desplazamiento));
 
         let modelo = Rc::new(VecModel::default());
         ventana.set_mensajes(ModelRc::from(modelo.clone()));
+        // La lista conserva la posición del chat anterior (modo lite): arriba, como recién abierta,
+        // para que bajar al final calcule las alturas igual que en una ventana nueva.
+        ventana.invoke_poner_desplazamiento(0.0);
         let c = Rc::new(Self {
             cuenta: cuenta.into(),
             chat: chat.id.clone(),
@@ -237,11 +260,47 @@ impl Conversacion {
         if matches!(chat.kind, ChatKind::Group | ChatKind::Direct) {
             app.nucleo.pedir_info(cuenta, &chat.id);
         }
-        c.ventana.show()?;
-        c.bajar_al_final();
-        c.ventana.invoke_enfocar_entrada();
         app.nucleo.marcar_leido(cuenta, &chat.id);
-        Ok(c)
+        c
+    }
+
+    /// Se quita de la ventana (otra pestaña del modo lite): guarda el borrador y cierra el vídeo.
+    pub fn desmontar(&self, app: &App) {
+        self.guardar_borrador(app);
+        self.cerrar_video();
+        self.escribiendo.stop();
+        self.reloj_animaciones.stop();
+    }
+
+    /// Distancia desde el final de la lista hasta lo que se ve (para volver al mismo sitio).
+    pub fn desde_abajo(&self) -> f32 {
+        let v = &self.ventana;
+        (v.get_desplazamiento() - (v.get_alto_visible() - v.get_alto_contenido())).max(0.0)
+    }
+
+    /// Vuelve a una posición guardada con `desde_abajo`: carga páginas anteriores hasta tener
+    /// bastante contenido y se coloca (varias veces, como `bajar_al_final`, porque la lista va
+    /// ajustando las alturas estimadas).
+    pub fn ir_desde_abajo(&self, app: &App, distancia: f32) {
+        if distancia < 30.0 {
+            self.bajar_al_final();
+            return;
+        }
+        // Como mucho unas cuantas páginas: más arriba no vale la pena.
+        for _ in 0..6 {
+            let alto = self.ventana.get_alto_contenido();
+            if alto >= distancia + self.ventana.get_alto_visible() * 2.0 || self.leer_anteriores(app) == 0 {
+                break;
+            }
+        }
+        for retraso in [0u64, 30, 120] {
+            let v = self.ventana.as_weak();
+            Timer::single_shot(Duration::from_millis(retraso), move || {
+                if let Some(v) = v.upgrade() {
+                    v.invoke_poner_desde_abajo(distancia);
+                }
+            });
+        }
     }
 
     fn conectar(self: &Rc<Self>, app: &Rc<App>) {
@@ -355,7 +414,7 @@ impl Conversacion {
                     app.nucleo.enviar_texto(&c.cuenta, &c.chat, FormattedText::plain("📳"));
                     // Tu propia ventana también tiembla (§8).
                     app.sonar(Evento::Zumbido);
-                    c.temblar(app.temblor_contenido);
+                    temblar(&c.ventana, &c.temblor, app.temblor_contenido);
                     c.cuenta_atras(ESPERA_ZUMBIDO);
                 })
             }
@@ -459,29 +518,9 @@ impl Conversacion {
     /// estés haciendo) y tiembla, si se aceptan de este chat. En grupos, solo la línea salvo que
     /// en Ajustes se pida temblar también (§8).
     pub fn zumbido_recibido(&self, app: &App) {
-        let tiembla = {
-            let p = app.prefs();
-            p.acepta_zumbido(&self.cuenta, &self.chat)
-                && (self.tipo == ChatKind::Direct || (self.tipo == ChatKind::Group && p.zumbido_grupos))
-        };
-        if !tiembla {
-            return;
+        if tiembla(app, &self.cuenta, &self.chat, self.tipo) {
+            sacudir(app, &self.ventana, &self.temblor);
         }
-        app.sonar(Evento::Zumbido);
-        let ventana = self.ventana.window();
-        ventana.set_minimized(false);
-        // Encima de todo mientras tiembla, y luego otra vez normal: se ve sin robar el foco.
-        ventana.with_winit_window(|w| {
-            w.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
-            w.request_user_attention(Some(winit::window::UserAttentionType::Informational));
-        });
-        let debil = self.ventana.as_weak();
-        Timer::single_shot(Duration::from_millis(1500), move || {
-            if let Some(v) = debil.upgrade() {
-                v.window().with_winit_window(|w| w.set_window_level(winit::window::WindowLevel::Normal));
-            }
-        });
-        self.temblar(app.temblor_contenido);
     }
 
     /// Recarga un mensaje editado o borrado desde la base.
@@ -1030,7 +1069,7 @@ impl Conversacion {
     }
 
     /// Cierra el vídeo de dentro del chat y la ventana vuelve a su ancho.
-    fn cerrar_video(&self) {
+    pub fn cerrar_video(&self) {
         self.video.cerrar();
         if self.ventana.get_video_integrado() {
             self.ventana.set_video_integrado(false);
@@ -1082,43 +1121,6 @@ impl Conversacion {
         });
     }
 
-    /// La ventana tiembla unos 500 ms (§8). Con `contenido`, se desplaza el contenido dentro de la
-    /// ventana, que es lo que se hace en Wayland.
-    fn temblar(&self, contenido: bool) {
-        if self.temblor.running() {
-            return;
-        }
-        let inicio = Instant::now();
-        let origen = self.ventana.window().position();
-        let v = self.ventana.as_weak();
-        let timer = Rc::downgrade(&self.temblor);
-        self.temblor.start(TimerMode::Repeated, Duration::from_millis(16), move || {
-            let (Some(v), Some(timer)) = (v.upgrade(), timer.upgrade()) else { return };
-            let ms = inicio.elapsed().as_secs_f32() * 1000.0;
-            if ms >= 500.0 {
-                if contenido {
-                    v.set_sacudida_x(0.0);
-                } else {
-                    v.window().set_position(origen);
-                }
-                timer.stop();
-                return;
-            }
-            let fuerza = 1.0 - ms / 500.0;
-            let dx = (ms / 18.0).sin() * 9.0 * fuerza;
-            let dy = (ms / 23.0).cos() * 4.0 * fuerza;
-            if contenido {
-                v.set_sacudida_x(dx);
-            } else {
-                let escala = v.window().scale_factor();
-                v.window().set_position(PhysicalPosition::new(
-                    origen.x + (dx * escala) as i32,
-                    origen.y + (dy * escala) as i32,
-                ));
-            }
-        });
-    }
-
     /// Pone las palabras dudosas del corrector (si el texto no ha cambiado mientras tanto).
     pub fn poner_dudosas(ventana: &VentanaConversacion, dudosas: Vec<corrector::Dudosa>) {
         let filas: Vec<Dudosa> = dudosas
@@ -1132,6 +1134,82 @@ impl Conversacion {
             .collect();
         ventana.set_dudosas(ModelRc::new(VecModel::from(filas)));
     }
+}
+
+/// ¿Tiembla la ventana con un zumbido de este chat? Si no, solo se ve la línea (§8): según de
+/// quién se aceptan y, en los grupos, si se ha pedido temblar también en ellos.
+pub fn tiembla(app: &App, cuenta: &str, chat: &str, tipo: ChatKind) -> bool {
+    let p = app.prefs();
+    p.acepta_zumbido(cuenta, chat) && (tipo == ChatKind::Direct || (tipo == ChatKind::Group && p.zumbido_grupos))
+}
+
+/// Zumbido: suena, la ventana se pone delante (sin quitar el foco a lo que estés haciendo) y
+/// tiembla (§8).
+pub fn sacudir(app: &App, ventana: &VentanaConversacion, temblor: &Rc<Timer>) {
+    app.sonar(Evento::Zumbido);
+    let w = ventana.window();
+    w.set_minimized(false);
+    // Encima de todo mientras tiembla, y luego otra vez normal: se ve sin robar el foco.
+    w.with_winit_window(|w| {
+        w.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
+        w.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+    });
+    let debil = ventana.as_weak();
+    Timer::single_shot(Duration::from_millis(1500), move || {
+        if let Some(v) = debil.upgrade() {
+            v.window().with_winit_window(|w| w.set_window_level(winit::window::WindowLevel::Normal));
+        }
+    });
+    temblar(ventana, temblor, app.temblor_contenido);
+}
+
+/// Para la lista del modo lite: "12:41" hoy, "ayer" o "14/12".
+pub fn hora_corta(fecha: i64) -> String {
+    let Some(dia) = dia_de(fecha) else { return String::new() };
+    let hoy = Local::now().date_naive();
+    if dia == hoy {
+        hora(fecha)
+    } else if hoy.pred_opt() == Some(dia) {
+        // TODO(i18n): con Fluent (§9).
+        "ayer".into()
+    } else {
+        Local.timestamp_opt(fecha, 0).single().map(|t| t.format("%d/%m").to_string()).unwrap_or_default()
+    }
+}
+
+/// La ventana tiembla unos 500 ms (§8). Con `contenido`, se desplaza el contenido dentro de la
+/// ventana, que es lo que se hace en Wayland.
+pub fn temblar(ventana: &VentanaConversacion, temblor: &Rc<Timer>, contenido: bool) {
+    if temblor.running() {
+        return;
+    }
+    let inicio = Instant::now();
+    let origen = ventana.window().position();
+    let v = ventana.as_weak();
+    let timer = Rc::downgrade(temblor);
+    temblor.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+        let (Some(v), Some(timer)) = (v.upgrade(), timer.upgrade()) else { return };
+        let ms = inicio.elapsed().as_secs_f32() * 1000.0;
+        if ms >= 500.0 {
+            if contenido {
+                v.set_sacudida_x(0.0);
+            } else {
+                v.window().set_position(origen);
+            }
+            timer.stop();
+            return;
+        }
+        let fuerza = 1.0 - ms / 500.0;
+        let dx = (ms / 18.0).sin() * 9.0 * fuerza;
+        let dy = (ms / 23.0).cos() * 4.0 * fuerza;
+        if contenido {
+            v.set_sacudida_x(dx);
+        } else {
+            let escala = v.window().scale_factor();
+            v.window()
+                .set_position(PhysicalPosition::new(origen.x + (dx * escala) as i32, origen.y + (dy * escala) as i32));
+        }
+    });
 }
 
 fn hueco_video(v: &VentanaConversacion) -> wry::Rect {

@@ -5,7 +5,11 @@
 // el usuario sube hasta arriba.
 
 import { ListView, TextEdit, Button, Palette } from "std-widgets.slint";
-import { BotonVentana, Etiqueta, Avatar, BarraTitulo, MarcoVentana, Estilo, Punto, AvatarGrupo, Participante, BotonPrincipal, BotonBarra, Candado } from "comunes.slint";
+import { BotonVentana, Etiqueta, Avatar, BarraTitulo, MarcoVentana, Estilo, Punto, AvatarGrupo, Participante, BotonPrincipal, BotonBarra, Candado, IconoGrupo } from "comunes.slint";
+import { PanelLite, BarraPestanas, BarraCuentas, FilaLite, PestanaLite } from "lite.slint";
+import { EstadoModulo } from "principal.slint";
+export { FilaLite, PestanaLite }
+
 
 // texto: mensaje normal. sistema: línea de color (zumbidos). aviso: gris en cursiva
 // (mensaje borrado, contenido que aún no se puede mostrar). El resto, multimedia.
@@ -608,13 +612,39 @@ component ColumnaImagenes inherits Rectangle {
 }
 
 export component VentanaConversacion inherits Window {
-    title: root.titulo + " – Conversación";
+    title: root.lite ? "Zumby" : root.titulo + " – Conversación";
     no-frame: true;
     background: transparent;
-    preferred-width: 660px;
-    preferred-height: 580px;
-    min-width: root.video-integrado ? 1000px : 440px;
+    preferred-width: root.lite ? 1080px : 660px;
+    preferred-height: root.lite ? 680px : 580px;
+    min-width: (root.lite ? 760px : 440px) + (root.video-integrado ? 560px : 0px);
     min-height: 380px;
+
+    // Modo lite (§5, ModoLite.dc.html): la misma ventana con la lista de chats a la izquierda,
+    // pestañas arriba y las cuentas abajo. La conversación de la pestaña activa se monta en ella;
+    // sin pestañas, `hay-conversacion` es falso.
+    in property <bool> lite;
+    in property <bool> hay-conversacion: true;
+    in property <[FilaLite]> chats-lite;
+    in-out property <string> busqueda-lite;
+    in property <[PestanaLite]> pestanas;
+    in property <int> pestana-activa: -1;
+    in property <bool> parpadeo;
+    in property <string> nombre-perfil;
+    in property <string> iniciales-perfil;
+    in property <string> estado-perfil;
+    in property <color> color-perfil: #2f9e44;
+    in property <string> mensaje-perfil;
+    in property <[EstadoModulo]> modulos;
+    in property <string> resumen-lite;
+    callback buscar-lite(string);
+    callback elegir-chat(string, string);
+    callback elegir-pestana(int);
+    callback cerrar-pestana(int);
+    callback abrir-en-ventana();
+    callback modo-clasico();
+    callback ajustes();
+    callback modulo(string);
     default-font-family: "Segoe UI";
     default-font-size: 13px;
 
@@ -657,6 +687,7 @@ export component VentanaConversacion inherits Window {
 
     out property <length> desplazamiento: lista.content-y;
     out property <length> alto-visible: lista.visible-height;
+    out property <length> alto-contenido: lista.content-height;
 
     callback arrastrar();
     callback minimizar();
@@ -705,6 +736,11 @@ export component VentanaConversacion inherits Window {
         lista.content-y = max(min(0px, lista.visible-height - lista.content-height), min(0px, y));
     }
 
+    // Para volver a la misma posición al cambiar de pestaña (modo lite).
+    public function poner-desde-abajo(distancia: length) {
+        root.poner-desplazamiento(lista.visible-height - lista.content-height + distancia);
+    }
+
     public function esta-al-final() -> bool {
         lista.content-y <= lista.visible-height - lista.content-height + 30px
     }
@@ -718,7 +754,8 @@ export component VentanaConversacion inherits Window {
             padding: 1px;
 
             BarraTitulo {
-                titulo: root.titulo + " – Conversación";
+                titulo: root.lite ? "Zumby" : root.titulo + " – Conversación";
+                subtitulo: root.lite ? "modo lite" : "";
                 maximizar: true;
                 arrastrar => {
                     root.arrastrar();
@@ -734,15 +771,79 @@ export component VentanaConversacion inherits Window {
                 }
             }
 
+            HorizontalLayout {
+            vertical-stretch: 1;
+            if root.lite: PanelLite {
+                nombre: root.nombre-perfil;
+                iniciales: root.iniciales-perfil;
+                estado-texto: root.estado-perfil;
+                estado-color: root.color-perfil;
+                mensaje-personal: root.mensaje-perfil;
+                chats: root.chats-lite;
+                busqueda <=> root.busqueda-lite;
+                buscar(t) => {
+                    root.buscar-lite(t);
+                }
+                elegir(cuenta, chat) => {
+                    root.elegir-chat(cuenta, chat);
+                }
+                modo-clasico => {
+                    root.modo-clasico();
+                }
+                ajustes => {
+                    root.ajustes();
+                }
+            }
+            if root.lite: Rectangle {
+                width: 1px;
+                background: #d5e1ef;
+            }
+            VerticalLayout {
+            horizontal-stretch: 1;
+            if root.lite: BarraPestanas {
+                pestanas: root.pestanas;
+                activa: root.pestana-activa;
+                parpadeo: root.parpadeo;
+                elegir(i) => {
+                    root.elegir-pestana(i);
+                }
+                cerrar(i) => {
+                    root.cerrar-pestana(i);
+                }
+            }
+            Rectangle {
+            vertical-stretch: 1;
+            VerticalLayout {
             // Cabecera de la conversación.
             Rectangle {
-                background: Estilo.degradado-cabecera;
+                background: root.lite ? #ffffff : Estilo.degradado-cabecera;
                 HorizontalLayout {
                     padding-left: 14px;
                     padding-right: 14px;
                     padding-top: 10px;
                     padding-bottom: 10px;
                     spacing: 14px;
+                    // En el modo lite no hay columna de imágenes: el avatar va en la cabecera.
+                    if root.lite: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 38px;
+                            height: 38px;
+                            border-radius: 19px;
+                            background: root.fondo-contacto;
+                            if root.grupo: IconoGrupo {
+                                width: 18px;
+                                height: 18px;
+                                stroke: root.tinta-contacto;
+                            }
+                            if !root.grupo: Text {
+                                text: root.iniciales-contacto;
+                                color: root.tinta-contacto;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+                        }
+                    }
                     VerticalLayout {
                         horizontal-stretch: 1;
                         spacing: 3px;
@@ -790,6 +891,16 @@ export component VentanaConversacion inherits Window {
                             }
                         }
                     }
+                    if root.lite: VerticalLayout {
+                        alignment: center;
+                        BotonBarra {
+                            texto: "Abrir en ventana";
+                            icono: "M 6 2.5 L 2.5 2.5 L 2.5 13.5 L 13.5 13.5 L 13.5 10 M 9 2.5 L 13.5 2.5 L 13.5 7 M 13.5 2.5 L 7.5 8.5";
+                            clicked => {
+                                root.abrir-en-ventana();
+                            }
+                        }
+                    }
                 }
             }
 
@@ -801,7 +912,7 @@ export component VentanaConversacion inherits Window {
             HorizontalLayout {
                 vertical-stretch: 1;
 
-                if root.imagenes-izquierda: ColumnaImagenes {
+                if !root.lite && root.imagenes-izquierda: ColumnaImagenes {
                     grupo: root.grupo;
                     iniciales-contacto: root.iniciales-contacto;
                     fondo-contacto: root.fondo-contacto;
@@ -812,7 +923,7 @@ export component VentanaConversacion inherits Window {
                     iniciales-propias: root.iniciales-propias;
                 }
 
-                if root.imagenes-izquierda: Rectangle {
+                if !root.lite && root.imagenes-izquierda: Rectangle {
                     width: 1px;
                     background: #e1e9f3;
                 }
@@ -991,12 +1102,12 @@ export component VentanaConversacion inherits Window {
                     }
                 }
 
-                Rectangle {
+                if !root.lite: Rectangle {
                     width: 1px;
                     background: #e1e9f3;
                 }
 
-                if !root.imagenes-izquierda: ColumnaImagenes {
+                if !root.lite && !root.imagenes-izquierda: ColumnaImagenes {
                     grupo: root.grupo;
                     iniciales-contacto: root.iniciales-contacto;
                     fondo-contacto: root.fondo-contacto;
@@ -1108,6 +1219,39 @@ export component VentanaConversacion inherits Window {
                         font-size: 11px;
                         vertical-alignment: center;
                     }
+                }
+            }
+            }
+            // Modo lite sin pestañas abiertas.
+            if root.lite && !root.hay-conversacion: Rectangle {
+                background: #ffffff;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    Text {
+                        text: "Elige una conversación de la lista";
+                        color: Estilo.titulo;
+                        font-size: 15px;
+                        horizontal-alignment: center;
+                    }
+
+                    Text {
+                        text: "Cada una se abre en una pestaña.";
+                        color: Estilo.secundario;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+            }
+            }
+            }
+
+            if root.lite: BarraCuentas {
+                modulos: root.modulos;
+                resumen: root.resumen-lite;
+                modulo(c) => {
+                    root.modulo(c);
                 }
             }
         }
