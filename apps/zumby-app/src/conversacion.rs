@@ -178,6 +178,7 @@ impl Conversacion {
         ventana.window().set_position(slint::LogicalPosition::new(420.0 + desplazamiento, 80.0 + desplazamiento));
         let c = Self::montar(app, ventana, cuenta, chat);
         c.ventana.show()?;
+        crate::en_srgb(&c.ventana);
         c.bajar_al_final();
         c.ventana.invoke_enfocar_entrada();
         Ok(c)
@@ -1580,16 +1581,18 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
         MessageContent::Sticker { file, emoji } => {
             (datos.ancho, datos.alto) = encajar(file, 140.0, 140.0, (140.0, 140.0));
             let alternativo = emoji.clone().unwrap_or_else(|| "🏷️".into());
-            // WebP se anima (o se ve, si es fijo); de TGS y WebM, de momento, la imagen fija.
+            // WebP y TGS se animan (un WebP fijo, se ve); del TGS, la miniatura mientras se
+            // descarga. De WebM, de momento, la imagen fija.
             let webp = matches!(file.mime.as_deref(), None | Some("image/webp"));
+            let tgs = file.mime.as_deref() == Some("application/x-tgsticker");
             let imagen = if webp { None } else { miniatura(file) };
-            if !webp && imagen.is_none() {
+            if !webp && !tgs && imagen.is_none() {
                 datos.estado = alternativo.clone();
             }
             let medio = Medio {
                 tipo: TipoMedio::Sticker,
                 imagen,
-                animacion: webp.then(|| fichero(file)),
+                animacion: (webp || tgs).then(|| fichero(file)),
                 fichero: fichero(file),
                 alternativo,
                 segundos: 0,

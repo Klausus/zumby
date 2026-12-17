@@ -132,6 +132,7 @@ impl Vinculacion {
             }
         });
         v.ventana.show()?;
+        crate::en_srgb(&v.ventana);
         Ok(v)
     }
 

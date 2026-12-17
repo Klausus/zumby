@@ -194,6 +194,7 @@ impl Ajustes {
             }
         });
         a.ventana.show()?;
+        crate::en_srgb(&a.ventana);
         Ok(a)
     }
 

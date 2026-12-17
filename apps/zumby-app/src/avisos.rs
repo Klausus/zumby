@@ -173,6 +173,7 @@ impl Avisos {
         self.recolocar();
         if let Some(a) = self.abiertos.borrow().last() {
             a.ventana.show()?;
+            crate::en_srgb(&a.ventana);
         }
         Ok(())
     }

@@ -74,12 +74,13 @@ pub fn crear_chats_extra(n: u32) {
     let _ = CHATS_EXTRA.set(chats);
 }
 
-/// Carpeta con multimedia de prueba (`--medios`): `foto.png`, `sticker.webp`, `nota.ogg`,
-/// `video.mp4` y `video-miniatura.png`. Sin ella, el historial es solo de texto.
+/// Carpeta con multimedia de prueba (`--medios`): `foto.png`, `sticker.webp`, `sticker.tgs`,
+/// `animacion.gif`, `nota.ogg`, `video.mp4` y `video-miniatura.png`. Sin ella, el historial es solo de texto.
 pub static MEDIOS: OnceLock<PathBuf> = OnceLock::new();
 
-/// Los últimos mensajes del chat con Ana, con `--medios`: foto, sticker, nota de voz, vídeos
-/// (uno con miniatura, dos como las animaciones de Telegram) y documento. Los ficheros no vienen descargados: se piden con `download_file` (el id es el
+/// Los últimos mensajes del chat con Ana, con `--medios`: un GIF como documento, foto, stickers
+/// (WebP y TGS), nota de voz, vídeos (uno con miniatura, dos como las animaciones de Telegram) y
+/// documento. Los ficheros no vienen descargados: se piden con `download_file` (el id es el
 /// nombre del fichero dentro de la carpeta).
 fn multimedia(n: u32) -> Option<MessageContent> {
     MEDIOS.get()?;
@@ -91,6 +92,13 @@ fn multimedia(n: u32) -> Option<MessageContent> {
         ..MediaFile::default()
     };
     Some(match 400 - n {
+        9 => MessageContent::Document {
+            file: MediaFile {
+                file_name: Some("animacion.gif".into()),
+                ..f("animacion.gif", "image/gif", Some(320), Some(180))
+            },
+            caption: FormattedText::default(),
+        },
         8 => MessageContent::Photo {
             file: f("foto.png", "image/png", Some(960), Some(540)),
             caption: FormattedText::plain("Mira qué atardecer 🌅"),
@@ -98,6 +106,11 @@ fn multimedia(n: u32) -> Option<MessageContent> {
         6 => MessageContent::Sticker {
             file: f("sticker.webp", "image/webp", Some(512), Some(512)),
             emoji: Some("😺".into()),
+        },
+        // Un TGS sin miniatura (la app lo pinta en cuanto se descarga).
+        7 => MessageContent::Sticker {
+            file: f("sticker.tgs", "application/x-tgsticker", Some(512), Some(512)),
+            emoji: Some("🔵".into()),
         },
         4 => MessageContent::Voice {
             file: MediaFile {

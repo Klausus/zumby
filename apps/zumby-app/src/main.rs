@@ -23,6 +23,7 @@
 //!   --adjuntar RUTAS      (con --abrir) prepara esos ficheros (separados por comas) para enviar;
 //!                         con --enviar, los envía con TEXTO como pie
 //!   --simular-grabacion   (con --abrir) pone la interfaz en «grabando» sin abrir el micrófono
+//!   --espera MS           (con --captura) espera MS milisegundos antes de capturar (por defecto, 1 s)
 //!   --alto PX             (con --abrir) alto de la ventana de conversación, para capturar más
 //!   --pulsar ID           (con --abrir) pulsa el mensaje ID (reproduce la nota, abre el vídeo…)
 //!   --captura-lista RUTA.png  guarda una captura de la lista de chats (o de la ventana lite) a los
@@ -52,6 +53,7 @@ mod fotograma;
 mod grabar;
 mod lista;
 mod lite;
+mod lottie;
 mod markdown;
 mod medios;
 mod procesos;
@@ -93,6 +95,7 @@ struct Opciones {
     alto: Option<f32>,
     pulsar: Option<String>,
     captura: Option<PathBuf>,
+    espera: Option<u64>,
     modo: Option<String>,
     adjuntar: Option<String>,
     simular_grabacion: bool,
@@ -117,6 +120,7 @@ fn opciones() -> Opciones {
         alto: None,
         pulsar: None,
         captura: None,
+        espera: None,
         modo: None,
         adjuntar: None,
         simular_grabacion: false,
@@ -142,6 +146,7 @@ fn opciones() -> Opciones {
             "--alto" => o.alto = args.next().and_then(|a| a.parse().ok()),
             "--pulsar" => o.pulsar = args.next(),
             "--captura" => o.captura = args.next().map(PathBuf::from),
+            "--espera" => o.espera = args.next().and_then(|s| s.parse().ok()),
             "--subir" => o.subir = true,
             "--anadir-telegram" => o.anadir = Some(Servicio::Telegram),
             "--anadir" => {
@@ -464,12 +469,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         app.poner_lite()?;
     } else {
         app.principal.show()?;
+        crate::en_srgb(&app.principal);
     }
 
     // Para probar sin ratón: abrir un chat y, si se pide, actuar, capturarlo y salir.
     let _automatico = op.abrir.clone().map(|chat| {
         let debil = Rc::downgrade(&app);
-        let (captura, subir, enviar) = (op.captura.clone(), op.subir, op.enviar.clone());
+        let (captura, subir, enviar, espera) = (op.captura.clone(), op.subir, op.enviar.clone(), op.espera);
         let (alto, pulsar, adjuntar, simular) = (op.alto, op.pulsar.clone(), op.adjuntar.clone(), op.simular_grabacion);
         let t = Timer::default();
         t.start(slint::TimerMode::SingleShot, Duration::from_millis(1500), move || {
@@ -505,7 +511,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let Some(ruta) = captura.clone() else { return };
             let antes =
                 ruta.with_file_name(format!("{}-antes.png", ruta.file_stem().unwrap_or_default().to_string_lossy()));
-            let espera = if enviar.is_some() || pulsar.is_some() { 2500 } else { 1000 };
+            let espera = espera.unwrap_or(if enviar.is_some() || pulsar.is_some() { 2500 } else { 1000 });
             let (debil, chat) = (Rc::downgrade(&app), chat.clone());
             Timer::single_shot(Duration::from_millis(espera), move || {
                 let Some(app) = debil.upgrade() else { return };
@@ -906,6 +912,7 @@ impl App {
         // Una vinculación a la vez.
         if let Some(v) = self.vinculaciones.borrow().values().next() {
             let _ = v.ventana.show();
+            crate::en_srgb(&v.ventana);
             return;
         }
         if let Some(id) = self.crear_cuenta(servicio, None) {
@@ -1146,6 +1153,7 @@ impl App {
             }
             let _ = l.ventana.hide();
             let _ = self.principal.show();
+            crate::en_srgb(&self.principal);
             for (cuenta, chat) in &pestanas {
                 self.abrir_ventana(cuenta, chat);
             }
@@ -1264,6 +1272,7 @@ impl App {
         let a = match abierta {
             Some(a) => {
                 let _ = a.ventana.show();
+                crate::en_srgb(&a.ventana);
                 a.ventana.window().with_winit_window(|w| w.focus_window());
                 a
             }
@@ -1442,6 +1451,7 @@ impl App {
         if let Some(c) = abierta {
             c.ventana.window().set_minimized(false);
             let _ = c.ventana.show();
+            crate::en_srgb(&c.ventana);
             return Some(c);
         }
         // En el modo lite, en una pestaña.
@@ -1598,6 +1608,54 @@ pub fn arrastrar(ventana: &slint::Window) {
     ventana.with_winit_window(|w| {
         let _ = w.drag_window();
     });
+}
+
+/// Marca la ventana como sRGB (macOS). Slint dibuja en sRGB, y softbuffer entrega la ventana
+/// como una imagen «DeviceRGB»: si la ventana no dice nada, Core Animation convierte esa imagen
+/// entera al color de la pantalla **en cada fotograma, en nuestro proceso** (con vImage). Con la
+/// ventana en sRGB, la conversión la hace el compositor del sistema y los colores no cambian.
+/// Medido con dos animaciones y un sticker a la vez: ~50 % → ~34 % de CPU. Llamarla tras cada
+/// `show()`.
+pub fn en_srgb<C: ComponentHandle + 'static>(componente: &C) {
+    // La ventana nativa no existe hasta que winit la crea (al arrancar el bucle de eventos o
+    // poco después de `show()`): se reintenta un rato.
+    fn intentar<C: ComponentHandle + 'static>(debil: slint::Weak<C>, quedan: u32) {
+        let Some(c) = debil.upgrade() else { return };
+        if !marcar_srgb(c.window()) && quedan > 0 {
+            Timer::single_shot(Duration::from_millis(50), move || intentar(debil, quedan - 1));
+        }
+    }
+    intentar(componente.as_weak(), 40);
+}
+
+/// Devuelve si la ventana nativa ya existía.
+#[cfg(target_os = "macos")]
+fn marcar_srgb(ventana: &slint::Window) -> bool {
+    use objc2::rc::Retained;
+    use objc2::runtime::NSObject;
+    use objc2::{class, msg_send};
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    ventana
+        .with_winit_window(|w| {
+            let Ok(asa) = w.window_handle() else { return };
+            let RawWindowHandle::AppKit(asa) = asa.as_raw() else { return };
+            // SAFETY: el `NSView` de la ventana de winit, en el hilo principal (donde llama Slint).
+            unsafe {
+                let vista: &NSObject = asa.ns_view.cast().as_ref();
+                let nsventana: Option<Retained<NSObject>> = msg_send![vista, window];
+                let srgb: Option<Retained<NSObject>> = msg_send![class!(NSColorSpace), sRGBColorSpace];
+                if let (Some(v), Some(srgb)) = (nsventana, srgb) {
+                    let _: () = msg_send![&*v, setColorSpace: &*srgb];
+                }
+            }
+        })
+        .is_some()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn marcar_srgb(_ventana: &slint::Window) -> bool {
+    true
 }
 
 /// Maximiza la ventana o la devuelve a su tamaño.

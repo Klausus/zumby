@@ -1,12 +1,12 @@
-//! Animaciones dentro de la conversación: stickers WebP, GIF y las animaciones MP4 (los GIF de
-//! Telegram y WhatsApp, que son vídeos sin sonido). Las tres se comportan igual (CLAUDE.md §5):
+//! Animaciones dentro de la conversación: stickers WebP y TGS (Lottie), GIF y las animaciones
+//! MP4 (los GIF de Telegram y WhatsApp, que son vídeos sin sonido). Las tres se comportan igual (CLAUDE.md §5):
 //! se animan solas al verse, dan 3 vueltas y se paran en el primer fotograma; vuelven a
 //! animarse al pasar el ratón por encima o al pulsarlas.
 //!
 //! Se decodifican **mientras se ven**, en un hilo por animación, sin guardar los fotogramas: un
 //! GIF de 10 s a 30 fps serían más de 100 MB. Cada fotograma se reduce al tamaño del hueco y se
 //! manda a la interfaz cuando le toca. El MP4 lo decodifica el sistema (en macOS, AVFoundation,
-//! con la GPU); WebP y GIF, el crate `image`.
+//! con la GPU); WebP y GIF, el crate `image`; los TGS se pintan con ThorVG (`lottie.rs`).
 
 use std::fs::File;
 use std::io::{BufReader, Read};
@@ -46,6 +46,7 @@ enum Tipo {
     WebP,
     Gif,
     Video,
+    Tgs,
     Otro,
 }
 
@@ -58,6 +59,7 @@ fn tipo(ruta: &Path) -> Tipo {
         c if &c[..4] == b"RIFF" && &c[8..] == b"WEBP" => Tipo::WebP,
         c if &c[..4] == b"GIF8" => Tipo::Gif,
         c if &c[4..8] == b"ftyp" => Tipo::Video,
+        c if crate::lottie::es_tgs(c) => Tipo::Tgs,
         _ => Tipo::Otro,
     }
 }
@@ -161,6 +163,7 @@ fn abrir(ruta: &Path, lado: u32) -> Result<Box<dyn Iterator<Item = Fotograma>>, 
             Ok(Box::new(decodificador.into_frames().map(de_image)))
         }
         Tipo::Video => video::abrir(ruta, lado),
+        Tipo::Tgs => Ok(Box::new(crate::lottie::Lottie::abrir(ruta, lado)?)),
         Tipo::Otro => Err("formato no reconocido".into()),
     }
 }
