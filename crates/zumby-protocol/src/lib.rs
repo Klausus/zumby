@@ -195,6 +195,9 @@ pub struct Capabilities {
     pub statuses: bool,
     pub channels: bool,
     pub bots: bool,
+    /// Los `MediaFile.id` siguen valiendo tras reiniciar el módulo (se pueden guardar). Si un
+    /// módulo empieza a declararlo, el core vuelve a pedir los mensajes guardados con ids viejos.
+    pub stable_file_ids: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -88,6 +88,10 @@ const MIGRACIONES: &[&str] = &[
     r"
     ALTER TABLE chats ADD COLUMN silenciado INTEGER NOT NULL DEFAULT 0;
 ",
+    r"
+    -- Datos sueltos de la cuenta (clave → valor).
+    CREATE TABLE ajustes (clave TEXT PRIMARY KEY, valor TEXT NOT NULL);
+",
 ];
 
 /// Un mensaje guardado, con lo que añade el core.
@@ -229,6 +233,25 @@ impl Almacen {
     }
 
     /// ¿Hay algún mensaje guardado del chat?
+    pub fn ajuste(&self, clave: &str) -> Result<Option<String>, AlmacenError> {
+        Ok(self.db.query_row("SELECT valor FROM ajustes WHERE clave = ?1", [clave], |f| f.get(0)).optional()?)
+    }
+
+    pub fn poner_ajuste(&self, clave: &str, valor: &str) -> Result<(), AlmacenError> {
+        self.db.execute("INSERT OR REPLACE INTO ajustes (clave, valor) VALUES (?1, ?2)", [clave, valor])?;
+        Ok(())
+    }
+
+    /// Quita todos los mensajes guardados (los chats, sus no leídos y borradores se quedan).
+    /// Devuelve cuántos había.
+    pub fn vaciar_mensajes(&mut self) -> Result<usize, AlmacenError> {
+        let tx = self.db.transaction()?;
+        let cuantos = tx.execute("DELETE FROM mensajes", [])?;
+        tx.execute("INSERT INTO mensajes_fts (mensajes_fts) VALUES ('rebuild')", [])?;
+        tx.commit()?;
+        Ok(cuantos)
+    }
+
     pub fn tiene_mensajes(&self, chat: &str) -> Result<bool, AlmacenError> {
         Ok(self
             .db
@@ -556,6 +579,26 @@ mod tests {
 
     fn ids(pagina: &[MensajeGuardado]) -> Vec<&str> {
         pagina.iter().map(|m| m.mensaje.id.as_str()).collect()
+    }
+
+    #[test]
+    fn vaciar_los_mensajes_deja_los_chats() {
+        let mut a = Almacen::en_memoria().unwrap();
+        a.guardar_chats(&[chat("1", "Ana")]).unwrap();
+        a.guardar_borrador("1", Some("hola")).unwrap();
+        a.guardar_mensajes(&[texto("1", "10", 100, "café"), texto("1", "11", 101, "té")]).unwrap();
+        assert_eq!(a.ajuste("prueba").unwrap(), None);
+        a.poner_ajuste("prueba", "1").unwrap();
+        assert_eq!(a.ajuste("prueba").unwrap().as_deref(), Some("1"));
+
+        assert_eq!(a.vaciar_mensajes().unwrap(), 2);
+        assert!(!a.tiene_mensajes("1").unwrap());
+        assert!(a.buscar("café", 10).unwrap().is_empty(), "el buscador también se vacía");
+        assert_eq!(a.chat("1").unwrap().unwrap().title, "Ana");
+        assert_eq!(a.borrador("1").unwrap().as_deref(), Some("hola"));
+        // Vuelven a entrar como nuevos.
+        a.guardar_mensajes(&[texto("1", "10", 100, "café")]).unwrap();
+        assert_eq!(a.buscar("café", 10).unwrap().len(), 1);
     }
 
     #[test]

@@ -184,7 +184,7 @@ pub fn vista_previa(c: &MessageContent) -> String {
 fn archivo(f: &types::File) -> MediaFile {
     let tamano = if f.size > 0 { f.size } else { f.expected_size };
     MediaFile {
-        id: f.id.to_string(),
+        id: id_fichero(f),
         path: (f.local.is_downloading_completed && !f.local.path.is_empty()).then(|| f.local.path.clone()),
         size: (tamano > 0).then_some(tamano as u64),
         ..MediaFile::default()
@@ -195,7 +195,18 @@ fn archivo(f: &types::File) -> MediaFile {
 fn miniatura(t: Option<&types::Thumbnail>) -> Option<String> {
     let t = t?;
     matches!(t.format, enums::ThumbnailFormat::Jpeg | enums::ThumbnailFormat::Png | enums::ThumbnailFormat::Webp)
-        .then(|| t.file.id.to_string())
+        .then(|| id_fichero(&t.file))
+}
+
+/// Prefijo de los ids remotos.
+pub const REMOTO: &str = "r:";
+
+/// Id de un fichero que sigue valiendo tras reiniciar: el remoto (`r:<id>`), que TDLib
+/// convierte con `getRemoteFile`. El de `File.id` solo vale mientras dura esta TDLib: al
+/// reiniciar, el mismo número puede ser otro fichero. Sin id remoto (algo que aún se está
+/// subiendo), el local.
+pub fn id_fichero(f: &types::File) -> String {
+    if f.remote.id.is_empty() { f.id.to_string() } else { format!("{REMOTO}{}", f.remote.id) }
 }
 
 /// La forma de onda de TDLib: valores de 5 bits empaquetados, en base64.
@@ -396,7 +407,8 @@ mod tests {
             "caption": { "text": "", "entities": [] }
         }));
         let MessageContent::Document { file, .. } = contenido(&c) else { panic!("no es un documento") };
-        assert_eq!((file.id.as_str(), file.path, file.size), ("7", None, Some(1234)));
+        // El id remoto, que sigue valiendo tras reiniciar (el 7 es solo de esta TDLib).
+        assert_eq!((file.id.as_str(), file.path, file.size), ("r:x", None, Some(1234)));
         assert_eq!(file.file_name.as_deref(), Some("factura.pdf"));
         assert_eq!(vista_previa(&contenido(&c)), "📄 factura.pdf");
 

@@ -60,28 +60,29 @@ pub fn hilo() -> mpsc::Sender<Peticion> {
 }
 
 fn decodificar(p: &Peticion) -> Result<Decodificada, Box<dyn std::error::Error>> {
-    if p.animable {
-        let decodificador = WebPDecoder::new(BufReader::new(File::open(&p.ruta)?))?;
-        if decodificador.has_animation() {
-            let mut fotogramas = Vec::new();
-            let mut retardo = Duration::from_millis(50);
-            let mut bytes = 0;
-            for fotograma in decodificador.into_frames().take(MAX_FOTOGRAMAS) {
-                if bytes > MAX_BYTES_ANIMACION {
-                    break;
-                }
-                let fotograma = fotograma?;
-                let (num, den) = fotograma.delay().numer_denom_ms();
-                if den != 0 && num != 0 {
-                    retardo = Duration::from_millis(u64::from(num / den).max(16));
-                }
-                let buffer = a_buffer(&reducir(DynamicImage::ImageRgba8(fotograma.into_buffer()), p.lado));
-                bytes += buffer.as_bytes().len();
-                fotogramas.push(buffer);
+    // Si un sticker no resulta ser WebP, se lee como imagen normal (adivinando el formato).
+    if p.animable
+        && let Ok(decodificador) = WebPDecoder::new(BufReader::new(File::open(&p.ruta)?))
+        && decodificador.has_animation()
+    {
+        let mut fotogramas = Vec::new();
+        let mut retardo = Duration::from_millis(50);
+        let mut bytes = 0;
+        for fotograma in decodificador.into_frames().take(MAX_FOTOGRAMAS) {
+            if bytes > MAX_BYTES_ANIMACION {
+                break;
             }
-            if !fotogramas.is_empty() {
-                return Ok(Decodificada::Animada { fotogramas, retardo });
+            let fotograma = fotograma?;
+            let (num, den) = fotograma.delay().numer_denom_ms();
+            if den != 0 && num != 0 {
+                retardo = Duration::from_millis(u64::from(num / den).max(16));
             }
+            let buffer = a_buffer(&reducir(DynamicImage::ImageRgba8(fotograma.into_buffer()), p.lado));
+            bytes += buffer.as_bytes().len();
+            fotogramas.push(buffer);
+        }
+        if !fotogramas.is_empty() {
+            return Ok(Decodificada::Animada { fotogramas, retardo });
         }
     }
     let imagen = image::ImageReader::open(&p.ruta)?.with_guessed_format()?.decode()?;

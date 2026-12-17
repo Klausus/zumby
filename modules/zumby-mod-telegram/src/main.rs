@@ -300,8 +300,17 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
         }
         methods::DOWNLOAD_FILE => {
             let p: DownloadFileParams = parametros(params)?;
-            let id =
-                p.file_id.parse().map_err(|_| RpcError::new(RpcError::INVALID_PARAMS, "id de fichero no válido"))?;
+            let id = match p.file_id.strip_prefix(convertir::REMOTO) {
+                // El id remoto se convierte en el de esta TDLib.
+                Some(remoto) => {
+                    let enums::File::File(f) =
+                        functions::get_remote_file(remoto.into(), None, m.cliente()).await.map_err(error_td)?;
+                    f.id
+                }
+                None => {
+                    p.file_id.parse().map_err(|_| RpcError::new(RpcError::INVALID_PARAMS, "id de fichero no válido"))?
+                }
+            };
             // Síncrona: TDLib contesta cuando el fichero está entero (o ya lo estaba).
             let enums::File::File(f) =
                 functions::download_file(id, 16, 0, 0, true, m.cliente()).await.map_err(error_td)?;
@@ -315,7 +324,7 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
 }
 
 fn capacidades() -> Capabilities {
-    Capabilities { qr_login: true, phone_login: true, typing: true, ..Capabilities::default() }
+    Capabilities { qr_login: true, phone_login: true, typing: true, stable_file_ids: true, ..Capabilities::default() }
 }
 
 async fn pedir_qr(m: &Modulo) -> Result<(), RpcError> {

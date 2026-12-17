@@ -20,10 +20,10 @@ use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use zumby_protocol::{
-    ChatInfo, ChatMessage, ChatSummary, CheckCodeParams, CheckPasswordParams, CodeNeededEvent, DownloadFileParams,
-    DownloadFileResult, FormattedText, GetChatInfoParams, GetHistoryParams, LoggedInEvent, LoginParams, MarkReadParams,
-    MediaKind, MessageDeletedEvent, MessageEditedEvent, Notification, PasswordNeededEvent, QrCodeEvent,
-    SendMediaParams, SendTextParams, TypingEvent, events, methods,
+    Capabilities, ChatInfo, ChatMessage, ChatSummary, CheckCodeParams, CheckPasswordParams, CodeNeededEvent,
+    DownloadFileParams, DownloadFileResult, FormattedText, GetChatInfoParams, GetHistoryParams, LoggedInEvent,
+    LoginParams, MarkReadParams, MediaKind, MessageDeletedEvent, MessageEditedEvent, Notification, PasswordNeededEvent,
+    QrCodeEvent, SendMediaParams, SendTextParams, TypingEvent, events, methods,
 };
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
@@ -694,10 +694,29 @@ fn guardar_y_avisar(
     Ok(())
 }
 
+/// Si el módulo dice que sus ids de fichero ya son estables y la base es de antes, los mensajes
+/// guardados llevan ids que ya no valen (en Telegram eran los de TDLib, que cambian al
+/// reiniciar: daban miniaturas de otros mensajes o «File not found»). Se quitan y se vuelven a
+/// pedir: los últimos al sincronizar y los demás al abrir cada chat.
+async fn renovar_ids_de_ficheros(viva: &CuentaViva, cuenta: &str) -> Result<(), NucleoError> {
+    const CLAVE: &str = "ids_ficheros_estables";
+    let valor = viva.cuenta.llamar(methods::GET_CAPABILITIES, Value::Null).await?;
+    let capacidades: Capabilities = serde_json::from_value(valor).map_err(ModuloError::from)?;
+    if !capacidades.stable_file_ids || viva.almacen().ajuste(CLAVE)?.is_some() {
+        return Ok(());
+    }
+    let mut almacen = viva.almacen();
+    let cuantos = almacen.vaciar_mensajes()?;
+    almacen.poner_ajuste(CLAVE, "1")?;
+    eprintln!("[nucleo] {cuenta}: {cuantos} mensajes con ids de fichero antiguos; se vuelven a pedir");
+    Ok(())
+}
+
 /// Al conectar: lista de chats y, de los que no tienen nada guardado, su historial reciente.
 async fn sincronizar(interno: Arc<Interno>, cuenta: String) {
     let resultado: Result<(), NucleoError> = async {
         let viva = interno.cuenta(&cuenta)?;
+        renovar_ids_de_ficheros(&viva, &cuenta).await?;
         let valor = viva.cuenta.llamar(methods::LIST_CHATS, Value::Null).await?;
         let chats: Vec<ChatSummary> = serde_json::from_value(valor).map_err(ModuloError::from)?;
         viva.almacen().guardar_chats(&chats)?;
