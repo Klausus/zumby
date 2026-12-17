@@ -107,6 +107,7 @@ pub fn contenido(c: &enums::MessageContent) -> MessageContent {
                 (Some(p), Some(t)) => Some(format!("{p} – {t}")),
                 (p, t) => t.or(p),
             },
+            caption: texto(&a.caption),
         },
         C::MessageDocument(d) => MessageContent::Document {
             file: MediaFile {

@@ -1,8 +1,10 @@
 //! Sonidos de la app: avisos, mensajes y zumbidos (cuál suena con cada cosa lo dice
 //! `sonidos.rs`) y las notas de voz.
 //!
-//! Las notas de voz (OGG Opus) se decodifican mientras suenan, paquete a paquete, con `ogg` +
-//! `opus-decoder` (Rust puro; viene de la prueba de la fase 0, §7). Suena una a la vez.
+//! Las notas de voz y los audios se decodifican mientras suenan. OGG Opus, paquete a paquete,
+//! con `ogg` + `opus-decoder` (Rust puro; viene de la prueba de la fase 0, §7), porque symphonia
+//! no lo decodifica; MP3, OGG Vorbis, FLAC, WAV, AIFF y M4A (AAC, ALAC), con rodio + symphonia.
+//! Suena uno a la vez.
 
 use std::cell::RefCell;
 use std::fs::File;
@@ -41,8 +43,9 @@ impl Sonido {
         Self { salida, nota: RefCell::new(None) }
     }
 
-    /// Reproduce, pausa o continúa la nota `clave` (el fichero `ruta`). Si suena otra, la para.
-    pub fn alternar_nota(&self, clave: &str, ruta: &Path) {
+    /// Reproduce, pausa o continúa la nota o el audio `clave` (el fichero `ruta`). Si suena
+    /// otro, lo para. `duracion` es la del mensaje, por si el fichero no la dice.
+    pub fn alternar_nota(&self, clave: &str, ruta: &Path, duracion: Option<Duration>) {
         let Some(salida) = &self.salida else { return };
         let mut nota = self.nota.borrow_mut();
         if let Some((actual, reproductor, _)) = nota.as_ref()
@@ -56,13 +59,13 @@ impl Sonido {
             }
             return;
         }
-        match NotaOpus::abrir(ruta) {
-            Ok(fuente) => {
+        match abrir_audio(ruta) {
+            Ok((fuente, del_fichero)) => {
                 let reproductor = rodio::Player::connect_new(salida.mixer());
                 reproductor.append(fuente);
-                *nota = Some((clave.to_string(), reproductor, duracion_opus(ruta)));
+                *nota = Some((clave.to_string(), reproductor, del_fichero.or(duracion)));
             }
-            Err(e) => eprintln!("[zumby] no se pudo abrir la nota de voz: {e}"),
+            Err(e) => eprintln!("[zumby] no se pudo abrir el audio {}: {e}", ruta.display()),
         }
     }
 
@@ -103,6 +106,32 @@ impl Sonido {
             Err(e) => eprintln!("[zumby] no se pudo decodificar un sonido: {e}"),
         }
     }
+}
+
+/// Abre un audio para que suene mientras se decodifica, con su duración si se sabe.
+fn abrir_audio(ruta: &Path) -> Result<(Box<dyn rodio::Source + Send>, Option<Duration>), String> {
+    if es_opus(ruta) {
+        return Ok((Box::new(NotaOpus::abrir(ruta)?), duracion_opus(ruta)));
+    }
+    let fichero = File::open(ruta).map_err(|e| e.to_string())?;
+    let decodificador = rodio::Decoder::try_from(fichero).map_err(|e| e.to_string())?;
+    let duracion = rodio::Source::total_duration(&decodificador);
+    Ok((Box::new(decodificador), duracion))
+}
+
+/// Si el fichero es un OGG con Opus dentro (las notas de voz, los `.opus`).
+pub(crate) fn es_opus(ruta: &Path) -> bool {
+    use std::io::Read;
+    let mut inicio = [0u8; 128];
+    let Ok(leidos) = File::open(ruta).and_then(|mut f| f.read(&mut inicio)) else { return false };
+    let inicio = &inicio[..leidos];
+    inicio.starts_with(b"OggS") && inicio.windows(8).any(|w| w == b"OpusHead")
+}
+
+/// Duración de un audio (para enviarlo): de la cabecera, sin decodificarlo entero. `None` si
+/// no se puede leer como audio.
+pub(crate) fn duracion_audio(ruta: &Path) -> Option<Duration> {
+    abrir_audio(ruta).ok()?.1
 }
 
 /// Duración de un OGG Opus sin decodificarlo: posición (granule) de la última página menos el
@@ -231,5 +260,54 @@ mod tests {
         let segundos = muestras as f32 / 48_000.0;
         let cabecera = duracion_opus(&ruta).unwrap().as_secs_f32();
         assert!((cabecera - segundos).abs() < 0.1, "cabecera {cabecera} s, decodificado {segundos} s");
+    }
+}
+
+#[cfg(test)]
+mod tests_formatos {
+    use super::*;
+
+    /// Un WAV de 1 s (16 bits, mono, 8 kHz) se abre con su duración y suena; la nota de voz
+    /// va por el decodificador de Opus.
+    #[test]
+    fn un_wav_se_abre_con_su_duracion() {
+        let ruta = std::env::temp_dir().join(format!("zumby-tono-{}.wav", std::process::id()));
+        let muestras: Vec<i16> = (0..8000).map(|i| ((i as f32 * 0.35).sin() * 8000.0) as i16).collect();
+        let mut wav = Vec::new();
+        let datos = (muestras.len() * 2) as u32;
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + datos).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&8000u32.to_le_bytes());
+        wav.extend_from_slice(&16000u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&datos.to_le_bytes());
+        for m in muestras {
+            wav.extend_from_slice(&m.to_le_bytes());
+        }
+        std::fs::write(&ruta, wav).unwrap();
+        assert!(!es_opus(&ruta));
+        assert_eq!(duracion_audio(&ruta), Some(Duration::from_secs(1)));
+        let (fuente, _) = abrir_audio(&ruta).unwrap();
+        assert!(fuente.count() >= 8000);
+        let _ = std::fs::remove_file(ruta);
+    }
+
+    /// Con `ZUMBY_AUDIOS_PRUEBA=carpeta` (tonos en varios formatos, hechos con ffmpeg): cada
+    /// uno se abre, da su duración y suena. Sin la variable no hace nada.
+    #[test]
+    fn formatos_de_audio() {
+        let Ok(carpeta) = std::env::var("ZUMBY_AUDIOS_PRUEBA") else { return };
+        for entrada in std::fs::read_dir(carpeta).unwrap() {
+            let ruta = entrada.unwrap().path();
+            let (fuente, duracion) = abrir_audio(&ruta).unwrap_or_else(|e| panic!("{}: {e}", ruta.display()));
+            assert!(duracion.is_some(), "{}", ruta.display());
+            assert!(fuente.take(4800).count() > 0, "{}", ruta.display());
+        }
     }
 }

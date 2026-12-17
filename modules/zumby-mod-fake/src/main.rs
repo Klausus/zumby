@@ -331,7 +331,7 @@ fn contenido_enviado(p: &zumby_protocol::SendMediaParams) -> Result<MessageConte
         MediaKind::Photo => MessageContent::Photo { file, caption },
         MediaKind::Video => MessageContent::Video { file, caption, duration: p.duration, round: false },
         MediaKind::Voice => MessageContent::Voice { file, duration: p.duration },
-        MediaKind::Audio => MessageContent::Audio { file, duration: p.duration, title: p.file_name.clone() },
+        MediaKind::Audio => MessageContent::Audio { file, duration: p.duration, title: p.file_name.clone(), caption },
         MediaKind::Document => MessageContent::Document { file, caption },
     })
 }

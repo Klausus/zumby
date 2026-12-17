@@ -781,14 +781,15 @@ impl App {
     }
 
     /// Reproduce o pausa una nota de voz. Si sonaba otra, se para y su fila vuelve al principio.
-    pub fn alternar_nota(&self, cuenta: &str, chat: &str, id: &str, ruta: &Path) {
+    pub fn alternar_nota(&self, cuenta: &str, chat: &str, id: &str, ruta: &Path, segundos: u32) {
         let clave = format!("{cuenta}\u{1f}{chat}\u{1f}{id}");
         if let Some(anterior) = self.nota.borrow().clone()
             && (anterior.0.as_str(), anterior.1.as_str(), anterior.2.as_str()) != (cuenta, chat, id)
         {
             self.pintar_nota(&anterior, false, 0.0);
         }
-        self.sonido.alternar_nota(&clave, ruta);
+        let duracion = (segundos > 0).then(|| Duration::from_secs(segundos.into()));
+        self.sonido.alternar_nota(&clave, ruta, duracion);
         *self.nota.borrow_mut() = Some((cuenta.into(), chat.into(), id.into()));
         self.actualizar_nota();
         self.reloj_nota.start(TimerMode::Repeated, Duration::from_millis(100), || {

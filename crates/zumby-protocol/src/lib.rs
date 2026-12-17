@@ -300,6 +300,8 @@ pub enum MessageContent {
         duration: u32,
         #[serde(default)]
         title: Option<String>,
+        #[serde(default)]
+        caption: FormattedText,
     },
     Document {
         file: MediaFile,
@@ -331,7 +333,13 @@ impl MessageContent {
             Self::Text { text } => &text.text,
             Self::Photo { caption, .. } | Self::Video { caption, .. } | Self::Document { caption, .. } => &caption.text,
             Self::Sticker { emoji, .. } => emoji.as_deref().unwrap_or(""),
-            Self::Audio { title, .. } => title.as_deref().unwrap_or(""),
+            Self::Audio { title, caption, .. } => {
+                if caption.text.is_empty() {
+                    title.as_deref().unwrap_or("")
+                } else {
+                    &caption.text
+                }
+            }
             Self::Voice { .. } => "",
             Self::Unsupported { description } => description,
         }

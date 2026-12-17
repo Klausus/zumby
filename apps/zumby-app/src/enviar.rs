@@ -43,6 +43,8 @@ struct Preparado {
     alto: Option<u32>,
     mime: Option<String>,
     miniatura: Option<Image>,
+    /// Duración de un audio.
+    segundos: u32,
 }
 
 #[derive(Default)]
@@ -91,7 +93,15 @@ impl Envio {
         if self.adjuntos.borrow().iter().any(|a| a.ruta == ruta) {
             return;
         }
-        let (tipo, mime) = clasificar(ruta, tamano);
+        let (mut tipo, mut mime) = clasificar(ruta, tamano);
+        // Un audio que no se puede leer (o de un formato raro) va como documento.
+        let mut segundos = 0;
+        if tipo == MediaKind::Audio {
+            match crate::sonido::duracion_audio(ruta) {
+                Some(d) => segundos = d.as_secs_f64().round() as u32,
+                None => (tipo, mime) = (MediaKind::Document, None),
+            }
+        }
         let (ancho, alto) = match tipo {
             MediaKind::Photo => image::image_dimensions(ruta).map_or((None, None), |(a, b)| (Some(a), Some(b))),
             _ => (None, None),
@@ -115,6 +125,7 @@ impl Envio {
             alto,
             mime,
             miniatura: None,
+            segundos,
         });
         self.limpiar_aviso(c);
         self.pintar(c);
@@ -153,7 +164,7 @@ impl Envio {
                 tipo: a.tipo,
                 origen: a.ruta,
                 pie,
-                duracion: 0,
+                duracion: a.segundos,
                 onda: None,
                 ancho: a.ancho,
                 alto: a.alto,
@@ -340,18 +351,33 @@ fn nota_lista(cuenta: &str, chat: &str, nota: Result<grabar::Nota, String>) {
 }
 
 /// Foto (JPEG, PNG o WebP de hasta 10 MB) o documento, y su tipo MIME si se sabe.
+/// Audios que Zumby sabe reproducir (y que se envían como audio).
+pub const EXTENSIONES_AUDIO: &[&str] = &["mp3", "m4a", "aac", "ogg", "oga", "opus", "flac", "wav", "aif", "aiff"];
+
 fn clasificar(ruta: &Path, tamano: u64) -> (MediaKind, Option<String>) {
     let extension = ruta.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let mime = match extension.as_str() {
+    let foto = match extension.as_str() {
         "jpg" | "jpeg" => Some("image/jpeg"),
         "png" => Some("image/png"),
         "webp" => Some("image/webp"),
         _ => None,
     };
-    match mime {
-        Some(m) if tamano <= MAXIMO_FOTO => (MediaKind::Photo, Some(m.into())),
-        _ => (MediaKind::Document, None),
+    if let Some(m) = foto
+        && tamano <= MAXIMO_FOTO
+    {
+        return (MediaKind::Photo, Some(m.into()));
     }
+    let audio = match extension.as_str() {
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
+        "wav" => "audio/wav",
+        "aif" | "aiff" => "audio/aiff",
+        _ => return (MediaKind::Document, None),
+    };
+    (MediaKind::Audio, Some(audio.into()))
 }
 
 fn id_miniatura(ruta: &Path) -> String {
@@ -389,6 +415,16 @@ mod tests {
         assert_eq!(foto("informe.pdf", 100_000), MediaKind::Document);
         assert_eq!(foto("sin-extension", 100), MediaKind::Document);
         assert_eq!(clasificar(Path::new("a.jpeg"), 1).1.as_deref(), Some("image/jpeg"));
+    }
+
+    #[test]
+    fn audios() {
+        let tipo = |nombre: &str| clasificar(Path::new(nombre), 5_000_000);
+        for nombre in ["canción.MP3", "podcast.m4a", "nota.ogg", "voz.opus", "disco.flac", "toma.wav"] {
+            assert_eq!(tipo(nombre).0, MediaKind::Audio, "{nombre}");
+        }
+        assert_eq!(tipo("canción.mp3").1.as_deref(), Some("audio/mpeg"));
+        assert_eq!(tipo("antiguo.wma").0, MediaKind::Document);
     }
 
     #[test]

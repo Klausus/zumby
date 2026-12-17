@@ -106,6 +106,8 @@ struct Medio {
     fichero: Fichero,
     /// Lo que se escribe si no hay imagen (el emoji de un sticker).
     alternativo: String,
+    /// Duración que dice el mensaje (notas de voz y audios), por si el fichero no la trae.
+    segundos: u32,
 }
 
 /// Para qué se espera una descarga.
@@ -115,6 +117,8 @@ enum Para {
     /// Abrir el fichero; en un vídeo, de esta forma (o la de los ajustes).
     Abrir(Option<ModoVideo>),
     Reproducir,
+    /// Abrir con la aplicación del sistema, sea lo que sea.
+    Sistema,
 }
 
 struct Animacion {
@@ -356,7 +360,15 @@ impl Conversacion {
         v.global::<Recursos>().set_vlc_disponible(video::vlc().is_some());
         v.on_abrir_como({
             let con = con.clone();
-            move |id, modo| con(&|c, app| c.abrir_medio_como(app, &id, ModoVideo::desde(&modo)))
+            move |id, modo| {
+                con(&|c, app| {
+                    if modo == "sistema" {
+                        c.abrir_con_sistema(app, &id);
+                    } else {
+                        c.abrir_medio_como(app, &id, ModoVideo::desde(&modo));
+                    }
+                })
+            }
         });
         v.on_cerrar_video({
             let con = con.clone();
@@ -935,7 +947,15 @@ impl Conversacion {
                     self.decodificar(app, &id, r.clone(), animable);
                 }
                 Para::Abrir(modo) => self.abrir_fichero(&id, r, modo),
-                Para::Reproducir => app.alternar_nota(&self.cuenta, &self.chat, &id, r),
+                Para::Sistema => {
+                    if let Err(e) = crate::abrir_con_sistema(r) {
+                        eprintln!("[zumby] no se pudo abrir {}: {e}", r.display());
+                    }
+                }
+                Para::Reproducir => {
+                    let segundos = self.medio(&id).map_or(0, |m| m.segundos);
+                    app.alternar_nota(&self.cuenta, &self.chat, &id, r, segundos);
+                }
             }
         }
     }
@@ -1078,6 +1098,19 @@ impl Conversacion {
         }
     }
 
+    /// Abre el fichero con la aplicación del sistema, sea del tipo que sea (el «Abrir» de un audio).
+    fn abrir_con_sistema(&self, app: &App, id: &str) {
+        let Some(medio) = self.medio(id) else { return };
+        match &medio.fichero.ruta {
+            Some(ruta) => {
+                if let Err(e) = crate::abrir_con_sistema(ruta) {
+                    eprintln!("[zumby] no se pudo abrir {}: {e}", ruta.display());
+                }
+            }
+            None => self.esperar(app, &medio.fichero.id, id, Para::Sistema),
+        }
+    }
+
     fn abrir_fichero(&self, id: &str, ruta: &Path, modo: Option<ModoVideo>) {
         if self.medio(id).is_some_and(|m| m.tipo == TipoMedio::Video) {
             self.abrir_video(ruta, modo.unwrap_or_else(video::modo_por_defecto));
@@ -1136,7 +1169,7 @@ impl Conversacion {
     fn reproducir(&self, app: &App, id: &str) {
         let Some(medio) = self.medio(id) else { return };
         match &medio.fichero.ruta {
-            Some(ruta) => app.alternar_nota(&self.cuenta, &self.chat, id, ruta),
+            Some(ruta) => app.alternar_nota(&self.cuenta, &self.chat, id, ruta, medio.segundos),
             None => self.esperar(app, &medio.fichero.id, id, Para::Reproducir),
         }
     }
@@ -1452,6 +1485,7 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
                 animable: false,
                 fichero: fichero(file),
                 alternativo: String::new(),
+                segundos: 0,
             };
             (TipoMensaje::Foto, medio)
         }
@@ -1467,6 +1501,7 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
                 animable: false,
                 fichero: fichero(file),
                 alternativo: String::new(),
+                segundos: 0,
             };
             (TipoMensaje::Video, medio)
         }
@@ -1479,7 +1514,14 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
             if imagen.is_none() {
                 datos.estado = alternativo.clone();
             }
-            let medio = Medio { tipo: TipoMedio::Sticker, imagen, animable: webp, fichero: fichero(file), alternativo };
+            let medio = Medio {
+                tipo: TipoMedio::Sticker,
+                imagen,
+                animable: webp,
+                fichero: fichero(file),
+                alternativo,
+                segundos: 0,
+            };
             (TipoMensaje::Sticker, medio)
         }
         MessageContent::Voice { file, duration } => {
@@ -1491,33 +1533,38 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
                 animable: false,
                 fichero: fichero(file),
                 alternativo: String::new(),
+                segundos: *duration,
             };
             (TipoMensaje::Voz, medio)
         }
-        MessageContent::Audio { file, duration, title } => {
+        MessageContent::Audio { file, duration, title, caption } => {
             datos.nombre = title.clone().or_else(|| file.file_name.clone()).unwrap_or_else(|| "Audio".into());
             datos.duracion = duracion(*duration);
+            datos.pie = pie(caption);
             let medio = Medio {
-                tipo: TipoMedio::Documento,
+                tipo: TipoMedio::Voz,
                 imagen: None,
                 animable: false,
                 fichero: fichero(file),
                 alternativo: String::new(),
+                segundos: *duration,
             };
-            (TipoMensaje::Documento, medio)
+            (TipoMensaje::Audio, medio)
         }
         MessageContent::Document { file, caption } => {
             datos.nombre = file.file_name.clone().unwrap_or_else(|| "Documento".into());
             datos.duracion = file.size.map(tamano).unwrap_or_default();
             datos.pie = pie(caption);
+            let audio = es_audio(file);
             let medio = Medio {
-                tipo: TipoMedio::Documento,
+                tipo: if audio { TipoMedio::Voz } else { TipoMedio::Documento },
                 imagen: None,
                 animable: false,
                 fichero: fichero(file),
                 alternativo: String::new(),
+                segundos: 0,
             };
-            (TipoMensaje::Documento, medio)
+            (if audio { TipoMensaje::Audio } else { TipoMensaje::Documento }, medio)
         }
         MessageContent::Text { .. } | MessageContent::Unsupported { .. } => {
             unreachable!("multimedia_de solo recibe multimedia")
@@ -1542,6 +1589,15 @@ fn encajar(f: &MediaFile, max_ancho: f32, max_alto: f32, defecto: (f32, f32)) ->
 fn duracion(segundos: u32) -> String {
     let (h, m, s) = (segundos / 3600, segundos / 60 % 60, segundos % 60);
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+/// Si un documento es un audio que se puede reproducir (por su tipo o su extensión).
+fn es_audio(file: &MediaFile) -> bool {
+    let mime = file.mime.as_deref().unwrap_or("");
+    let nombre = file.file_name.as_deref().or(file.path.as_deref()).unwrap_or("");
+    let extension = Path::new(nombre).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    (mime.starts_with("audio/") && mime != "audio/midi")
+        || crate::enviar::EXTENSIONES_AUDIO.contains(&extension.as_str())
 }
 
 /// "340 KB", "2,4 MB".

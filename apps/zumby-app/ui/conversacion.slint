@@ -13,7 +13,7 @@ export { FilaLite, PestanaLite }
 
 // texto: mensaje normal. sistema: línea de color (zumbidos). aviso: gris en cursiva
 // (mensaje borrado, contenido que aún no se puede mostrar). El resto, multimedia.
-export enum TipoMensaje { texto, sistema, aviso, foto, sticker, video, voz, documento }
+export enum TipoMensaje { texto, sistema, aviso, foto, sticker, video, voz, audio, documento }
 
 export struct Mensaje {
     autor: string,
@@ -337,7 +337,107 @@ component NotaVoz inherits Rectangle {
     }
 }
 
-// Documento o audio: tarjeta con el nombre; al pulsar se abre con la aplicación del sistema.
+// Audio (MP3, OGG, FLAC, WAV, M4A…): se reproduce aquí, como las notas de voz, con su nombre y
+// una barra de progreso. «Abrir» lo abre con la aplicación del sistema.
+component TarjetaAudio inherits Rectangle {
+    in property <Mensaje> mensaje;
+    callback reproducir();
+    callback abrir();
+    width: 320px;
+    height: 54px;
+    border-radius: 8px;
+    background: #eef5fd;
+    border-color: #c9d8ec;
+    border-width: 1px;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 10px;
+        Rectangle {
+            width: 32px;
+            height: 32px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 16px;
+            background: zona.has-hover ? #1a5fb5 : #1f6fd1;
+            if !root.mensaje.sonando: Path {
+                width: 11px;
+                height: 13px;
+                x: 12px;
+                y: 9.5px;
+                fill: #ffffff;
+                commands: "M 0 0 L 11 6.5 L 0 13 Z";
+            }
+            if root.mensaje.sonando: Path {
+                width: 11px;
+                height: 13px;
+                x: 10.5px;
+                y: 9.5px;
+                fill: #ffffff;
+                commands: "M 0 0 L 4 0 L 4 13 L 0 13 Z M 7 0 L 11 0 L 11 13 L 7 13 Z";
+            }
+            zona := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.reproducir();
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 5px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "🎵 " + root.mensaje.nombre-fichero;
+                    color: #16406f;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+
+                abrir := Text {
+                    text: "Abrir";
+                    color: zona-abrir.has-hover ? #1a5fb5 : #1f6fd1;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    zona-abrir := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.abrir();
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle {
+                    height: 4px;
+                    y: (parent.height - self.height) / 2;
+                    horizontal-stretch: 1;
+                    border-radius: 2px;
+                    background: #c9d8ec;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * root.mensaje.progreso;
+                        height: parent.height;
+                        border-radius: 2px;
+                        background: #1f6fd1;
+                    }
+                }
+
+                Text {
+                    text: root.mensaje.estado-medio != "" ? root.mensaje.estado-medio : root.mensaje.duracion;
+                    color: #4f5f73;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+// Documento: tarjeta con el nombre; al pulsar se abre con la aplicación del sistema.
 component Documento inherits Rectangle {
     in property <Mensaje> mensaje;
     callback clicked();
@@ -497,6 +597,21 @@ component FilaMensaje inherits VerticalLayout {
             mensaje: root.mensaje;
             clicked => {
                 root.reproducir(root.mensaje.id);
+            }
+        }
+    }
+
+    if root.mensaje.tipo == TipoMensaje.audio: HorizontalLayout {
+        padding-left: 12px;
+        padding-top: 2px;
+        alignment: start;
+        TarjetaAudio {
+            mensaje: root.mensaje;
+            reproducir => {
+                root.reproducir(root.mensaje.id);
+            }
+            abrir => {
+                root.abrir-como(root.mensaje.id, "sistema");
             }
         }
     }
