@@ -198,6 +198,9 @@ pub struct Capabilities {
     /// Los `MediaFile.id` siguen valiendo tras reiniciar el módulo (se pueden guardar). Si un
     /// módulo empieza a declararlo, el core vuelve a pedir los mensajes guardados con ids viejos.
     pub stable_file_ids: bool,
+    /// Versión de cómo el módulo convierte los mensajes. Cuando sube, el core vuelve a pedir
+    /// los mensajes guardados (para que tengan lo que se convierte de nuevo).
+    pub message_format: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,6 +293,10 @@ pub enum MessageContent {
         /// Videomensaje circular.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         round: bool,
+        /// Animación (un GIF convertido a vídeo, sin sonido): se reproduce sola en la
+        /// conversación, como un sticker animado.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        animation: bool,
     },
     /// Nota de voz (OGG Opus).
     Voice {

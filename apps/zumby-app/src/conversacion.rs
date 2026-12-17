@@ -30,6 +30,7 @@ use zumby_core::zumbido::es_zumbido;
 
 use crate::sonidos::Evento;
 
+use crate::animacion;
 use crate::markdown::a_markdown;
 use crate::medios::{Decodificada, Peticion};
 use crate::video::{self, ModoVideo};
@@ -82,6 +83,8 @@ struct InfoFila {
 enum TipoMedio {
     Foto,
     Sticker,
+    /// GIF o animación MP4: se reproduce sola, como un sticker.
+    Animacion,
     Video,
     Voz,
     Documento,
@@ -100,8 +103,8 @@ struct Medio {
     tipo: TipoMedio,
     /// Lo que se dibuja en el hueco (la foto, el sticker o la miniatura del vídeo).
     imagen: Option<Fichero>,
-    /// Si la imagen es un sticker WebP, que puede ser animado.
-    animable: bool,
+    /// Lo que se anima en el hueco (sticker WebP, GIF o animación MP4), `animacion.rs`.
+    animacion: Option<Fichero>,
     /// El fichero entero: lo que se abre o se reproduce.
     fichero: Fichero,
     /// Lo que se escribe si no hay imagen (el emoji de un sticker).
@@ -119,12 +122,8 @@ enum Para {
     Reproducir,
     /// Abrir con la aplicación del sistema, sea lo que sea.
     Sistema,
-}
-
-struct Animacion {
-    fotogramas: Vec<Image>,
-    indice: usize,
-    vueltas: u32,
+    /// Animarlo en su hueco.
+    Animar,
 }
 
 pub struct Conversacion {
@@ -150,8 +149,8 @@ pub struct Conversacion {
     pedidas: RefCell<HashSet<String>>,
     /// Descargas en espera: fichero → (mensaje, para qué).
     pendientes: RefCell<HashMap<String, Vec<(String, Para)>>>,
-    animaciones: RefCell<HashMap<String, Animacion>>,
-    reloj_animaciones: Rc<Timer>,
+    /// Las que se están animando (al soltarlas, paran).
+    animaciones: RefCell<HashMap<String, animacion::Reproduccion>>,
     /// Orden en que se decodificaron y lo que ocupa cada una (bytes), para el límite.
     memoria_imagenes: RefCell<std::collections::VecDeque<(String, usize)>>,
     /// El vídeo dentro del chat.
@@ -247,7 +246,6 @@ impl Conversacion {
             pedidas: RefCell::default(),
             pendientes: RefCell::default(),
             animaciones: RefCell::default(),
-            reloj_animaciones: Rc::default(),
             memoria_imagenes: RefCell::default(),
             video: Rc::default(),
             envio: Default::default(),
@@ -282,7 +280,7 @@ impl Conversacion {
         self.guardar_borrador(app);
         self.cerrar_video();
         self.escribiendo.stop();
-        self.reloj_animaciones.stop();
+        self.animaciones.borrow_mut().clear();
     }
 
     /// Distancia desde el final de la lista hasta lo que se ve (para volver al mismo sitio).
@@ -850,7 +848,8 @@ impl Conversacion {
             solo_emojis,
             editado: m.edit_date.is_some() && !g.borrado,
             id: m.id.as_str().into(),
-            necesita_medio: info.medio.as_ref().is_some_and(|m| m.imagen.is_some()) && imagen.is_none(),
+            necesita_medio: info.medio.as_ref().is_some_and(|m| m.imagen.is_some() || m.animacion.is_some())
+                && imagen.is_none(),
             hay_imagen: imagen.is_some(),
             imagen: imagen.unwrap_or_default(),
             ancho_medio: multimedia.ancho,
@@ -889,10 +888,19 @@ impl Conversacion {
             return;
         }
         let Some(medio) = self.medio(id) else { return };
-        let Some(imagen) = medio.imagen else { return };
-        match imagen.ruta {
-            Some(ruta) => self.decodificar(app, id, ruta, medio.animable),
-            None => self.esperar(app, &imagen.id, id, Para::Imagen),
+        // La imagen fija (la miniatura) mientras llega lo que se anima.
+        if let Some(imagen) = medio.imagen {
+            match imagen.ruta {
+                Some(ruta) => self.decodificar(app, id, ruta),
+                None => self.esperar(app, &imagen.id, id, Para::Imagen),
+            }
+        }
+        // Al verse por primera vez se anima sola (§5).
+        if let Some(anima) = medio.animacion {
+            match anima.ruta {
+                Some(ruta) => self.empezar_animacion(id, ruta, vueltas_sticker()),
+                None => self.esperar(app, &anima.id, id, Para::Animar),
+            }
         }
     }
 
@@ -903,20 +911,93 @@ impl Conversacion {
             lista.push((id.to_string(), para));
         }
         drop(pendientes);
-        if para != Para::Imagen {
+        if !matches!(para, Para::Imagen | Para::Animar) {
             self.cambiar_fila(id, |f| f.estado_medio = "Descargando…".into());
         }
         app.nucleo.descargar(&self.cuenta, fichero);
     }
 
-    fn decodificar(&self, app: &App, id: &str, ruta: PathBuf, animable: bool) {
-        // El lado mayor del hueco, en píxeles de la pantalla.
+    /// El lado mayor del hueco del mensaje, en píxeles de la pantalla.
+    fn lado(&self, id: &str) -> u32 {
         let fila = self.filas.borrow().iter().position(|f| f.id == id).and_then(|i| self.modelo.row_data(i));
         let lado = fila.map_or(320.0, |f| f.ancho_medio.max(f.alto_medio));
-        let lado = (lado * self.ventana.window().scale_factor()).ceil() as u32;
-        let peticion =
-            Peticion { cuenta: self.cuenta.clone(), chat: self.chat.clone(), id: id.into(), ruta, lado, animable };
+        (lado * self.ventana.window().scale_factor()).ceil() as u32
+    }
+
+    fn decodificar(&self, app: &App, id: &str, ruta: PathBuf) {
+        let lado = self.lado(id);
+        let peticion = Peticion { cuenta: self.cuenta.clone(), chat: self.chat.clone(), id: id.into(), ruta, lado };
         let _ = app.imagenes.send(peticion);
+    }
+
+    /// Empieza a animar el mensaje `id` (sustituye a la que hubiera). Los fotogramas llegan a
+    /// [`Conversacion::evento_animacion`].
+    fn empezar_animacion(&self, id: &str, ruta: PathBuf, vueltas: u32) {
+        if self.ventana.window().is_minimized() {
+            return;
+        }
+        let (cuenta, chat, ident) = (self.cuenta.clone(), self.chat.clone(), id.to_string());
+        let reproduccion = animacion::reproducir(ruta, self.lado(id), vueltas, move |evento| {
+            let (cuenta, chat, id) = (cuenta.clone(), chat.clone(), ident.clone());
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(app) = crate::APP.with(|a| a.borrow().clone()) {
+                    app.evento_animacion(&cuenta, &chat, &id, evento);
+                }
+            });
+        });
+        self.animaciones.borrow_mut().insert(id.to_string(), reproduccion);
+    }
+
+    /// Un fotograma de una animación, o su final.
+    pub fn evento_animacion(&self, id: &str, evento: animacion::Evento) {
+        if !self.animaciones.borrow().contains_key(id) {
+            return; // Ya se paró: lo que quedaba en camino no se pinta.
+        }
+        match evento {
+            animacion::Evento::Fotograma(buffer) => {
+                // Minimizada no se dibuja nada (§5): se para; al volver, con el ratón otra vez.
+                if self.ventana.window().is_minimized() {
+                    self.animaciones.borrow_mut().remove(id);
+                }
+                let imagen = Image::from_rgba8(buffer);
+                self.cambiar_fila(id, |f| {
+                    f.imagen = imagen;
+                    f.hay_imagen = true;
+                    f.necesita_medio = false;
+                    f.estado_medio = SharedString::new();
+                });
+            }
+            animacion::Evento::Fin(primero) => {
+                self.animaciones.borrow_mut().remove(id);
+                match primero {
+                    // Se queda en el primer fotograma, que cuenta para el límite de memoria.
+                    Some(buffer) => {
+                        let bytes = buffer.as_bytes().len();
+                        let imagen = Image::from_rgba8(buffer);
+                        self.imagenes.borrow_mut().insert(id.to_string(), imagen.clone());
+                        self.cambiar_fila(id, |f| {
+                            f.imagen = imagen;
+                            f.hay_imagen = true;
+                        });
+                        let mut memoria = self.memoria_imagenes.borrow_mut();
+                        memoria.retain(|(i, _)| i != id);
+                        memoria.push_back((id.to_string(), bytes));
+                        drop(memoria);
+                        self.respetar_limite();
+                    }
+                    // No se pudo: el emoji del sticker o un aviso, si no hay ni miniatura.
+                    None => {
+                        let alternativo = self.medio(id).map(|m| m.alternativo).filter(|a| !a.is_empty());
+                        let estado = alternativo.unwrap_or_else(|| "No se puede mostrar".into());
+                        self.cambiar_fila(id, |f| {
+                            if !f.hay_imagen {
+                                f.estado_medio = estado.into();
+                            }
+                        });
+                    }
+                }
+            }
+        }
     }
 
     /// Ha terminado una descarga de esta cuenta. Si no era de esta ventana, no hace nada.
@@ -926,7 +1007,7 @@ impl Conversacion {
         if let Ok(r) = ruta {
             for f in self.filas.borrow_mut().iter_mut() {
                 let Some(m) = f.medio.as_mut() else { continue };
-                for fich in m.imagen.iter_mut().chain(std::iter::once(&mut m.fichero)) {
+                for fich in m.imagen.iter_mut().chain(m.animacion.iter_mut()).chain(std::iter::once(&mut m.fichero)) {
                     if fich.id == fichero {
                         fich.ruta = Some(r.clone());
                     }
@@ -938,14 +1019,12 @@ impl Conversacion {
                 self.cambiar_fila(&id, |f| f.estado_medio = "No se pudo descargar".into());
                 continue;
             };
-            if para != Para::Imagen {
+            if !matches!(para, Para::Imagen | Para::Animar) {
                 self.cambiar_fila(&id, |f| f.estado_medio = SharedString::new());
             }
             match para {
-                Para::Imagen => {
-                    let animable = self.medio(&id).is_some_and(|m| m.animable);
-                    self.decodificar(app, &id, r.clone(), animable);
-                }
+                Para::Imagen => self.decodificar(app, &id, r.clone()),
+                Para::Animar => self.empezar_animacion(&id, r.clone(), vueltas_sticker()),
                 Para::Abrir(modo) => self.abrir_fichero(&id, r, modo),
                 Para::Sistema => {
                     if let Err(e) = crate::abrir_con_sistema(r) {
@@ -976,22 +1055,13 @@ impl Conversacion {
             });
             return;
         };
-        let bytes = match &imagen {
-            Decodificada::Fija(b) => b.as_bytes().len(),
-            Decodificada::Animada { fotogramas, .. } => fotogramas.iter().map(|f| f.as_bytes().len()).sum(),
-        };
-        let primera = match imagen {
-            Decodificada::Fija(b) => Image::from_rgba8(b),
-            Decodificada::Animada { fotogramas, retardo } => {
-                let fotogramas: Vec<Image> = fotogramas.into_iter().map(Image::from_rgba8).collect();
-                let primera = fotogramas[0].clone();
-                self.animaciones
-                    .borrow_mut()
-                    .insert(id.to_string(), Animacion { fotogramas, indice: 0, vueltas: vueltas_sticker() });
-                self.arrancar_animaciones(retardo);
-                primera
-            }
-        };
+        let Decodificada::Fija(buffer) = imagen;
+        let bytes = buffer.as_bytes().len();
+        let primera = Image::from_rgba8(buffer);
+        // Si ya se está animando, la miniatura no pisa los fotogramas.
+        if self.animaciones.borrow().contains_key(id) {
+            return;
+        }
         self.imagenes.borrow_mut().insert(id.to_string(), primera.clone());
         self.cambiar_fila(id, |f| {
             f.imagen = primera;
@@ -1024,60 +1094,31 @@ impl Conversacion {
         }
     }
 
-    /// El ratón pasa por un sticker animado parado: otras 3 vueltas.
-    fn animar(self: &Rc<Self>, id: &str) {
-        let mut animaciones = self.animaciones.borrow_mut();
-        let Some(a) = animaciones.get_mut(id) else { return };
-        if a.vueltas == 0 {
-            a.vueltas = vueltas_sticker();
-            drop(animaciones);
-            self.arrancar_animaciones(Duration::from_millis(40));
-        }
-    }
-
-    /// Cambia el ajuste «Animar los stickers siempre» con la ventana abierta.
-    pub fn stickers_siempre(&self, siempre: bool) {
-        for a in self.animaciones.borrow_mut().values_mut() {
-            a.vueltas = if siempre { u32::MAX } else { a.vueltas.min(1) };
-        }
-        if siempre {
-            self.arrancar_animaciones(Duration::from_millis(40));
-        }
-    }
-
-    fn arrancar_animaciones(&self, retardo: Duration) {
-        if self.reloj_animaciones.running() {
+    /// El ratón pasa por una animación parada (o se pulsa): otras 3 vueltas.
+    fn animar(&self, id: &str) {
+        if self.animaciones.borrow().contains_key(id) {
             return;
         }
-        let ventana = self.ventana.as_weak();
-        let reloj = Rc::downgrade(&self.reloj_animaciones);
-        let (cuenta, chat) = (self.cuenta.clone(), self.chat.clone());
-        self.reloj_animaciones.start(TimerMode::Repeated, retardo, move || {
-            let Some(app) = crate::APP.with(|a| a.borrow().clone()) else { return };
-            let c = app.conversaciones.borrow().get(&(cuenta.clone(), chat.clone())).cloned();
-            let (Some(c), Some(_v)) = (c, ventana.upgrade()) else { return };
-            // Con la ventana minimizada no se dibuja nada (§5).
-            if c.ventana.window().is_minimized() {
-                return;
+        if let Some(ruta) = self.medio(id).and_then(|m| m.animacion).and_then(|a| a.ruta) {
+            self.empezar_animacion(id, ruta, vueltas_sticker());
+        }
+    }
+
+    /// Cambia el ajuste «Animar los stickers siempre» con la ventana abierta: las que ya se han
+    /// visto empiezan (sin fin) o, al quitarlo, terminan la vuelta que dan.
+    pub fn stickers_siempre(&self, siempre: bool) {
+        let animables: Vec<(String, PathBuf)> = self
+            .filas
+            .borrow()
+            .iter()
+            .filter_map(|f| Some((f.id.clone(), f.medio.as_ref()?.animacion.as_ref()?.ruta.clone()?)))
+            .collect();
+        for (id, ruta) in animables {
+            let animandose = self.animaciones.borrow().contains_key(&id);
+            if siempre || animandose {
+                self.empezar_animacion(&id, ruta, if siempre { u32::MAX } else { 1 });
             }
-            let mut cambios = Vec::new();
-            let mut activas = false;
-            for (id, a) in c.animaciones.borrow_mut().iter_mut().filter(|(_, a)| a.vueltas > 0) {
-                a.indice += 1;
-                if a.indice >= a.fotogramas.len() {
-                    a.indice = 0;
-                    a.vueltas -= 1;
-                }
-                activas |= a.vueltas > 0;
-                cambios.push((id.clone(), a.fotogramas[a.indice].clone()));
-            }
-            for (id, imagen) in cambios {
-                c.cambiar_fila(&id, |f| f.imagen = imagen);
-            }
-            if !activas && let Some(r) = reloj.upgrade() {
-                r.stop();
-            }
-        });
+        }
     }
 
     /// Pulsar una foto, un vídeo o un documento: se descarga entero (si falta) y se abre.
@@ -1089,7 +1130,10 @@ impl Conversacion {
     fn abrir_medio_como(&self, app: &App, id: &str, modo: Option<ModoVideo>) {
         let Some(medio) = self.medio(id) else { return };
         match medio.tipo {
-            TipoMedio::Sticker => {}
+            // Pulsar un sticker o una animación la vuelve a animar (§5); con el menú del clic
+            // derecho, una animación se abre como un vídeo.
+            TipoMedio::Sticker => self.animar(id),
+            TipoMedio::Animacion if modo.is_none() => self.animar(id),
             TipoMedio::Voz => self.reproducir(app, id),
             _ => match &medio.fichero.ruta {
                 Some(ruta) => self.abrir_fichero(id, ruta, modo),
@@ -1112,7 +1156,10 @@ impl Conversacion {
     }
 
     fn abrir_fichero(&self, id: &str, ruta: &Path, modo: Option<ModoVideo>) {
-        if self.medio(id).is_some_and(|m| m.tipo == TipoMedio::Video) {
+        let video = self.medio(id).is_some_and(|m| {
+            m.tipo == TipoMedio::Video || (m.tipo == TipoMedio::Animacion && crate::fotograma::es_video(ruta))
+        });
+        if video {
             self.abrir_video(ruta, modo.unwrap_or_else(video::modo_por_defecto));
         } else if let Err(e) = crate::abrir_con_sistema(ruta) {
             eprintln!("[zumby] no se pudo abrir {}: {e}", ruta.display());
@@ -1457,6 +1504,10 @@ struct Multimedia {
     nombre: String,
 }
 
+/// Animaciones (GIF, MP4 sin sonido): hasta este tamaño se descargan y se animan en su hueco;
+/// más grandes, se tratan como un vídeo.
+const MAX_ANIMACION: u64 = 20 << 20;
+
 /// Vídeos sin miniatura: hasta este tamaño se descargan para sacar un fotograma.
 const MAX_VIDEO_PARA_MINIATURA: u64 = 20 << 20;
 
@@ -1485,14 +1536,30 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
             let medio = Medio {
                 tipo: TipoMedio::Foto,
                 imagen: Some(fichero(file)),
-                animable: false,
+                animacion: None,
                 fichero: fichero(file),
                 alternativo: String::new(),
                 segundos: 0,
             };
             (TipoMensaje::Foto, medio)
         }
-        MessageContent::Video { file, caption, duration, round } => {
+        // Una animación (GIF de Telegram) se anima en su hueco si pesa poco; si no, es un vídeo.
+        MessageContent::Video { file, caption, animation: true, .. }
+            if file.size.is_none_or(|t| t <= MAX_ANIMACION) =>
+        {
+            (datos.ancho, datos.alto) = encajar(file, 320.0, 260.0, (256.0, 144.0));
+            datos.pie = pie(caption);
+            let medio = Medio {
+                tipo: TipoMedio::Animacion,
+                imagen: miniatura(file),
+                animacion: Some(fichero(file)),
+                fichero: fichero(file),
+                alternativo: String::new(),
+                segundos: 0,
+            };
+            (TipoMensaje::Animacion, medio)
+        }
+        MessageContent::Video { file, caption, duration, round, .. } => {
             (datos.ancho, datos.alto) =
                 if *round { (200.0, 200.0) } else { encajar(file, 320.0, 260.0, (256.0, 144.0)) };
             datos.redondo = *round;
@@ -1503,7 +1570,7 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
             let medio = Medio {
                 tipo: TipoMedio::Video,
                 imagen: miniatura(file).or_else(|| pequeno.then(|| fichero(file))),
-                animable: false,
+                animacion: None,
                 fichero: fichero(file),
                 alternativo: String::new(),
                 segundos: 0,
@@ -1513,16 +1580,16 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
         MessageContent::Sticker { file, emoji } => {
             (datos.ancho, datos.alto) = encajar(file, 140.0, 140.0, (140.0, 140.0));
             let alternativo = emoji.clone().unwrap_or_else(|| "🏷️".into());
-            // WebP se dibuja (y se anima); de TGS y WebM, de momento, la imagen fija.
+            // WebP se anima (o se ve, si es fijo); de TGS y WebM, de momento, la imagen fija.
             let webp = matches!(file.mime.as_deref(), None | Some("image/webp"));
-            let imagen = if webp { Some(fichero(file)) } else { miniatura(file) };
-            if imagen.is_none() {
+            let imagen = if webp { None } else { miniatura(file) };
+            if !webp && imagen.is_none() {
                 datos.estado = alternativo.clone();
             }
             let medio = Medio {
                 tipo: TipoMedio::Sticker,
                 imagen,
-                animable: webp,
+                animacion: webp.then(|| fichero(file)),
                 fichero: fichero(file),
                 alternativo,
                 segundos: 0,
@@ -1535,7 +1602,7 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
             let medio = Medio {
                 tipo: TipoMedio::Voz,
                 imagen: None,
-                animable: false,
+                animacion: None,
                 fichero: fichero(file),
                 alternativo: String::new(),
                 segundos: *duration,
@@ -1549,7 +1616,7 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
             let medio = Medio {
                 tipo: TipoMedio::Voz,
                 imagen: None,
-                animable: false,
+                animacion: None,
                 fichero: fichero(file),
                 alternativo: String::new(),
                 segundos: *duration,
@@ -1560,11 +1627,26 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
             datos.nombre = file.file_name.clone().unwrap_or_else(|| "Documento".into());
             datos.duracion = file.size.map(tamano).unwrap_or_default();
             datos.pie = pie(caption);
+            // Un GIF que llega como fichero se anima como los demás.
+            if es_gif(file) && file.size.is_none_or(|t| t <= MAX_ANIMACION) {
+                (datos.ancho, datos.alto) = encajar(file, 320.0, 260.0, (240.0, 180.0));
+                datos.nombre = String::new();
+                datos.duracion = String::new();
+                let medio = Medio {
+                    tipo: TipoMedio::Animacion,
+                    imagen: None,
+                    animacion: Some(fichero(file)),
+                    fichero: fichero(file),
+                    alternativo: String::new(),
+                    segundos: 0,
+                };
+                return (TipoMensaje::Animacion, medio, datos);
+            }
             let audio = es_audio(file);
             let medio = Medio {
                 tipo: if audio { TipoMedio::Voz } else { TipoMedio::Documento },
                 imagen: None,
-                animable: false,
+                animacion: None,
                 fichero: fichero(file),
                 alternativo: String::new(),
                 segundos: 0,
@@ -1594,6 +1676,12 @@ fn encajar(f: &MediaFile, max_ancho: f32, max_alto: f32, defecto: (f32, f32)) ->
 fn duracion(segundos: u32) -> String {
     let (h, m, s) = (segundos / 3600, segundos / 60 % 60, segundos % 60);
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+/// Si un documento es un GIF (por su tipo o su extensión).
+fn es_gif(file: &MediaFile) -> bool {
+    let nombre = file.file_name.as_deref().or(file.path.as_deref()).unwrap_or("");
+    file.mime.as_deref() == Some("image/gif") || nombre.to_lowercase().ends_with(".gif")
 }
 
 /// Si un documento es un audio que se puede reproducir (por su tipo o su extensión).
@@ -1631,6 +1719,7 @@ fn onda(valores: Option<&[u8]>) -> Vec<i32> {
 pub fn descripcion(contenido: &MessageContent) -> String {
     let (icono, nombre) = match contenido {
         MessageContent::Photo { .. } => ("📷", "Foto"),
+        MessageContent::Video { animation: true, .. } => ("🎞️", "GIF"),
         MessageContent::Video { .. } => ("🎬", "Vídeo"),
         MessageContent::Voice { .. } => ("🎤", "Nota de voz"),
         MessageContent::Audio { .. } => ("🎵", "Audio"),

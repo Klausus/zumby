@@ -113,7 +113,6 @@ impl Envio {
                 id: id_miniatura(ruta),
                 ruta: ruta.to_path_buf(),
                 lado: LADO_MINIATURA,
-                animable: false,
             });
         }
         self.adjuntos.borrow_mut().push(Preparado {

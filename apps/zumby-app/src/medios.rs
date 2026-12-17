@@ -2,24 +2,14 @@
 //! aparecer en pantalla).
 //!
 //! Cada imagen se reduce al tamaño en que se muestra (por la escala de la pantalla): una foto de
-//! 1280 px se queda en lo que ocupa su hueco, no en 6 MB de píxeles. Los stickers WebP animados
-//! se decodifican con todos sus fotogramas (también reducidos). De un vídeo (MP4/MOV) se saca
-//! un fotograma (`fotograma.rs`).
+//! 1280 px se queda en lo que ocupa su hueco, no en 6 MB de píxeles. De un vídeo (MP4/MOV) se
+//! saca un fotograma (`fotograma.rs`). Lo que se anima (stickers, GIF) va en `animacion.rs`.
 
-use std::fs::File;
-use std::io::BufReader;
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::time::Duration;
 
-use image::codecs::webp::WebPDecoder;
-use image::{AnimationDecoder, DynamicImage, RgbaImage};
+use image::{DynamicImage, RgbaImage};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
-
-/// Máximo de fotogramas que se guardan de una animación, y de memoria entre todos ellos: un
-/// sticker de 280×280 px ocupa 300 KB por fotograma.
-const MAX_FOTOGRAMAS: usize = 150;
-const MAX_BYTES_ANIMACION: usize = 12 << 20;
 
 pub struct Peticion {
     pub cuenta: String,
@@ -29,13 +19,10 @@ pub struct Peticion {
     pub ruta: PathBuf,
     /// Lado máximo en píxeles físicos.
     pub lado: u32,
-    /// Si es un sticker WebP, se miran sus fotogramas.
-    pub animable: bool,
 }
 
 pub enum Decodificada {
     Fija(SharedPixelBuffer<Rgba8Pixel>),
-    Animada { fotogramas: Vec<SharedPixelBuffer<Rgba8Pixel>>, retardo: Duration },
 }
 
 /// Lanza el hilo. Cada resultado se entrega en el hilo de la interfaz a `App::imagen_lista`.
@@ -66,31 +53,6 @@ fn decodificar(p: &Peticion, fotogramas: &std::path::Path) -> Result<Decodificad
     if crate::fotograma::es_video(&p.ruta) {
         let imagen = crate::fotograma::miniatura(&p.ruta, p.lado, fotogramas)?;
         return Ok(Decodificada::Fija(a_buffer(&reducir(DynamicImage::ImageRgba8(imagen), p.lado))));
-    }
-    // Si un sticker no resulta ser WebP, se lee como imagen normal (adivinando el formato).
-    if p.animable
-        && let Ok(decodificador) = WebPDecoder::new(BufReader::new(File::open(&p.ruta)?))
-        && decodificador.has_animation()
-    {
-        let mut fotogramas = Vec::new();
-        let mut retardo = Duration::from_millis(50);
-        let mut bytes = 0;
-        for fotograma in decodificador.into_frames().take(MAX_FOTOGRAMAS) {
-            if bytes > MAX_BYTES_ANIMACION {
-                break;
-            }
-            let fotograma = fotograma?;
-            let (num, den) = fotograma.delay().numer_denom_ms();
-            if den != 0 && num != 0 {
-                retardo = Duration::from_millis(u64::from(num / den).max(16));
-            }
-            let buffer = a_buffer(&reducir(DynamicImage::ImageRgba8(fotograma.into_buffer()), p.lado));
-            bytes += buffer.as_bytes().len();
-            fotogramas.push(buffer);
-        }
-        if !fotogramas.is_empty() {
-            return Ok(Decodificada::Animada { fotogramas, retardo });
-        }
     }
     let imagen = image::ImageReader::open(&p.ruta)?.with_guessed_format()?.decode()?;
     Ok(Decodificada::Fija(a_buffer(&reducir(imagen, p.lado))))

@@ -496,6 +496,7 @@ fn vista_previa(contenido: &MessageContent) -> String {
     let etiqueta = match contenido {
         MessageContent::Text { .. } | MessageContent::Unsupported { .. } => None,
         MessageContent::Photo { .. } => Some("📷 Foto"),
+        MessageContent::Video { animation: true, .. } => Some("GIF"),
         MessageContent::Video { .. } => Some("🎬 Vídeo"),
         MessageContent::Voice { .. } => Some("🎤 Nota de voz"),
         MessageContent::Audio { .. } => Some("🎵 Audio"),

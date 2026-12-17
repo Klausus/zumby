@@ -13,7 +13,7 @@ export { FilaLite, PestanaLite }
 
 // texto: mensaje normal. sistema: línea de color (zumbidos). aviso: gris en cursiva
 // (mensaje borrado, contenido que aún no se puede mostrar). El resto, multimedia.
-export enum TipoMensaje { texto, sistema, aviso, foto, sticker, video, voz, audio, documento }
+export enum TipoMensaje { texto, sistema, aviso, foto, sticker, animacion, video, voz, audio, documento }
 
 export struct Mensaje {
     autor: string,
@@ -208,18 +208,21 @@ component BotonPlay inherits Rectangle {
     }
 }
 
-// Foto, sticker o miniatura de vídeo en su hueco.
+// Foto, sticker, animación (GIF) o miniatura de vídeo en su hueco.
 component MedioImagen inherits Rectangle {
     in property <Mensaje> mensaje;
     callback abrir();
     callback abrir-como(string);
     callback encima();
     property <bool> sticker: root.mensaje.tipo == TipoMensaje.sticker;
+    property <bool> animacion: root.mensaje.tipo == TipoMensaje.animacion;
+    // Lo oscuro de un vídeo o una animación mientras no hay imagen.
+    property <bool> oscuro: (root.mensaje.tipo == TipoMensaje.video || root.animacion) && !root.mensaje.hay-imagen;
     width: root.mensaje.ancho-medio;
     height: root.mensaje.alto-medio;
     border-radius: root.mensaje.redondo ? self.width / 2 : (root.sticker ? 0 : 6px);
     clip: true;
-    background: root.sticker ? transparent : (root.mensaje.tipo == TipoMensaje.video && !root.mensaje.hay-imagen ? #1b2633 : #e9eef5);
+    background: root.sticker ? transparent : (root.oscuro ? #1b2633 : #e9eef5);
 
     if root.mensaje.hay-imagen: Image {
         width: parent.width;
@@ -228,8 +231,8 @@ component MedioImagen inherits Rectangle {
         image-fit: root.sticker ? contain : cover;
     }
     if !root.mensaje.hay-imagen && root.mensaje.tipo != TipoMensaje.video: Text {
-        text: root.mensaje.estado-medio != "" ? root.mensaje.estado-medio : (root.sticker ? "" : "📷");
-        color: #7a8797;
+        text: root.mensaje.estado-medio != "" ? root.mensaje.estado-medio : (root.sticker || root.animacion ? "" : "📷");
+        color: root.animacion ? #c9d3df : #7a8797;
         font-size: root.sticker ? 56px : 12px;
     }
     if root.mensaje.tipo == TipoMensaje.video: BotonPlay {
@@ -250,6 +253,21 @@ component MedioImagen inherits Rectangle {
             font-size: 11px;
         }
     }
+    // Etiqueta «GIF», como en las apps de mensajería.
+    if root.animacion: Rectangle {
+        x: 6px;
+        y: parent.height - self.height - 6px;
+        width: gif.preferred-width + 10px;
+        height: 18px;
+        border-radius: 4px;
+        background: #000000a0;
+        gif := Text {
+            text: "GIF";
+            color: #ffffff;
+            font-size: 11px;
+            font-weight: 700;
+        }
+    }
     zona := TouchArea {
         mouse-cursor: root.sticker ? default : pointer;
         clicked => {
@@ -262,7 +280,7 @@ component MedioImagen inherits Rectangle {
         }
     }
 
-    if root.mensaje.tipo == TipoMensaje.video: MenuAbrir {
+    if root.mensaje.tipo == TipoMensaje.video || root.animacion: MenuAbrir {
         abrir(modo) => {
             root.abrir-como(modo);
         }
@@ -569,7 +587,7 @@ component FilaMensaje inherits VerticalLayout {
         }
     }
 
-    if root.mensaje.tipo == TipoMensaje.foto || root.mensaje.tipo == TipoMensaje.sticker || root.mensaje.tipo == TipoMensaje.video: HorizontalLayout {
+    if root.mensaje.tipo == TipoMensaje.foto || root.mensaje.tipo == TipoMensaje.sticker || root.mensaje.tipo == TipoMensaje.animacion || root.mensaje.tipo == TipoMensaje.video: HorizontalLayout {
         padding-left: 12px;
         padding-top: 2px;
         alignment: start;
@@ -582,7 +600,7 @@ component FilaMensaje inherits VerticalLayout {
                 root.abrir-como(root.mensaje.id, modo);
             }
             encima => {
-                if (root.mensaje.tipo == TipoMensaje.sticker) {
+                if (root.mensaje.tipo == TipoMensaje.sticker || root.mensaje.tipo == TipoMensaje.animacion) {
                     root.sticker-encima(root.mensaje.id);
                 }
             }

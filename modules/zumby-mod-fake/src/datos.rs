@@ -116,12 +116,14 @@ fn multimedia(n: u32) -> Option<MessageContent> {
             caption: FormattedText::plain("Animación con miniatura en MP4"),
             duration: 12,
             round: false,
+            animation: true,
         },
         3 => MessageContent::Video {
             file: MediaFile { size: Some(4_700_000), ..f("video.mp4", "video/mp4", Some(1280), Some(720)) },
             caption: FormattedText::plain("Animación sin miniatura"),
             duration: 12,
             round: false,
+            animation: true,
         },
         2 => MessageContent::Video {
             file: MediaFile {
@@ -131,6 +133,7 @@ fn multimedia(n: u32) -> Option<MessageContent> {
             caption: FormattedText::default(),
             duration: 12,
             round: false,
+            animation: false,
         },
         1 => MessageContent::Document {
             file: MediaFile {

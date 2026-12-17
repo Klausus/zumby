@@ -698,17 +698,27 @@ fn guardar_y_avisar(
 /// guardados llevan ids que ya no valen (en Telegram eran los de TDLib, que cambian al
 /// reiniciar: daban miniaturas de otros mensajes o «File not found»). Se quitan y se vuelven a
 /// pedir: los últimos al sincronizar y los demás al abrir cada chat.
+/// Lo mismo si sube la versión del formato de los mensajes (`message_format`): se vuelven a
+/// pedir para que tengan lo que el módulo convierte ahora.
 async fn renovar_ids_de_ficheros(viva: &CuentaViva, cuenta: &str) -> Result<(), NucleoError> {
-    const CLAVE: &str = "ids_ficheros_estables";
+    const IDS: &str = "ids_ficheros_estables";
+    const FORMATO: &str = "formato_mensajes";
     let valor = viva.cuenta.llamar(methods::GET_CAPABILITIES, Value::Null).await?;
     let capacidades: Capabilities = serde_json::from_value(valor).map_err(ModuloError::from)?;
-    if !capacidades.stable_file_ids || viva.almacen().ajuste(CLAVE)?.is_some() {
+    let almacen = viva.almacen();
+    let ids_viejos = capacidades.stable_file_ids && almacen.ajuste(IDS)?.is_none();
+    let formato: u32 = almacen.ajuste(FORMATO)?.and_then(|v| v.parse().ok()).unwrap_or(0);
+    drop(almacen);
+    if !ids_viejos && formato >= capacidades.message_format {
         return Ok(());
     }
     let mut almacen = viva.almacen();
     let cuantos = almacen.vaciar_mensajes()?;
-    almacen.poner_ajuste(CLAVE, "1")?;
-    eprintln!("[nucleo] {cuenta}: {cuantos} mensajes con ids de fichero antiguos; se vuelven a pedir");
+    if capacidades.stable_file_ids {
+        almacen.poner_ajuste(IDS, "1")?;
+    }
+    almacen.poner_ajuste(FORMATO, &capacidades.message_format.to_string())?;
+    eprintln!("[nucleo] {cuenta}: {cuantos} mensajes guardados con un formato antiguo; se vuelven a pedir");
     Ok(())
 }
 

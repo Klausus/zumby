@@ -42,6 +42,7 @@
 slint::include_modules!();
 
 mod ajustes;
+mod animacion;
 mod avisos;
 mod conversacion;
 mod corrector;
@@ -778,6 +779,14 @@ impl App {
         let c = self.conversaciones.borrow().get(&(cuenta.to_string(), chat.to_string())).cloned();
         if let Some(c) = c {
             c.imagen_lista(id, imagen);
+        }
+    }
+
+    /// Un fotograma (o el final) de una animación de la conversación `cuenta`/`chat`.
+    pub fn evento_animacion(&self, cuenta: &str, chat: &str, id: &str, evento: animacion::Evento) {
+        let c = self.conversaciones.borrow().get(&(cuenta.to_string(), chat.to_string())).cloned();
+        if let Some(c) = c {
+            c.evento_animacion(id, evento);
         }
     }
 

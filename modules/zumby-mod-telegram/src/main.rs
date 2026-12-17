@@ -324,7 +324,15 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
 }
 
 fn capacidades() -> Capabilities {
-    Capabilities { qr_login: true, phone_login: true, typing: true, stable_file_ids: true, ..Capabilities::default() }
+    Capabilities {
+        qr_login: true,
+        phone_login: true,
+        typing: true,
+        stable_file_ids: true,
+        // 1: las animaciones llevan `animation` (17/12/2026).
+        message_format: 1,
+        ..Capabilities::default()
+    }
 }
 
 async fn pedir_qr(m: &Modulo) -> Result<(), RpcError> {

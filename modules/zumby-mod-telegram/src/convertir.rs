@@ -61,6 +61,7 @@ pub fn contenido(c: &enums::MessageContent) -> MessageContent {
             caption: texto(&v.caption),
             duration: v.video.duration.max(0) as u32,
             round: false,
+            animation: false,
         },
         // Los GIF de Telegram son vídeos MP4 sin sonido.
         C::MessageAnimation(a) => MessageContent::Video {
@@ -75,6 +76,7 @@ pub fn contenido(c: &enums::MessageContent) -> MessageContent {
             caption: texto(&a.caption),
             duration: a.animation.duration.max(0) as u32,
             round: false,
+            animation: true,
         },
         C::MessageVideoNote(v) => MessageContent::Video {
             file: MediaFile {
@@ -87,6 +89,7 @@ pub fn contenido(c: &enums::MessageContent) -> MessageContent {
             caption: FormattedText::default(),
             duration: v.video_note.duration.max(0) as u32,
             round: true,
+            animation: false,
         },
         C::MessageVoiceNote(v) => MessageContent::Voice {
             file: MediaFile {
@@ -170,6 +173,7 @@ pub fn vista_previa(c: &MessageContent) -> String {
     match c {
         MessageContent::Text { text } => text.text.clone(),
         MessageContent::Photo { caption, .. } => con("📷 Foto", caption),
+        MessageContent::Video { caption, animation: true, .. } => con("GIF", caption),
         MessageContent::Video { caption, .. } => con("🎬 Vídeo", caption),
         MessageContent::Voice { .. } => "🎤 Nota de voz".into(),
         MessageContent::Audio { title, .. } => format!("🎵 {}", title.as_deref().unwrap_or("Audio")),
