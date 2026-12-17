@@ -258,6 +258,15 @@ fn atender(
             contestar(salida.clone(), p.chat_id, p.text.text);
             Ok(json!(enviado))
         }
+        methods::SEND_MEDIA => {
+            let p: zumby_protocol::SendMediaParams = parametros(params)?;
+            // Como si se subiera.
+            std::thread::sleep(Duration::from_millis(500));
+            let enviado = mensaje_nuevo(&p.chat_id, None, contenido_enviado(&p)?);
+            let texto = if p.caption.text.is_empty() { "(adjunto)".to_string() } else { p.caption.text.clone() };
+            contestar(salida.clone(), p.chat_id, texto);
+            Ok(json!(enviado))
+        }
         methods::GET_CHAT_INFO => {
             let p: zumby_protocol::GetChatInfoParams = parametros(params)?;
             Ok(json!(datos::info(&p.chat_id)))
@@ -300,6 +309,33 @@ fn ahora() -> i64 {
 }
 
 /// Un mensaje con la fecha de ahora. Sin `autor` es propio.
+/// El contenido de un mensaje enviado con `send_media`: el fichero ya está en disco.
+fn contenido_enviado(p: &zumby_protocol::SendMediaParams) -> Result<MessageContent, RpcError> {
+    use zumby_protocol::{MediaFile, MediaKind};
+    let ruta = std::path::Path::new(&p.path);
+    let tam =
+        std::fs::metadata(ruta).map_err(|e| RpcError::new(1000, format!("no se puede leer {}: {e}", p.path)))?.len();
+    let file = MediaFile {
+        id: ruta.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: Some(p.path.clone()),
+        mime: p.mime.clone(),
+        size: Some(tam),
+        width: p.width,
+        height: p.height,
+        file_name: p.file_name.clone(),
+        waveform: p.waveform.clone(),
+        ..MediaFile::default()
+    };
+    let caption = p.caption.clone();
+    Ok(match p.kind {
+        MediaKind::Photo => MessageContent::Photo { file, caption },
+        MediaKind::Video => MessageContent::Video { file, caption, duration: p.duration, round: false },
+        MediaKind::Voice => MessageContent::Voice { file, duration: p.duration },
+        MediaKind::Audio => MessageContent::Audio { file, duration: p.duration, title: p.file_name.clone() },
+        MediaKind::Document => MessageContent::Document { file, caption },
+    })
+}
+
 fn mensaje_nuevo(chat: &str, autor: Option<(&str, &str)>, content: MessageContent) -> ChatMessage {
     ChatMessage {
         id: SIGUIENTE_ID.fetch_add(1, Ordering::Relaxed).to_string(),

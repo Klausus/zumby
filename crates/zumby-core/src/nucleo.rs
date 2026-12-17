@@ -22,8 +22,8 @@ use tokio::sync::mpsc;
 use zumby_protocol::{
     ChatInfo, ChatMessage, ChatSummary, CheckCodeParams, CheckPasswordParams, CodeNeededEvent, DownloadFileParams,
     DownloadFileResult, FormattedText, GetChatInfoParams, GetHistoryParams, LoggedInEvent, LoginParams, MarkReadParams,
-    MessageDeletedEvent, MessageEditedEvent, Notification, PasswordNeededEvent, QrCodeEvent, SendTextParams,
-    TypingEvent, events, methods,
+    MediaKind, MessageDeletedEvent, MessageEditedEvent, Notification, PasswordNeededEvent, QrCodeEvent,
+    SendMediaParams, SendTextParams, TypingEvent, events, methods,
 };
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
@@ -126,10 +126,30 @@ pub enum Aviso {
         cuenta: String,
         en_servicio: bool,
     },
+    /// Terminó [`Nucleo::enviar_medio`]: el mensaje ya llegó como `Aviso::Mensaje`, o falló.
+    Enviado {
+        cuenta: String,
+        chat: String,
+        error: Option<String>,
+    },
     Error {
         cuenta: String,
         texto: String,
     },
+}
+
+/// Un fichero para enviar con [`Nucleo::enviar_medio`].
+#[derive(Debug, Clone)]
+pub struct Saliente {
+    pub tipo: MediaKind,
+    /// Donde está ahora. El núcleo lo copia a la carpeta de la cuenta antes de mandarlo.
+    pub origen: PathBuf,
+    pub pie: FormattedText,
+    pub duracion: u32,
+    pub onda: Option<Vec<u8>>,
+    pub ancho: Option<u32>,
+    pub alto: Option<u32>,
+    pub mime: Option<String>,
 }
 
 /// En qué punto está la vinculación de una cuenta.
@@ -372,6 +392,41 @@ impl Nucleo {
         });
     }
 
+    /// Envía una foto, un documento, una nota de voz… Por stdio solo va la ruta (§3): el fichero
+    /// se copia antes a `<cuenta>/enviados/`. Al terminar
+    /// llega `Aviso::Enviado` (y antes, si fue bien, el `Aviso::Mensaje`).
+    pub fn enviar_medio(&self, cuenta: &str, chat: &str, saliente: Saliente) {
+        let Some(runtime) = &self.runtime else { return };
+        let carpeta = self.interno.carpeta.join("cuentas").join(cuenta).join("enviados");
+        let interno = self.interno.clone();
+        let (id, chat) = (cuenta.to_string(), chat.to_string());
+        runtime.spawn(async move {
+            let resultado = async {
+                let ruta = copiar_para_enviar(&saliente.origen, &carpeta)?;
+                let params = SendMediaParams {
+                    chat_id: chat.clone(),
+                    kind: saliente.tipo,
+                    path: ruta.display().to_string(),
+                    caption: saliente.pie,
+                    duration: saliente.duracion,
+                    waveform: saliente.onda,
+                    width: saliente.ancho,
+                    height: saliente.alto,
+                    mime: saliente.mime,
+                    file_name: saliente.origen.file_name().map(|n| n.to_string_lossy().into_owned()),
+                    reply_to: None,
+                };
+                let viva = interno.cuenta(&id)?;
+                let valor = viva.cuenta.llamar(methods::SEND_MEDIA, json!(params)).await?;
+                let mensaje: ChatMessage = serde_json::from_value(valor).map_err(ModuloError::from)?;
+                guardar_y_avisar(&interno, &id, mensaje, false)
+            }
+            .await;
+            let error = resultado.err().map(|e| e.to_string());
+            (interno.avisar)(Aviso::Enviado { cuenta: id, chat, error });
+        });
+    }
+
     /// Marca el chat como leído en la base y en el servicio.
     pub fn marcar_leido(&self, cuenta: &str, chat: &str) {
         let Ok(viva) = self.interno.cuenta(cuenta) else { return };
@@ -605,6 +660,20 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
 }
 
 /// Guarda un mensaje y avisa. Si es nuevo y recibido, suma un no leído al chat.
+/// Copia `origen` a `carpeta` con un nombre que no choca con nada: los ficheros que
+/// se envían se quedan ahí, porque el módulo (TDLib) los sigue usando como copia local.
+fn copiar_para_enviar(origen: &Path, carpeta: &Path) -> Result<PathBuf, NucleoError> {
+    if origen.starts_with(carpeta) {
+        return Ok(origen.to_path_buf());
+    }
+    std::fs::create_dir_all(carpeta)?;
+    let nombre = origen.file_name().map_or_else(|| "fichero".into(), |n| n.to_string_lossy().into_owned());
+    let marca = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let destino = carpeta.join(format!("{marca}-{nombre}"));
+    std::fs::copy(origen, &destino)?;
+    Ok(destino)
+}
+
 fn guardar_y_avisar(
     interno: &Interno,
     cuenta: &str,

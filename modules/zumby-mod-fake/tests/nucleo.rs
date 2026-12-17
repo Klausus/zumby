@@ -204,3 +204,69 @@ fn vincular_con_numero_codigo_y_contrasena() {
     assert!(matches!(estado(esperar(&rx, login)), EstadoLogin::Vinculada { .. }));
     let _ = std::fs::remove_dir_all(&datos);
 }
+
+#[test]
+fn enviar_un_fichero() {
+    use zumby_core::nucleo::Saliente;
+    use zumby_core::protocolo::{MediaKind, MessageContent};
+
+    let datos = carpeta("enviar-medio");
+    let clave = Clave::generar().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&[])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+    esperar(&rx, |a| matches!(a, Aviso::Estado { estado: EstadoCuenta::Conectada { .. }, .. }));
+
+    // Un "documento" fuera de la carpeta de datos: el núcleo lo copia a la de la cuenta.
+    let origen = datos.with_extension("informe.pdf");
+    std::fs::write(&origen, b"%PDF-1.4 prueba").unwrap();
+    let saliente = Saliente {
+        tipo: MediaKind::Document,
+        origen: origen.clone(),
+        pie: FormattedText::plain("El informe"),
+        duracion: 0,
+        onda: None,
+        ancho: None,
+        alto: None,
+        mime: None,
+    };
+    nucleo.enviar_medio("fake-1", "1", saliente);
+    let propio = esperar(&rx, |a| matches!(a, Aviso::Mensaje { mensaje, .. } if mensaje.outgoing));
+    let Aviso::Mensaje { mensaje, nuevo: true, .. } = propio else { panic!("no es nuevo") };
+    let MessageContent::Document { file, caption } = &mensaje.content else { panic!("{:?}", mensaje.content) };
+    assert_eq!(caption.text, "El informe");
+    assert_eq!(file.file_name.as_deref(), Some(origen.file_name().unwrap().to_str().unwrap()));
+    let copia = PathBuf::from(file.path.as_deref().unwrap());
+    assert!(copia.starts_with(datos.join("cuentas/fake-1/enviados")), "{}", copia.display());
+    assert_eq!(std::fs::read(&copia).unwrap(), b"%PDF-1.4 prueba");
+    let fin = esperar(&rx, |a| matches!(a, Aviso::Enviado { .. }));
+    assert!(matches!(fin, Aviso::Enviado { error: None, .. }));
+    // Queda guardado con la ruta de la copia.
+    let ultimo = nucleo.historial("fake-1", "1", None, 1).unwrap();
+    assert_eq!(ultimo[0].mensaje.id, mensaje.id);
+
+    // Un fichero que no existe: llega el error.
+    let saliente = Saliente { origen: datos.join("no-existe.png"), tipo: MediaKind::Photo, ..saliente_vacio() };
+    nucleo.enviar_medio("fake-1", "1", saliente);
+    let fallo = esperar(&rx, |a| matches!(a, Aviso::Enviado { .. }));
+    assert!(matches!(fallo, Aviso::Enviado { error: Some(_), .. }));
+
+    drop(nucleo);
+    let _ = std::fs::remove_file(origen);
+    let _ = std::fs::remove_dir_all(datos);
+}
+
+fn saliente_vacio() -> zumby_core::nucleo::Saliente {
+    zumby_core::nucleo::Saliente {
+        tipo: zumby_core::protocolo::MediaKind::Document,
+        origen: PathBuf::new(),
+        pie: FormattedText::default(),
+        duracion: 0,
+        onda: None,
+        ancho: None,
+        alto: None,
+        mime: None,
+    }
+}

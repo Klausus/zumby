@@ -419,6 +419,46 @@ pub struct SendTextParams {
     pub reply_to: Option<String>,
 }
 
+/// Qué se envía con `send_media`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    Photo,
+    Video,
+    /// Nota de voz (OGG Opus).
+    Voice,
+    Audio,
+    Document,
+}
+
+/// Parámetros de `send_media`. La respuesta es el `ChatMessage` enviado. **El fichero va por
+/// ruta, nunca por stdio** (CLAUDE.md §3): `path` está dentro de la carpeta de datos de la cuenta.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SendMediaParams {
+    pub chat_id: String,
+    pub kind: MediaKind,
+    pub path: String,
+    #[serde(default)]
+    pub caption: FormattedText,
+    /// Segundos (notas de voz, audio y vídeo).
+    #[serde(default)]
+    pub duration: u32,
+    /// Forma de onda de la nota de voz: valores de 0 a 31.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waveform: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    /// Nombre con el que lo verá el otro (el fichero copiado puede llevar otro).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+    #[serde(default)]
+    pub reply_to: Option<String>,
+}
+
 /// Parámetros de `mark_read`: todo lo recibido en el chat hasta `message_id` (o hasta el final).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MarkReadParams {

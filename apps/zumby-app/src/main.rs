@@ -20,6 +20,9 @@
 //!   --subir               (con --captura) sube cerca del principio y carga la página anterior; guarda
 //!                         también RUTA-antes.png para comparar
 //!   --enviar TEXTO        (con --abrir) envía TEXTO al abrir; la captura se hace a los 6 s
+//!   --adjuntar RUTAS      (con --abrir) prepara esos ficheros (separados por comas) para enviar;
+//!                         con --enviar, los envía con TEXTO como pie
+//!   --simular-grabacion   (con --abrir) pone la interfaz en «grabando» sin abrir el micrófono
 //!   --alto PX             (con --abrir) alto de la ventana de conversación, para capturar más
 //!   --pulsar ID           (con --abrir) pulsa el mensaje ID (reproduce la nota, abre el vídeo…)
 //!   --captura-lista RUTA.png  guarda una captura de la lista de chats (o de la ventana lite) a los
@@ -43,6 +46,8 @@ mod avisos;
 mod conversacion;
 mod corrector;
 mod cuentas;
+mod enviar;
+mod grabar;
 mod lista;
 mod lite;
 mod markdown;
@@ -87,6 +92,8 @@ struct Opciones {
     pulsar: Option<String>,
     captura: Option<PathBuf>,
     modo: Option<String>,
+    adjuntar: Option<String>,
+    simular_grabacion: bool,
     subir: bool,
     anadir: Option<Servicio>,
     vincular_numero: Option<String>,
@@ -109,6 +116,8 @@ fn opciones() -> Opciones {
         pulsar: None,
         captura: None,
         modo: None,
+        adjuntar: None,
+        simular_grabacion: false,
         subir: false,
         anadir: None,
         vincular_numero: None,
@@ -126,6 +135,8 @@ fn opciones() -> Opciones {
             "--llavero" => o.llavero = true,
             "--mensajes-cada" => o.mensajes_cada = args.next().and_then(|s| s.parse().ok()).unwrap_or(45),
             "--abrir" => o.abrir = args.next(),
+            "--adjuntar" => o.adjuntar = args.next(),
+            "--simular-grabacion" => o.simular_grabacion = true,
             "--alto" => o.alto = args.next().and_then(|a| a.parse().ok()),
             "--pulsar" => o.pulsar = args.next(),
             "--captura" => o.captura = args.next().map(PathBuf::from),
@@ -457,7 +468,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let _automatico = op.abrir.clone().map(|chat| {
         let debil = Rc::downgrade(&app);
         let (captura, subir, enviar) = (op.captura.clone(), op.subir, op.enviar.clone());
-        let (alto, pulsar) = (op.alto, op.pulsar.clone());
+        let (alto, pulsar, adjuntar, simular) = (op.alto, op.pulsar.clone(), op.adjuntar.clone(), op.simular_grabacion);
         let t = Timer::default();
         t.start(slint::TimerMode::SingleShot, Duration::from_millis(1500), move || {
             let Some(app) = debil.upgrade() else { return };
@@ -467,6 +478,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                 app.abrir_conversacion(CUENTA_PRUEBAS, otro);
             }
             let Some(c) = app.abrir_conversacion(CUENTA_PRUEBAS, &chat) else { return };
+            for ruta in adjuntar.iter().flat_map(|r| r.split(',')) {
+                c.envio.anadir(&c, &app, Path::new(ruta));
+            }
+            if simular {
+                c.ventana.set_grabando(true);
+                c.ventana.set_tiempo_grabacion("0:07".into());
+                c.ventana.set_nivel_grabacion(0.35);
+            }
             if let Some(texto) = &enviar {
                 c.ventana.invoke_enviar(texto.as_str().into());
             }
@@ -739,6 +758,14 @@ impl App {
                 };
                 if let Some(a) = self.ajustes.borrow().as_ref() {
                     a.avisar(&texto);
+                }
+            }
+            Aviso::Enviado { cuenta, chat, error } => {
+                let c = self.conversaciones.borrow().get(&(cuenta.clone(), chat.clone())).cloned();
+                if let Some(c) = c {
+                    c.envio_terminado(error.as_deref());
+                } else if let Some(e) = error {
+                    eprintln!("[zumby] {cuenta}: no se pudo enviar: {e}");
                 }
             }
             Aviso::Error { cuenta, texto } => eprintln!("[zumby] {cuenta}: {texto}"),

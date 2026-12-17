@@ -107,13 +107,19 @@ impl Sonido {
 
 /// Duración de un OGG Opus sin decodificarlo: posición (granule) de la última página menos el
 /// pre-skip de la cabecera OpusHead, a 48 kHz.
-fn duracion_opus(ruta: &Path) -> Option<Duration> {
+pub(crate) fn duracion_opus(ruta: &Path) -> Option<Duration> {
     let datos = std::fs::read(ruta).ok()?;
     let cabecera = datos.windows(8).position(|w| w == b"OpusHead")?;
     let pre_skip = u16::from_le_bytes(datos.get(cabecera + 10..cabecera + 12)?.try_into().ok()?);
     let ultima = datos.windows(4).rposition(|w| w == b"OggS")?;
     let granule = u64::from_le_bytes(datos.get(ultima + 6..ultima + 14)?.try_into().ok()?);
     Some(Duration::from_secs_f64(granule.saturating_sub(pre_skip.into()) as f64 / 48_000.0))
+}
+
+/// Muestras que salen al decodificar una nota entera (para los tests de la grabación).
+#[cfg(test)]
+pub(crate) fn muestras_decodificadas(ruta: &Path) -> Option<usize> {
+    NotaOpus::abrir(ruta).ok().map(Iterator::count)
 }
 
 /// Fuente de audio que lee un OGG Opus paquete a paquete y lo decodifica al vuelo.

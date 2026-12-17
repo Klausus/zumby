@@ -60,6 +60,16 @@ export struct InfoParticipante {
     tinta: color,
 }
 
+// Un fichero preparado para enviar, debajo de la barra del cuadro de escribir.
+export struct Adjunto {
+    nombre: string,
+    // "2,3 MB · foto"
+    detalle: string,
+    miniatura: image,
+    // Sin miniatura: icono de documento.
+    imagen: bool,
+}
+
 export struct Dudosa {
     palabra: string,
     sugerencias: [string],
@@ -685,6 +695,24 @@ export component VentanaConversacion inherits Window {
     in property <int> segundos-espera;
     in-out property <string> borrador;
 
+    // Enviar multimedia: adjuntos preparados, grabación de una nota de voz y lo que se está
+    // enviando (o el error del último envío).
+    in property <[Adjunto]> adjuntos;
+    in property <bool> grabando;
+    in property <string> tiempo-grabacion: "0:00";
+    in property <float> nivel-grabacion;
+    in property <string> estado-envio;
+    in property <bool> error-envio;
+    // Se está arrastrando un fichero sobre la ventana.
+    in property <bool> arrastrando;
+    callback adjuntar();
+    callback quitar-adjunto(int);
+    callback grabar();
+    callback cancelar-grabacion();
+    callback terminar-grabacion();
+
+    // La lista está abajo del todo (se mantiene ahí al crecer).
+    property <bool> pegada: true;
     out property <length> desplazamiento: lista.content-y;
     out property <length> alto-visible: lista.visible-height;
     out property <length> alto-contenido: lista.content-height;
@@ -938,8 +966,17 @@ export component VentanaConversacion inherits Window {
                         // mantiene en su sitio lo que se está viendo.
                         // (con cualquier forma de desplazar: rueda, barra o teclado).
                         changed content-y => {
+                            root.pegada = self.content-y <= self.visible-height - self.content-height + 30px;
                             if (root.hay-anteriores && self.content-y > -2 * self.visible-height) {
                                 root.cargar-anteriores();
+                            }
+                        }
+                        // Abajo del todo, sigue abajo cuando cambia el alto (un mensaje nuevo, una
+                        // fila alta que se crea al final). La lista recalcula su alto al dibujarse:
+                        // si llega algo con la ventana tapada, baja cuando se vuelve a ver.
+                        changed content-height => {
+                            if (root.pegada) {
+                                root.ir-al-final();
                             }
                         }
                         for m in root.mensajes: FilaMensaje {
@@ -970,11 +1007,12 @@ export component VentanaConversacion inherits Window {
                         padding-left: 16px;
                         height: 20px;
                         Text {
-                            text: root.escribiendo;
-                            color: #5b6b7f;
+                            text: root.estado-envio != "" ? root.estado-envio : root.escribiendo;
+                            color: root.error-envio ? #c42b1c : #5b6b7f;
                             font-size: 11px;
-                            font-italic: true;
+                            font-italic: root.estado-envio == "";
                             vertical-alignment: center;
+                            overflow: elide;
                         }
                     }
 
@@ -1010,6 +1048,34 @@ export component VentanaConversacion inherits Window {
                                             }
                                         }
 
+                                        VerticalLayout {
+                                            alignment: center;
+                                            BotonBarra {
+                                                texto: "Adjuntar";
+                                                height: 26px;
+                                                activo: !root.grabando;
+                                                // Clip.
+                                                icono: "M 10.5 4.5 L 5.4 9.6 A 1.5 1.5 0 0 0 7.5 11.7 L 12.9 6.3 A 2.9 2.9 0 0 0 8.8 2.2 L 3.3 7.7 A 4.3 4.3 0 0 0 9.4 13.8 L 13.6 9.6";
+                                                clicked => {
+                                                    root.adjuntar();
+                                                }
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            BotonBarra {
+                                                texto: "Nota de voz";
+                                                height: 26px;
+                                                activo: !root.grabando && root.adjuntos.length == 0;
+                                                // Micrófono.
+                                                icono: "M 8 1.5 C 9.2 1.5 10.1 2.4 10.1 3.6 L 10.1 7.6 C 10.1 8.8 9.2 9.7 8 9.7 C 6.8 9.7 5.9 8.8 5.9 7.6 L 5.9 3.6 C 5.9 2.4 6.8 1.5 8 1.5 Z M 3.6 7.4 C 3.6 9.9 5.6 11.8 8 11.8 C 10.4 11.8 12.4 9.9 12.4 7.4 M 8 11.8 L 8 14.4 M 5.6 14.4 L 10.4 14.4";
+                                                clicked => {
+                                                    root.grabar();
+                                                }
+                                            }
+                                        }
+
                                         if root.segundos-espera > 0: Text {
                                             text: "otro en " + root.segundos-espera + " s";
                                             color: Estilo.secundario-2;
@@ -1036,14 +1102,170 @@ export component VentanaConversacion inherits Window {
                                     }
                                 }
 
-                                HorizontalLayout {
+                                // Adjuntos preparados.
+                                if root.adjuntos.length > 0: HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    padding-top: 8px;
+                                    spacing: 6px;
+                                    alignment: start;
+                                    for a[i] in root.adjuntos: Rectangle {
+                                        height: 44px;
+                                        width: min(230px, ficha-adjunto.preferred-width);
+                                        border-radius: 5px;
+                                        border-width: 1px;
+                                        border-color: #d5e1ef;
+                                        background: #f6f9fd;
+                                        ficha-adjunto := HorizontalLayout {
+                                            padding: 4px;
+                                            padding-right: 2px;
+                                            spacing: 7px;
+                                            Rectangle {
+                                                width: 36px;
+                                                height: 36px;
+                                                border-radius: 3px;
+                                                clip: true;
+                                                background: a.imagen ? #e3eaf3 : #ffffff;
+                                                if a.imagen: Image {
+                                                    width: 36px;
+                                                    height: 36px;
+                                                    source: a.miniatura;
+                                                    image-fit: cover;
+                                                }
+                                                // Hoja con la esquina doblada.
+                                                if !a.imagen: Path {
+                                                    width: 20px;
+                                                    height: 20px;
+                                                    viewbox-width: 16;
+                                                    viewbox-height: 16;
+                                                    commands: "M 3.5 1.5 L 9.5 1.5 L 13 5 L 13 14.5 L 3.5 14.5 Z M 9.5 1.5 L 9.5 5 L 13 5";
+                                                    stroke: Estilo.acento;
+                                                    stroke-width: 1.2px;
+                                                    fill: transparent;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                max-width: 150px;
+                                                Text {
+                                                    text: a.nombre;
+                                                    font-size: 12px;
+                                                    color: Estilo.texto;
+                                                    overflow: elide;
+                                                }
+
+                                                Text {
+                                                    text: a.detalle;
+                                                    font-size: 11px;
+                                                    color: Estilo.secundario-2;
+                                                    overflow: elide;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: start;
+                                                Rectangle {
+                                                    width: 18px;
+                                                    height: 18px;
+                                                    border-radius: 3px;
+                                                    background: zona-quitar.has-hover ? #00000014 : transparent;
+                                                    Path {
+                                                        width: 8px;
+                                                        height: 8px;
+                                                        viewbox-width: 8;
+                                                        viewbox-height: 8;
+                                                        commands: "M 1 1 L 7 7 M 7 1 L 1 7";
+                                                        stroke: Estilo.secundario;
+                                                        stroke-width: 1.3px;
+                                                    }
+
+                                                    zona-quitar := TouchArea {
+                                                        mouse-cursor: pointer;
+                                                        clicked => {
+                                                            root.quitar-adjunto(i);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Grabando una nota de voz: tiempo, nivel del micrófono, cancelar y enviar.
+                                if root.grabando: HorizontalLayout {
                                     padding: 8px;
-                                    spacing: 8px;
+                                    padding-left: 14px;
+                                    spacing: 12px;
                                     height: 76px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 12px;
+                                            height: 12px;
+                                            border-radius: 6px;
+                                            background: #d13438;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: "Grabando  " + root.tiempo-grabacion;
+                                        font-size: 14px;
+                                        color: Estilo.texto;
+                                        vertical-alignment: center;
+                                    }
+
+                                    // Medidor del micrófono.
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 1;
+                                        Rectangle {
+                                            height: 8px;
+                                            border-radius: 4px;
+                                            background: #e3eaf3;
+                                            Rectangle {
+                                                x: 0;
+                                                width: parent.width * min(1, root.nivel-grabacion * 1.6);
+                                                height: parent.height;
+                                                border-radius: 4px;
+                                                background: #2f9e44;
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        BotonBarra {
+                                            texto: "Cancelar";
+                                            height: 28px;
+                                            clicked => {
+                                                root.cancelar-grabacion();
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        BotonPrincipal {
+                                            texto: "Enviar nota";
+                                            clicked => {
+                                                root.terminar-grabacion();
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Oculto (no quitado) mientras se graba: las funciones de enfocar lo usan.
+                                HorizontalLayout {
+                                    visible: !root.grabando;
+                                    padding: root.grabando ? 0px : 8px;
+                                    spacing: 8px;
+                                    height: root.grabando ? 0px : 76px;
                                     entrada := TextEdit {
                                         text <=> root.borrador;
                                         wrap: word-wrap;
-                                        placeholder-text: root.grupo ? "Escribe un mensaje al grupo..." : "Escribe un mensaje...";
+                                        placeholder-text: root.adjuntos.length > 0 ? "Añade un comentario (opcional)..."
+                                            : root.grupo ? "Escribe un mensaje al grupo..." : "Escribe un mensaje...";
                                         edited(texto) => {
                                             root.texto-cambiado(texto);
                                         }
@@ -1222,6 +1444,19 @@ export component VentanaConversacion inherits Window {
                 }
             }
             }
+            // Arrastrando un fichero encima: se adjunta al soltarlo.
+            if root.arrastrando && root.hay-conversacion: Rectangle {
+                background: #f7fafee8;
+                border-width: 2px;
+                border-color: Estilo.acento;
+                border-radius: 8px;
+                Text {
+                    text: "Suelta aquí para adjuntarlo";
+                    font-size: 16px;
+                    color: Estilo.acento;
+                }
+            }
+
             // Modo lite sin pestañas abiertas.
             if root.lite && !root.hay-conversacion: Rectangle {
                 background: #ffffff;

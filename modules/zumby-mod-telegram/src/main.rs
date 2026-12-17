@@ -24,15 +24,17 @@ use tokio::sync::{mpsc, oneshot};
 use zumby_protocol::{
     self as proto, Capabilities, ChatInfo, ChatKind, ChatMemberInfo, ChatSummary, CheckCodeParams, CheckPasswordParams,
     CodeNeededEvent, DownloadFileParams, DownloadFileResult, Encryption, GetChatInfoParams, GetHistoryParams,
-    HelloParams, HelloResult, LoggedInEvent, LoginParams, MarkReadParams, Message, MessageDeletedEvent,
+    HelloParams, HelloResult, LoggedInEvent, LoginParams, MarkReadParams, MediaKind, Message, MessageDeletedEvent,
     MessageEditedEvent, Notification, PROTOCOL_VERSION, PasswordNeededEvent, QrCodeEvent, Response, RpcError,
-    SendTextParams, TypingEvent, events, methods,
+    SendMediaParams, SendTextParams, TypingEvent, events, methods,
 };
 
 /// Chats que se cargan de la lista principal (los más recientes).
 const MAX_CHATS: usize = 200;
 /// Tiempo máximo para que el servidor confirme un mensaje enviado.
 const ESPERA_ENVIO: Duration = Duration::from_secs(60);
+/// Con un fichero: lo que puede tardar en subir (un vídeo grande, una conexión lenta).
+const ESPERA_SUBIDA: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone)]
 struct Salida(Arc<Mutex<io::Stdout>>);
@@ -275,6 +277,10 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
             let p: SendTextParams = parametros(params)?;
             Ok(json!(enviar_texto(m, &p).await?))
         }
+        methods::SEND_MEDIA => {
+            let p: SendMediaParams = parametros(params)?;
+            Ok(json!(enviar_medio(m, &p).await?))
+        }
         methods::MARK_READ => {
             let p: MarkReadParams = parametros(params)?;
             let chat = id_numerico(&p.chat_id)?;
@@ -424,12 +430,81 @@ async fn historial(m: &Arc<Modulo>, p: &GetHistoryParams) -> Result<Vec<proto::C
 }
 
 async fn enviar_texto(m: &Arc<Modulo>, p: &SendTextParams) -> Result<proto::ChatMessage, RpcError> {
-    let chat = id_numerico(&p.chat_id)?;
     let contenido = enums::InputMessageContent::InputMessageText(types::InputMessageText {
         text: convertir::texto_tdlib(&p.text),
         link_preview_options: None,
         clear_draft: true,
     });
+    enviar(m, &p.chat_id, contenido, ESPERA_ENVIO).await
+}
+
+/// Foto, documento, nota de voz… desde un fichero local (TDLib lo sube). Se espera más que con
+/// un texto: la subida de un fichero grande tarda.
+async fn enviar_medio(m: &Arc<Modulo>, p: &SendMediaParams) -> Result<proto::ChatMessage, RpcError> {
+    let fichero = enums::InputFile::Local(types::InputFileLocal { path: p.path.clone() });
+    let pie = (!p.caption.text.is_empty()).then(|| convertir::texto_tdlib(&p.caption));
+    let lado = |n: Option<u32>| n.unwrap_or(0).min(i32::MAX as u32) as i32;
+    let duracion = p.duration.min(i32::MAX as u32) as i32;
+    let contenido = match p.kind {
+        MediaKind::Photo => enums::InputMessageContent::InputMessagePhoto(types::InputMessagePhoto {
+            photo: fichero,
+            thumbnail: None,
+            added_sticker_file_ids: Vec::new(),
+            width: lado(p.width),
+            height: lado(p.height),
+            caption: pie,
+            show_caption_above_media: false,
+            self_destruct_type: None,
+            has_spoiler: false,
+        }),
+        MediaKind::Voice => enums::InputMessageContent::InputMessageVoiceNote(types::InputMessageVoiceNote {
+            voice_note: fichero,
+            duration: duracion,
+            waveform: p.waveform.as_deref().map(convertir::onda_tdlib).unwrap_or_default(),
+            caption: pie,
+            self_destruct_type: None,
+        }),
+        MediaKind::Video => enums::InputMessageContent::InputMessageVideo(types::InputMessageVideo {
+            video: fichero,
+            thumbnail: None,
+            cover: None,
+            start_timestamp: 0,
+            added_sticker_file_ids: Vec::new(),
+            duration: duracion,
+            width: lado(p.width),
+            height: lado(p.height),
+            supports_streaming: true,
+            caption: pie,
+            show_caption_above_media: false,
+            self_destruct_type: None,
+            has_spoiler: false,
+        }),
+        MediaKind::Audio => enums::InputMessageContent::InputMessageAudio(types::InputMessageAudio {
+            audio: fichero,
+            album_cover_thumbnail: None,
+            duration: duracion,
+            title: String::new(),
+            performer: String::new(),
+            caption: pie,
+        }),
+        MediaKind::Document => enums::InputMessageContent::InputMessageDocument(types::InputMessageDocument {
+            document: fichero,
+            thumbnail: None,
+            disable_content_type_detection: false,
+            caption: pie,
+        }),
+    };
+    enviar(m, &p.chat_id, contenido, ESPERA_SUBIDA).await
+}
+
+/// Manda el mensaje y espera a que el servidor lo confirme.
+async fn enviar(
+    m: &Arc<Modulo>,
+    chat_id: &str,
+    contenido: enums::InputMessageContent,
+    espera: Duration,
+) -> Result<proto::ChatMessage, RpcError> {
+    let chat = id_numerico(chat_id)?;
     let enums::Message::Message(temporal) =
         functions::send_message(chat, None, None, None, contenido, m.cliente()).await.map_err(error_td)?;
 
@@ -448,7 +523,7 @@ async fn enviar_texto(m: &Arc<Modulo>, p: &SendTextParams) -> Result<proto::Chat
     };
     let resultado = match rx {
         Err(ya) => ya,
-        Ok(rx) => match tokio::time::timeout(ESPERA_ENVIO, rx).await {
+        Ok(rx) => match tokio::time::timeout(espera, rx).await {
             Ok(Ok(r)) => r,
             _ => {
                 m.estado().envios.remove(&temporal.id);

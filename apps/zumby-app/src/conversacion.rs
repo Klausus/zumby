@@ -152,6 +152,8 @@ pub struct Conversacion {
     memoria_imagenes: RefCell<std::collections::VecDeque<(String, usize)>>,
     /// El vídeo dentro del chat.
     video: Rc<video::Integrado>,
+    /// Adjuntos preparados, nota de voz que se graba y envíos en marcha.
+    pub envio: crate::enviar::Envio,
 }
 
 impl Conversacion {
@@ -191,6 +193,11 @@ impl Conversacion {
         ventana.set_segundos_espera(0);
         ventana.set_sacudida_x(0.0);
         ventana.set_borrador(SharedString::new());
+        ventana.set_adjuntos(ModelRc::default());
+        ventana.set_grabando(false);
+        ventana.set_estado_envio(SharedString::new());
+        ventana.set_error_envio(false);
+        ventana.set_arrastrando(false);
         let nombre_propio = app.nucleo.nombre_propio(cuenta).unwrap_or_else(|| "Yo".into());
         let (fondo, tinta) = colores_avatar(&chat.title);
         ventana.set_titulo(crate::texto::una_linea(&chat.title).into());
@@ -239,6 +246,7 @@ impl Conversacion {
             reloj_animaciones: Rc::default(),
             memoria_imagenes: RefCell::default(),
             video: Rc::default(),
+            envio: Default::default(),
         });
 
         let t = Instant::now();
@@ -266,6 +274,7 @@ impl Conversacion {
 
     /// Se quita de la ventana (otra pestaña del modo lite): guarda el borrador y cierra el vídeo.
     pub fn desmontar(&self, app: &App) {
+        self.envio.soltar(self);
         self.guardar_borrador(app);
         self.cerrar_video();
         self.escribiendo.stop();
@@ -398,6 +407,13 @@ impl Conversacion {
             move |texto| {
                 let texto = texto.trim().to_string();
                 con(&|c, app| {
+                    // Con adjuntos, el texto va como pie del primero.
+                    if c.envio.hay_adjuntos() {
+                        c.envio.enviar(c, app, &texto);
+                        c.ventana.set_borrador(SharedString::new());
+                        c.ventana.set_dudosas(ModelRc::default());
+                        return;
+                    }
                     if texto.is_empty() {
                         return;
                     }
@@ -406,6 +422,26 @@ impl Conversacion {
                     c.ventana.set_dudosas(ModelRc::default());
                 })
             }
+        });
+        v.on_adjuntar({
+            let con = con.clone();
+            move || con(&|c, app| c.envio.elegir(c, app))
+        });
+        v.on_quitar_adjunto({
+            let con = con.clone();
+            move |i| con(&|c, _| c.envio.quitar(c, i.max(0) as usize))
+        });
+        v.on_grabar({
+            let con = con.clone();
+            move || con(&|c, _| c.envio.grabar(c))
+        });
+        v.on_cancelar_grabacion({
+            let con = con.clone();
+            move || con(&|c, _| c.envio.cancelar(c))
+        });
+        v.on_terminar_grabacion({
+            let con = con.clone();
+            move || con(&|c, app| c.envio.terminar_grabacion(c, app))
         });
         v.on_zumbido({
             let con = con.clone();
@@ -463,6 +499,16 @@ impl Conversacion {
                         }
                     });
                 }
+                // Arrastrar ficheros a la ventana los adjunta.
+                match evento {
+                    winit::event::WindowEvent::HoveredFile(_) => con(&|c, _| c.ventana.set_arrastrando(true)),
+                    winit::event::WindowEvent::HoveredFileCancelled => con(&|c, _| c.ventana.set_arrastrando(false)),
+                    winit::event::WindowEvent::DroppedFile(ruta) => con(&|c, app| {
+                        c.ventana.set_arrastrando(false);
+                        c.envio.anadir(c, app, ruta);
+                    }),
+                    _ => {}
+                }
                 if let winit::event::WindowEvent::Focused(enfocada) = evento {
                     let enfocada = *enfocada;
                     con(&|c, app| {
@@ -512,6 +558,11 @@ impl Conversacion {
         if en_directo && !mensaje.outgoing && es_zumbido(mensaje.content.text()) {
             self.zumbido_recibido(app);
         }
+    }
+
+    /// Terminó un envío de multimedia (bien, o con `error`).
+    pub fn envio_terminado(&self, error: Option<&str>) {
+        self.envio.terminado(self, error);
     }
 
     /// Zumbido recibido en directo: suena, la ventana se pone delante (sin quitar el foco a lo que
@@ -891,6 +942,11 @@ impl Conversacion {
 
     /// La imagen del mensaje ya está decodificada.
     pub fn imagen_lista(&self, id: &str, imagen: Option<Decodificada>) {
+        // La miniatura de un adjunto.
+        if id.starts_with("adjunto:") {
+            self.envio.miniatura(self, id, imagen);
+            return;
+        }
         let Some(imagen) = imagen else {
             let alternativo = self.medio(id).map(|m| m.alternativo).filter(|a| !a.is_empty());
             let estado = alternativo.unwrap_or_else(|| "No se puede mostrar".into());
@@ -1489,7 +1545,7 @@ fn duracion(segundos: u32) -> String {
 }
 
 /// "340 KB", "2,4 MB".
-fn tamano(bytes: u64) -> String {
+pub fn tamano(bytes: u64) -> String {
     // TODO(i18n): separador decimal según el idioma (§9).
     match bytes {
         b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / f64::from(1 << 20)).replace('.', ","),

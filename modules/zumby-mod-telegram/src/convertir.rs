@@ -212,6 +212,39 @@ fn onda(base64: &str) -> Option<Vec<u8>> {
     (!valores.is_empty()).then_some(valores)
 }
 
+/// Lo contrario de `onda`: valores de 0 a 31, empaquetados de 5 en 5 bits y en base64.
+pub fn onda_tdlib(valores: &[u8]) -> String {
+    let mut bytes = vec![0u8; (valores.len() * 5).div_ceil(8)];
+    for (i, v) in valores.iter().enumerate() {
+        let bit = i * 5;
+        let (byte, desplazamiento) = (bit / 8, bit % 8);
+        let par = u16::from((*v).min(31)) << desplazamiento;
+        bytes[byte] |= par as u8;
+        if let Some(siguiente) = bytes.get_mut(byte + 1) {
+            *siguiente |= (par >> 8) as u8;
+        }
+    }
+    a_base64(&bytes)
+}
+
+fn a_base64(bytes: &[u8]) -> String {
+    const LETRAS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut salida = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for trozo in bytes.chunks(3) {
+        let n = (u32::from(trozo[0]) << 16)
+            | (u32::from(*trozo.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*trozo.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= trozo.len() {
+                salida.push(LETRAS[(n >> (18 - 6 * i) & 0x3f) as usize] as char);
+            } else {
+                salida.push('=');
+            }
+        }
+    }
+    salida
+}
+
 fn desde_base64(texto: &str) -> Option<Vec<u8>> {
     let valor = |c: u8| match c {
         b'A'..=b'Z' => Some(c - b'A'),
@@ -376,6 +409,14 @@ mod tests {
         assert_eq!(desde_base64("PwA="), Some(vec![0x3f, 0x00]));
         assert_eq!(onda("PwA=").unwrap()[..2], [31, 1]);
         assert_eq!(onda(""), None);
+    }
+
+    #[test]
+    fn onda_de_ida_y_vuelta() {
+        assert_eq!(a_base64(&[0x3f, 0x00]), "PwA=");
+        assert_eq!(a_base64(b"hola"), "aG9sYQ==");
+        let valores: Vec<u8> = (0..100).map(|i| (i * 7 % 32) as u8).collect();
+        assert_eq!(onda(&onda_tdlib(&valores)).unwrap()[..100], valores[..]);
     }
 
     #[test]
