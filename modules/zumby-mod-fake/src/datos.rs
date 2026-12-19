@@ -75,11 +75,11 @@ pub fn crear_chats_extra(n: u32) {
 }
 
 /// Carpeta con multimedia de prueba (`--medios`): `foto.png`, `sticker.webp`, `sticker.tgs`,
-/// `animacion.gif`, `nota.ogg`, `video.mp4` y `video-miniatura.png`. Sin ella, el historial es solo de texto.
+/// `sticker.webm`, `animacion.gif`, `nota.ogg`, `video.mp4` y `video-miniatura.png`. Sin ella, el historial es solo de texto.
 pub static MEDIOS: OnceLock<PathBuf> = OnceLock::new();
 
 /// Los últimos mensajes del chat con Ana, con `--medios`: un GIF como documento, foto, stickers
-/// (WebP y TGS), nota de voz, vídeos (uno con miniatura, dos como las animaciones de Telegram) y
+/// (WebP, TGS y WebM), nota de voz, vídeos (uno con miniatura, dos como las animaciones de Telegram) y
 /// documento. Los ficheros no vienen descargados: se piden con `download_file` (el id es el
 /// nombre del fichero dentro de la carpeta).
 fn multimedia(n: u32) -> Option<MessageContent> {
@@ -92,6 +92,11 @@ fn multimedia(n: u32) -> Option<MessageContent> {
         ..MediaFile::default()
     };
     Some(match 400 - n {
+        // Un sticker de vídeo (VP9 con transparencia), sin miniatura.
+        10 => MessageContent::Sticker {
+            file: f("sticker.webm", "video/webm", Some(512), Some(512)),
+            emoji: Some("🟣".into()),
+        },
         9 => MessageContent::Document {
             file: MediaFile {
                 file_name: Some("animacion.gif".into()),

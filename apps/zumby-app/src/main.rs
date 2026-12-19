@@ -62,6 +62,7 @@ mod sonidos;
 mod texto;
 mod video;
 mod vincular;
+mod webm;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -446,7 +447,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         mensajes_cada: op.mensajes_cada,
         guardadas: RefCell::new(guardadas),
         vinculaciones: RefCell::default(),
-        imagenes: medios::hilo(datos.join("cache").join("fotogramas")),
+        imagenes: {
+            webm::usar_cache(datos.join("cache").join("stickers"));
+            medios::hilo(datos.join("cache").join("fotogramas"))
+        },
         nota: RefCell::default(),
         reloj_nota: Timer::default(),
         avisos: avisos::Avisos::default(),

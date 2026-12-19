@@ -1581,18 +1581,19 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
         MessageContent::Sticker { file, emoji } => {
             (datos.ancho, datos.alto) = encajar(file, 140.0, 140.0, (140.0, 140.0));
             let alternativo = emoji.clone().unwrap_or_else(|| "🏷️".into());
-            // WebP y TGS se animan (un WebP fijo, se ve); del TGS, la miniatura mientras se
-            // descarga. De WebM, de momento, la imagen fija.
+            // WebP, TGS y WebM se animan (un WebP fijo, se ve); del TGS y el WebM, la miniatura
+            // mientras se descarga. El WebM necesita ffmpeg (`webm.rs`): sin él, la imagen fija.
             let webp = matches!(file.mime.as_deref(), None | Some("image/webp"));
             let tgs = file.mime.as_deref() == Some("application/x-tgsticker");
+            let webm = file.mime.as_deref() == Some("video/webm") && crate::webm::ffmpeg().is_some();
             let imagen = if webp { None } else { miniatura(file) };
-            if !webp && !tgs && imagen.is_none() {
+            if !webp && !tgs && !webm && imagen.is_none() {
                 datos.estado = alternativo.clone();
             }
             let medio = Medio {
                 tipo: TipoMedio::Sticker,
                 imagen,
-                animacion: (webp || tgs).then(|| fichero(file)),
+                animacion: (webp || tgs || webm).then(|| fichero(file)),
                 fichero: fichero(file),
                 alternativo,
                 segundos: 0,
