@@ -1,0 +1,348 @@
+// Visor de fotos propio: la foto ajustada a la ventana, zoom (botones, doble clic, Ctrl/⌘ +
+// rueda y teclas + - 0), arrastrar para moverla con zoom, anterior y siguiente (flechas del
+// teclado o de los lados) entre las fotos de la conversación, «Guardar como…» y «Abrir fuera»
+// («Abrir fuera»: con la aplicación del sistema). Esc cierra.
+
+import { BarraTitulo, BotonBarra, Estilo, MarcoVentana } from "comunes.slint";
+
+// Flecha redonda sobre la foto, a un lado.
+component FlechaLado inherits Rectangle {
+    in property <bool> derecha;
+    callback clicked();
+    width: 44px;
+    height: 44px;
+    border-radius: 22px;
+    background: zona.has-hover ? #ffffffe0 : #ffffff90;
+    Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: root.derecha ? "M 6 3 L 11 8 L 6 13" : "M 10 3 L 5 8 L 10 13";
+        stroke: Estilo.icono;
+        stroke-width: 2px;
+        fill: transparent;
+    }
+
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component VentanaVisor inherits Window {
+    title: "Zumby · " + root.titulo;
+    no-frame: true;
+    background: transparent;
+    preferred-width: 960px;
+    preferred-height: 720px;
+    min-width: 600px;
+    min-height: 380px;
+    default-font-family: "Segoe UI";
+    default-font-size: 13px;
+
+    // Quién la envió y cuándo ("Ana García", "Hoy, 12:41").
+    in property <string> titulo;
+    in property <string> subtitulo;
+    in property <string> pie;
+    in property <image> foto;
+    in property <bool> hay-foto;
+    // Lo que se ve sin foto: "Descargando…", "No se pudo abrir la foto".
+    in property <string> estado;
+    // "3 de 12".
+    in property <string> posicion;
+    in property <bool> hay-anterior;
+    in property <bool> hay-siguiente;
+    // 0 = ajustada a la ventana; si no, la escala (1 = tamaño real).
+    in-out property <float> zoom: 0;
+
+    callback arrastrar();
+    callback minimizar();
+    callback maximizar();
+    callback cerrar();
+    callback anterior();
+    callback siguiente();
+    callback guardar();
+    callback abrir-sistema();
+
+    // Medidas de la foto a tamaño real (un píxel de la foto, uno de la pantalla).
+    property <length> ancho-foto: root.foto.width * 1phx;
+    property <length> alto-foto: root.foto.height * 1phx;
+    // Escala para que quepa entera, sin agrandar las pequeñas.
+    property <float> ajuste: root.ancho-foto > 0 && root.alto-foto > 0
+        ? min(1, min(lienzo.width / root.ancho-foto, lienzo.height / root.alto-foto)) : 1;
+    property <float> escala: root.zoom > 0 ? root.zoom : root.ajuste;
+
+    function acercar() {
+        root.zoom = min(8, root.escala * 1.25);
+    }
+    function alejar() {
+        root.zoom = root.escala / 1.25 <= root.ajuste ? 0 : root.escala / 1.25;
+    }
+    // Ajustada ↔ tamaño real.
+    function alternar() {
+        root.zoom = root.zoom == 0 && root.ajuste < 1 ? 1 : 0;
+    }
+
+    init => {
+        teclas.focus();
+    }
+
+    teclas := FocusScope {
+        key-pressed(evento) => {
+            if (evento.text == Key.Escape) {
+                root.cerrar();
+                return accept;
+            }
+            if (evento.text == Key.LeftArrow && root.hay-anterior && root.zoom == 0) {
+                root.anterior();
+                return accept;
+            }
+            if (evento.text == Key.RightArrow && root.hay-siguiente && root.zoom == 0) {
+                root.siguiente();
+                return accept;
+            }
+            if (evento.text == "+" || evento.text == "=") {
+                root.acercar();
+                return accept;
+            }
+            if (evento.text == "-") {
+                root.alejar();
+                return accept;
+            }
+            if (evento.text == "0") {
+                root.zoom = 0;
+                return accept;
+            }
+            reject
+        }
+
+        MarcoVentana {
+            VerticalLayout {
+                padding: 1px;
+                BarraTitulo {
+                    titulo: root.titulo;
+                    subtitulo: root.subtitulo != "" ? "· " + root.subtitulo : "";
+                    maximizar: true;
+                    arrastrar => {
+                        root.arrastrar();
+                    }
+                    minimizado => {
+                        root.minimizar();
+                    }
+                    maximizado => {
+                        root.maximizar();
+                    }
+                    cerrado => {
+                        root.cerrar();
+                    }
+                }
+
+                lienzo := Rectangle {
+                    vertical-stretch: 1;
+                    background: #1e252d;
+                    clip: true;
+
+                    flick := Flickable {
+                        content-width: max(self.width, root.ancho-foto * root.escala);
+                        content-height: max(self.height, root.alto-foto * root.escala);
+
+                        if root.hay-foto: Image {
+                            source: root.foto;
+                            width: root.ancho-foto * root.escala;
+                            height: root.alto-foto * root.escala;
+                            x: (flick.content-width - self.width) / 2;
+                            y: (flick.content-height - self.height) / 2;
+                            image-rendering: smooth;
+                        }
+
+                        TouchArea {
+                            width: flick.content-width;
+                            height: flick.content-height;
+                            mouse-cursor: root.zoom > 0 ? move : default;
+                            double-clicked => {
+                                root.alternar();
+                            }
+                            // Ctrl/⌘ + rueda: zoom. Sin tecla, la rueda mueve la foto ampliada.
+                            scroll-event(evento) => {
+                                if (evento.modifiers.control || evento.modifiers.meta) {
+                                    if (evento.delta-y > 0) {
+                                        root.acercar();
+                                    } else if (evento.delta-y < 0) {
+                                        root.alejar();
+                                    }
+                                    return accept;
+                                }
+                                reject
+                            }
+                        }
+                    }
+
+                    if !root.hay-foto: Text {
+                        text: root.estado;
+                        color: #c9d3df;
+                        font-size: 14px;
+                    }
+
+                    if root.hay-anterior: FlechaLado {
+                        x: 14px;
+                        y: (parent.height - self.height) / 2;
+                        clicked => {
+                            root.anterior();
+                        }
+                    }
+                    if root.hay-siguiente: FlechaLado {
+                        derecha: true;
+                        x: parent.width - self.width - 14px;
+                        y: (parent.height - self.height) / 2;
+                        clicked => {
+                            root.siguiente();
+                        }
+                    }
+                }
+
+                if root.pie != "": Rectangle {
+                    background: #f7fafe;
+                    VerticalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        padding-top: 7px;
+                        padding-bottom: 7px;
+                        Text {
+                            text: root.pie;
+                            color: Estilo.texto;
+                            wrap: word-wrap;
+                            max-height: 54px;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Estilo.separador;
+                }
+
+                // Barra de abajo.
+                Rectangle {
+                    height: 42px;
+                    background: Estilo.degradado-cabecera;
+                    // Con posición y medidas propias: el texto del zoom (que depende del tamaño
+                    // de la foto en la ventana) no cambia el tamaño de la ventana.
+                    HorizontalLayout {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 2px;
+                        alignment: space-between;
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 2px;
+                            VerticalLayout {
+                                alignment: center;
+                                BotonBarra {
+                                    icono: "M 10 3 L 5 8 L 10 13";
+                                    activo: root.hay-anterior;
+                                    clicked => {
+                                        root.anterior();
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                BotonBarra {
+                                    icono: "M 6 3 L 11 8 L 6 13";
+                                    activo: root.hay-siguiente;
+                                    clicked => {
+                                        root.siguiente();
+                                    }
+                                }
+                            }
+                            Text {
+                                text: root.posicion;
+                                color: Estilo.secundario;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            VerticalLayout {
+                                alignment: center;
+                                BotonBarra {
+                                    icono: "M 3 8 L 13 8";
+                                    activo: root.hay-foto;
+                                    clicked => {
+                                        root.alejar();
+                                    }
+                                }
+                            }
+                            Text {
+                                text: root.hay-foto ? round(root.escala * 100) + " %" : "";
+                                width: 52px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                color: Estilo.icono;
+                                font-size: 12px;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                BotonBarra {
+                                    icono: "M 3 8 L 13 8 M 8 3 L 8 13";
+                                    activo: root.hay-foto;
+                                    clicked => {
+                                        root.acercar();
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                BotonBarra {
+                                    texto: root.zoom == 0 ? "Tamaño real" : "Ajustar";
+                                    activo: root.hay-foto && (root.zoom != 0 || root.ajuste < 1);
+                                    clicked => {
+                                        root.alternar();
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: end;
+                            spacing: 2px;
+                            VerticalLayout {
+                                alignment: center;
+                                BotonBarra {
+                                    texto: "Guardar como…";
+                                    icono: "M 8 2 L 8 10 M 4.5 6.5 L 8 10 L 11.5 6.5 M 2.5 11 L 2.5 13.5 L 13.5 13.5 L 13.5 11";
+                                    activo: root.hay-foto;
+                                    clicked => {
+                                        root.guardar();
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                BotonBarra {
+                                    texto: "Abrir fuera";
+                                    icono: "M 9 2.5 L 13.5 2.5 L 13.5 7 M 13.5 2.5 L 7.5 8.5 M 11.5 9.5 L 11.5 13.5 L 2.5 13.5 L 2.5 4.5 L 6.5 4.5";
+                                    activo: root.hay-foto;
+                                    clicked => {
+                                        root.abrir-sistema();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

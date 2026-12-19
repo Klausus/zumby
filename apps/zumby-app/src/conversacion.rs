@@ -73,6 +73,10 @@ fn vueltas_sticker() -> u32 {
 struct InfoFila {
     id: String,
     autor: String,
+    /// Cómo se llama el autor (para el visor de fotos).
+    nombre: String,
+    /// El pie de una foto (para el visor).
+    pie: String,
     fecha: i64,
     /// Línea de sistema (zumbido): la fila siguiente lleva cabecera.
     sistema: bool,
@@ -786,8 +790,15 @@ impl Conversacion {
         let autor = crate::texto::una_linea(&autor);
         let texto = m.content.text();
         let zumbido = !g.borrado && matches!(m.content, MessageContent::Text { .. }) && es_zumbido(texto);
-        let mut info =
-            InfoFila { id: m.id.clone(), autor: m.sender_id.clone(), fecha: m.date, sistema: zumbido, medio: None };
+        let mut info = InfoFila {
+            id: m.id.clone(),
+            autor: m.sender_id.clone(),
+            nombre: autor.clone(),
+            pie: String::new(),
+            fecha: m.date,
+            sistema: zumbido,
+            medio: None,
+        };
         let mut multimedia = Multimedia::default();
 
         // TODO(i18n): las líneas se traducirán con Fluent (§9).
@@ -816,6 +827,9 @@ impl Conversacion {
                     (TipoMensaje::Aviso, StyledText::from_plain_text(&descripcion(&m.content)), false)
                 }
                 otro => {
+                    if let MessageContent::Photo { caption, .. } = otro {
+                        info.pie = caption.text.clone();
+                    }
                     let (tipo, medio, datos) = multimedia_de(otro);
                     info.medio = Some(medio);
                     multimedia = datos;
@@ -1136,11 +1150,42 @@ impl Conversacion {
             TipoMedio::Sticker => self.animar(id),
             TipoMedio::Animacion if modo.is_none() => self.animar(id),
             TipoMedio::Voz => self.reproducir(app, id),
+            TipoMedio::Foto => self.abrir_visor(app, id),
             _ => match &medio.fichero.ruta {
                 Some(ruta) => self.abrir_fichero(id, ruta, modo),
                 None => self.esperar(app, &medio.fichero.id, id, Para::Abrir(modo)),
             },
         }
+    }
+
+    /// Abre la foto `id` en el visor, con las demás fotos cargadas de la conversación para pasar
+    /// de una a otra.
+    fn abrir_visor(&self, app: &App, id: &str) {
+        let hoy = Local::now().date_naive();
+        let mut indice = 0;
+        let fotos: Vec<crate::visor::Foto> = self
+            .filas
+            .borrow()
+            .iter()
+            .filter(|f| f.medio.as_ref().is_some_and(|m| m.tipo == TipoMedio::Foto))
+            .enumerate()
+            .map(|(i, f)| {
+                if f.id == id {
+                    indice = i;
+                }
+                let fichero = &f.medio.as_ref().expect("filtrada").fichero;
+                crate::visor::Foto {
+                    fichero: fichero.id.clone(),
+                    ruta: fichero.ruta.clone(),
+                    autor: f.nombre.clone(),
+                    // TODO(i18n): con Fluent (§9).
+                    cuando: format!("{} a las {}", nombre_dia(f.fecha, hoy), hora(f.fecha)),
+                    pie: f.pie.clone(),
+                    fecha: f.fecha,
+                }
+            })
+            .collect();
+        crate::visor::abrir(app, &self.cuenta, fotos, indice);
     }
 
     /// Abre el fichero con la aplicación del sistema, sea del tipo que sea (el «Abrir» de un audio).
@@ -1841,6 +1886,8 @@ mod tests {
         let fila = |autor: &str, fecha| InfoFila {
             id: String::new(),
             autor: autor.into(),
+            nombre: String::new(),
+            pie: String::new(),
             fecha,
             sistema: false,
             medio: None,

@@ -62,6 +62,7 @@ mod sonidos;
 mod texto;
 mod video;
 mod vincular;
+mod visor;
 mod webm;
 
 use std::cell::{Cell, RefCell};
@@ -213,6 +214,8 @@ pub struct App {
     desarrollo: bool,
     /// La ventana del modo lite, si es el modo elegido (§5).
     lite: RefCell<Option<Rc<lite::Lite>>>,
+    /// El visor de fotos, si está abierto.
+    pub visor: RefCell<Option<Rc<visor::Visor>>>,
 }
 
 /// En Wayland las apps no pueden colocar ni mover sus ventanas (§8, §15).
@@ -460,6 +463,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         clave_en_fichero: desarrollo && !op.llavero,
         desarrollo,
         lite: RefCell::default(),
+        visor: RefCell::default(),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
@@ -751,6 +755,10 @@ impl App {
                     self.conversaciones.borrow().values().filter(|c| c.cuenta == cuenta).cloned().collect();
                 for c in abiertas {
                     c.descargado(self, &fichero, &ruta);
+                }
+                let visor = self.visor.borrow().clone();
+                if let Some(v) = visor {
+                    v.descargado(&cuenta, &fichero, &ruta);
                 }
             }
             Aviso::Login { cuenta, estado } => {
@@ -1518,6 +1526,11 @@ impl App {
         let clave = (CUENTA_PRUEBAS.to_string(), chat.to_string());
         let Some(c) = self.conversaciones.borrow().get(&clave).cloned() else { return };
         guardar_captura(c.ventana.window(), ruta);
+        // Con el visor de fotos abierto (--pulsar en una foto), también el visor.
+        if let Some(v) = self.visor.borrow().as_ref() {
+            let nombre = format!("{}-visor.png", ruta.file_stem().unwrap_or_default().to_string_lossy());
+            guardar_captura(v.ventana.window(), &ruta.with_file_name(nombre));
+        }
     }
 }
 
