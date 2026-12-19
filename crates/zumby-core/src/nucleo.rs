@@ -150,6 +150,8 @@ pub struct Saliente {
     pub ancho: Option<u32>,
     pub alto: Option<u32>,
     pub mime: Option<String>,
+    /// Miniatura (de un vídeo). Se copia como el fichero.
+    pub miniatura: Option<PathBuf>,
 }
 
 /// En qué punto está la vinculación de una cuenta.
@@ -403,10 +405,15 @@ impl Nucleo {
         runtime.spawn(async move {
             let resultado = async {
                 let ruta = copiar_para_enviar(&saliente.origen, &carpeta)?;
+                let miniatura = match &saliente.miniatura {
+                    Some(m) => Some(copiar_para_enviar(m, &carpeta)?.display().to_string()),
+                    None => None,
+                };
                 let params = SendMediaParams {
                     chat_id: chat.clone(),
                     kind: saliente.tipo,
                     path: ruta.display().to_string(),
+                    thumbnail: miniatura,
                     caption: saliente.pie,
                     duration: saliente.duracion,
                     waveform: saliente.onda,

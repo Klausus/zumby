@@ -447,6 +447,8 @@ pub enum MediaKind {
     Voice,
     Audio,
     Document,
+    /// GIF (o vídeo sin sonido) que se anima solo en la conversación, sin abrir un reproductor.
+    Animation,
 }
 
 /// Parámetros de `send_media`. La respuesta es el `ChatMessage` enviado. **El fichero va por
@@ -458,6 +460,9 @@ pub struct SendMediaParams {
     pub path: String,
     #[serde(default)]
     pub caption: FormattedText,
+    /// Miniatura de un vídeo (JPEG de 320 px como mucho), también por ruta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<String>,
     /// Segundos (notas de voz, audio y vídeo).
     #[serde(default)]
     pub duration: u32,

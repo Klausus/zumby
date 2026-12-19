@@ -99,6 +99,57 @@ fn extraer(ruta: &Path, lado: u32) -> Result<RgbaImage, String> {
     })
 }
 
+/// Duración y medidas de un vídeo, tal como se ve (con el giro aplicado: los vídeos del móvil
+/// en vertical se graban apaisados y con un giro de 90°).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DatosVideo {
+    pub segundos: u32,
+    pub ancho: u32,
+    pub alto: u32,
+}
+
+/// Lo lee el sistema (en macOS, AVFoundation). `None` si no es un vídeo que sepa abrir.
+#[cfg(target_os = "macos")]
+pub fn datos_video(ruta: &Path) -> Option<DatosVideo> {
+    use objc2_av_foundation::{AVMediaTypeVideo, AVURLAsset};
+    use objc2_foundation::{NSString, NSURL};
+
+    objc2::rc::autoreleasepool(|_| {
+        // SAFETY: objetos de AVFoundation creados aquí y usados según su documentación.
+        unsafe {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&ruta.to_string_lossy()));
+            let video = AVURLAsset::URLAssetWithURL_options(&url, None);
+            #[allow(deprecated)] // La alternativa es asíncrona (loadTracks).
+            let pista = video.tracksWithMediaType(AVMediaTypeVideo?).firstObject()?;
+            let natural = pista.naturalSize();
+            let giro = pista.preferredTransform();
+            let (mut ancho, mut alto) = (natural.width.abs(), natural.height.abs());
+            if giro.a.abs() < giro.b.abs() {
+                std::mem::swap(&mut ancho, &mut alto);
+            }
+            let total = video.duration().seconds();
+            if ancho < 1.0 || alto < 1.0 || !total.is_finite() || total < 0.0 {
+                return None;
+            }
+            Some(DatosVideo { segundos: total.round() as u32, ancho: ancho.round() as u32, alto: alto.round() as u32 })
+        }
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn datos_video(_ruta: &Path) -> Option<DatosVideo> {
+    None
+}
+
+/// Una miniatura JPEG de `lado` px como mucho para mandarla con el vídeo (Telegram pide JPEG de
+/// 320 px como mucho).
+pub fn guardar_miniatura(ruta: &Path, lado: u32, destino: &Path) -> Result<(), String> {
+    let imagen = extraer(ruta, lado)?;
+    let rgb = image::DynamicImage::ImageRgba8(imagen).into_rgb8();
+    let mut fichero = std::fs::File::create(destino).map_err(|e| e.to_string())?;
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut fichero, 85).encode_image(&rgb).map_err(|e| e.to_string())
+}
+
 #[cfg(not(target_os = "macos"))]
 fn extraer(_ruta: &Path, _lado: u32) -> Result<RgbaImage, String> {
     Err("las miniaturas de vídeo aún no se generan en este sistema".into())
@@ -124,6 +175,28 @@ mod tests {
         // La segunda vez sale de la caché, igual.
         assert_eq!(miniatura(&video, 320, &cache).unwrap().dimensions(), imagen.dimensions());
         let _ = std::fs::remove_dir_all(cache);
+    }
+
+    /// Con `ZUMBY_VIDEO_PRUEBA` (un vídeo apaisado de 3 s o más): su duración y medidas, y una
+    /// miniatura JPEG para enviarlo.
+    #[test]
+    fn datos_y_miniatura_para_enviar() {
+        let Ok(video) = std::env::var("ZUMBY_VIDEO_PRUEBA") else { return };
+        let datos = datos_video(Path::new(&video)).expect("es un vídeo");
+        assert!(datos.segundos >= 3 && datos.ancho > datos.alto, "{datos:?}");
+        let jpeg = std::env::temp_dir().join(format!("zumby-miniatura-{}.jpg", std::process::id()));
+        guardar_miniatura(Path::new(&video), 320, &jpeg).unwrap();
+        let (ancho, alto) = image::image_dimensions(&jpeg).unwrap();
+        assert!(ancho == 320 && alto < 320, "{ancho}×{alto}");
+        let _ = std::fs::remove_file(jpeg);
+    }
+
+    #[test]
+    fn un_audio_no_tiene_datos_de_video() {
+        let ruta = std::env::temp_dir().join(format!("zumby-no-video-{}.mp4", std::process::id()));
+        std::fs::write(&ruta, b"no es un mp4").unwrap();
+        assert_eq!(datos_video(&ruta), None);
+        let _ = std::fs::remove_file(ruta);
     }
 
     #[test]

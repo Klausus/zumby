@@ -231,6 +231,7 @@ fn enviar_un_fichero() {
         ancho: None,
         alto: None,
         mime: None,
+        miniatura: None,
     };
     nucleo.enviar_medio("fake-1", "1", saliente);
     let propio = esperar(&rx, |a| matches!(a, Aviso::Mensaje { mensaje, .. } if mensaje.outgoing));
@@ -268,5 +269,6 @@ fn saliente_vacio() -> zumby_core::nucleo::Saliente {
         ancho: None,
         alto: None,
         mime: None,
+        miniatura: None,
     }
 }

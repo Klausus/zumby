@@ -462,6 +462,12 @@ async fn enviar_medio(m: &Arc<Modulo>, p: &SendMediaParams) -> Result<proto::Cha
     let pie = (!p.caption.text.is_empty()).then(|| convertir::texto_tdlib(&p.caption));
     let lado = |n: Option<u32>| n.unwrap_or(0).min(i32::MAX as u32) as i32;
     let duracion = p.duration.min(i32::MAX as u32) as i32;
+    // TDLib acepta 0 × 0 en las medidas de la miniatura («si no se saben»).
+    let miniatura = p.thumbnail.as_ref().map(|r| types::InputThumbnail {
+        thumbnail: enums::InputFile::Local(types::InputFileLocal { path: r.clone() }),
+        width: 0,
+        height: 0,
+    });
     let contenido = match p.kind {
         MediaKind::Photo => enums::InputMessageContent::InputMessagePhoto(types::InputMessagePhoto {
             photo: fichero,
@@ -483,7 +489,7 @@ async fn enviar_medio(m: &Arc<Modulo>, p: &SendMediaParams) -> Result<proto::Cha
         }),
         MediaKind::Video => enums::InputMessageContent::InputMessageVideo(types::InputMessageVideo {
             video: fichero,
-            thumbnail: None,
+            thumbnail: miniatura,
             cover: None,
             start_timestamp: 0,
             added_sticker_file_ids: Vec::new(),
@@ -509,6 +515,17 @@ async fn enviar_medio(m: &Arc<Modulo>, p: &SendMediaParams) -> Result<proto::Cha
             thumbnail: None,
             disable_content_type_detection: false,
             caption: pie,
+        }),
+        MediaKind::Animation => enums::InputMessageContent::InputMessageAnimation(types::InputMessageAnimation {
+            animation: fichero,
+            thumbnail: miniatura,
+            added_sticker_file_ids: Vec::new(),
+            duration: duracion,
+            width: lado(p.width),
+            height: lado(p.height),
+            caption: pie,
+            show_caption_above_media: false,
+            has_spoiler: false,
         }),
     };
     enviar(m, &p.chat_id, contenido, ESPERA_SUBIDA).await

@@ -3,8 +3,10 @@
 //!
 //! - Los adjuntos se preparan debajo de la barra del cuadro de escribir, con su miniatura, y se
 //!   envían con «Enviar». El texto que haya va como pie del primero.
-//! - JPEG, PNG y WebP de hasta 10 MB van como foto (el servicio la comprime); lo demás, como
-//!   documento. TODO: vídeo y audio como tales (hace falta saber su duración y sus medidas).
+//! - JPEG, PNG y WebP de hasta 10 MB van como foto (el servicio la comprime); MP4, M4V y MOV,
+//!   como vídeo, con su duración, medidas y una miniatura que saca el sistema (si no se puede
+//!   leer, como documento); los GIF de hasta 20 MB, como animación (se animan solos, sin abrir un
+//!   reproductor); los audios, como audio; lo demás, como documento.
 //! - El núcleo copia cada fichero a la carpeta de la cuenta y llama a `send_media`. Mientras,
 //!   debajo de los mensajes sale «Enviando…»; si falla, el error en rojo.
 //! - La nota de voz se graba con `grabar.rs`, se codifica en otro hilo y se guarda directamente en
@@ -28,6 +30,10 @@ use crate::{Adjunto, App};
 const MAXIMO_FICHERO: u64 = 2 * 1024 * 1024 * 1024;
 /// Las fotos más grandes van como documento (límite de Telegram para fotos).
 const MAXIMO_FOTO: u64 = 10 * 1024 * 1024;
+/// Los GIF más grandes van como documento (como al recibirlos, `MAX_ANIMACION`).
+const MAXIMO_GIF: u64 = 20 * 1024 * 1024;
+/// Lado de la miniatura que se manda con un vídeo (Telegram pide 320 px como mucho).
+const LADO_MINIATURA_VIDEO: u32 = 320;
 /// Adjuntos a la vez.
 const MAXIMO_ADJUNTOS: usize = 10;
 /// Lado de la miniatura, en píxeles físicos (36 px lógicos en pantallas de doble densidad).
@@ -43,7 +49,7 @@ struct Preparado {
     alto: Option<u32>,
     mime: Option<String>,
     miniatura: Option<Image>,
-    /// Duración de un audio.
+    /// Duración de un audio o un vídeo.
     segundos: u32,
 }
 
@@ -102,11 +108,19 @@ impl Envio {
                 None => (tipo, mime) = (MediaKind::Document, None),
             }
         }
-        let (ancho, alto) = match tipo {
-            MediaKind::Photo => image::image_dimensions(ruta).map_or((None, None), |(a, b)| (Some(a), Some(b))),
-            _ => (None, None),
-        };
-        if tipo == MediaKind::Photo {
+        let (mut ancho, mut alto) = (None, None);
+        match tipo {
+            MediaKind::Photo | MediaKind::Animation => {
+                (ancho, alto) = image::image_dimensions(ruta).map_or((None, None), |(a, b)| (Some(a), Some(b)));
+            }
+            // Un vídeo que el sistema no sabe leer va como documento.
+            MediaKind::Video => match crate::fotograma::datos_video(ruta) {
+                Some(d) => (segundos, ancho, alto) = (d.segundos, Some(d.ancho), Some(d.alto)),
+                None => (tipo, mime) = (MediaKind::Document, None),
+            },
+            _ => {}
+        }
+        if matches!(tipo, MediaKind::Photo | MediaKind::Video | MediaKind::Animation) {
             let _ = app.imagenes.send(Peticion {
                 cuenta: c.cuenta.clone(),
                 chat: c.chat.clone(),
@@ -157,8 +171,12 @@ impl Envio {
     pub fn enviar(&self, c: &Conversacion, app: &App, texto: &str) {
         let adjuntos = std::mem::take(&mut *self.adjuntos.borrow_mut());
         let total = adjuntos.len();
+        let carpeta = app.datos.join("cuentas").join(&c.cuenta).join("enviados");
         for (i, a) in adjuntos.into_iter().enumerate() {
             let pie = if i == 0 { FormattedText::plain(texto) } else { FormattedText::default() };
+            // La miniatura del vídeo (~25 ms), directamente en la carpeta de la cuenta. Sin ella
+            // se envía igual.
+            let miniatura = (a.tipo == MediaKind::Video).then(|| miniatura_video(&a.ruta, &carpeta)).flatten();
             let saliente = Saliente {
                 tipo: a.tipo,
                 origen: a.ruta,
@@ -168,6 +186,7 @@ impl Envio {
                 ancho: a.ancho,
                 alto: a.alto,
                 mime: a.mime,
+                miniatura,
             };
             app.nucleo.enviar_medio(&c.cuenta, &c.chat, saliente);
             self.empieza(c, if total == 1 { Some(&a.nombre) } else { None });
@@ -336,6 +355,7 @@ fn nota_lista(cuenta: &str, chat: &str, nota: Result<grabar::Nota, String>) {
                 ancho: None,
                 alto: None,
                 mime: Some("audio/ogg".into()),
+                miniatura: None,
             };
             app.nucleo.enviar_medio(cuenta, chat, saliente);
             if let Some(c) = c {
@@ -349,10 +369,26 @@ fn nota_lista(cuenta: &str, chat: &str, nota: Result<grabar::Nota, String>) {
     }
 }
 
-/// Foto (JPEG, PNG o WebP de hasta 10 MB) o documento, y su tipo MIME si se sabe.
+/// Saca la miniatura de un vídeo para mandarla con él.
+fn miniatura_video(video: &Path, carpeta: &Path) -> Option<PathBuf> {
+    let marca = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let destino = carpeta.join(format!("miniatura-{marca}.jpg"));
+    let hecha = std::fs::create_dir_all(carpeta)
+        .map_err(|e| e.to_string())
+        .and_then(|()| crate::fotograma::guardar_miniatura(video, LADO_MINIATURA_VIDEO, &destino));
+    match hecha {
+        Ok(()) => Some(destino),
+        Err(e) => {
+            eprintln!("[zumby] sin miniatura para {}: {e}", video.display());
+            None
+        }
+    }
+}
+
 /// Audios que Zumby sabe reproducir (y que se envían como audio).
 pub const EXTENSIONES_AUDIO: &[&str] = &["mp3", "m4a", "aac", "ogg", "oga", "opus", "flac", "wav", "aif", "aiff"];
 
+/// Qué se envía (foto, vídeo, animación, audio o documento) y su tipo MIME si se sabe.
 fn clasificar(ruta: &Path, tamano: u64) -> (MediaKind, Option<String>) {
     let extension = ruta.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let foto = match extension.as_str() {
@@ -365,6 +401,12 @@ fn clasificar(ruta: &Path, tamano: u64) -> (MediaKind, Option<String>) {
         && tamano <= MAXIMO_FOTO
     {
         return (MediaKind::Photo, Some(m.into()));
+    }
+    match extension.as_str() {
+        "mp4" | "m4v" => return (MediaKind::Video, Some("video/mp4".into())),
+        "mov" => return (MediaKind::Video, Some("video/quicktime".into())),
+        "gif" if tamano <= MAXIMO_GIF => return (MediaKind::Animation, Some("image/gif".into())),
+        _ => {}
     }
     let audio = match extension.as_str() {
         "mp3" => "audio/mpeg",
@@ -391,6 +433,7 @@ fn tipo_texto(tipo: MediaKind) -> &'static str {
         MediaKind::Voice => "nota de voz",
         MediaKind::Audio => "audio",
         MediaKind::Document => "documento",
+        MediaKind::Animation => "GIF",
     }
 }
 
@@ -410,10 +453,19 @@ mod tests {
         assert_eq!(foto("captura.png", 500_000), MediaKind::Photo);
         // Demasiado grande para foto, o formato que no es de foto.
         assert_eq!(foto("panorama.jpg", 20_000_000), MediaKind::Document);
-        assert_eq!(foto("animada.gif", 100_000), MediaKind::Document);
+        assert_eq!(foto("panorama.gif", 30_000_000), MediaKind::Document);
         assert_eq!(foto("informe.pdf", 100_000), MediaKind::Document);
         assert_eq!(foto("sin-extension", 100), MediaKind::Document);
         assert_eq!(clasificar(Path::new("a.jpeg"), 1).1.as_deref(), Some("image/jpeg"));
+    }
+
+    #[test]
+    fn videos_y_gif() {
+        let tipo = |nombre: &str, tam| clasificar(Path::new(nombre), tam);
+        assert_eq!(tipo("viaje.MP4", 50_000_000), (MediaKind::Video, Some("video/mp4".into())));
+        assert_eq!(tipo("IMG_0001.MOV", 50_000_000), (MediaKind::Video, Some("video/quicktime".into())));
+        assert_eq!(tipo("gato.gif", 2_000_000), (MediaKind::Animation, Some("image/gif".into())));
+        assert_eq!(tipo("pelicula.mkv", 50_000_000).0, MediaKind::Document);
     }
 
     #[test]
