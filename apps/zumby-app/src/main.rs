@@ -1726,26 +1726,45 @@ fn probar_rueda(ventana: slint::Weak<VentanaConversacion>, pasos: u32) {
     });
 }
 
-/// `--maximizar`: maximiza a los 1,5 s y restaura a los 3 s, diciendo dónde está la ventana.
+/// `--maximizar`: pone la ventana a la derecha, la maximiza y la restaura. Tras cada paso apunta
+/// durante 0,6 s, cada 20 ms, dónde está y su tamaño (si cambian): así se ve si pasa por
+/// posiciones intermedias. (Cuándo dibuja no se puede saber: el renderizador por CPU no tiene
+/// `set_rendering_notifier`.)
 fn probar_maximizar(ventana: slint::Weak<VentanaConversacion>) {
-    let decir = |v: &VentanaConversacion, cuando: &str| {
+    let desde: Rc<Cell<Option<std::time::Instant>>> = Rc::default();
+    let medida = |v: &VentanaConversacion| {
         let w = v.window();
         let (p, t) = (w.position().to_logical(w.scale_factor()), w.size().to_logical(w.scale_factor()));
-        eprintln!("[zumby] {cuando}: en ({:.0}, {:.0}), {:.0}×{:.0}", p.x, p.y, t.width, t.height);
+        format!("en ({:.0}, {:.0}), {:.0}×{:.0}", p.x, p.y, t.width, t.height)
     };
-    for (ms, paso) in [(1000u64, "antes"), (1500, "maximizar"), (4000, "restaurar"), (6500, "después")] {
-        let v = ventana.clone();
+    let pasos: [(u64, &str); 4] = [(800, "a la derecha"), (1500, "maximizar"), (3000, "restaurar"), (4500, "fin")];
+    for (ms, paso) in pasos {
+        let (v, desde) = (ventana.clone(), desde.clone());
         Timer::single_shot(Duration::from_millis(ms), move || {
             let Some(v) = v.upgrade() else { return };
             match paso {
-                "maximizar" | "restaurar" => alternar_maximizada(v.window()),
-                _ => decir(&v, paso),
+                "a la derecha" => {
+                    v.window().set_position(slint::LogicalPosition::new(950.0, 200.0));
+                    return;
+                }
+                "fin" => {
+                    desde.set(None);
+                    return;
+                }
+                _ => {}
             }
-            if paso != "antes" && paso != "después" {
-                let d = v.as_weak();
-                Timer::single_shot(Duration::from_millis(900), move || {
-                    if let Some(v) = d.upgrade() {
-                        decir(&v, &format!("tras {paso}"));
+            eprintln!("[zumby] {paso}, desde {}", medida(&v));
+            desde.set(Some(std::time::Instant::now()));
+            alternar_maximizada(v.window());
+            let ultima = Rc::new(RefCell::new(String::new()));
+            for paso_ms in (0..=600u64).step_by(20) {
+                let (v, desde, ultima) = (v.as_weak(), desde.clone(), ultima.clone());
+                Timer::single_shot(Duration::from_millis(paso_ms), move || {
+                    let (Some(v), Some(t)) = (v.upgrade(), desde.get()) else { return };
+                    let ahora = medida(&v);
+                    if *ultima.borrow() != ahora {
+                        eprintln!("[zumby]   +{:>3} ms ventana {ahora}", t.elapsed().as_millis());
+                        *ultima.borrow_mut() = ahora;
                     }
                 });
             }
@@ -1755,10 +1774,12 @@ fn probar_maximizar(ventana: slint::Weak<VentanaConversacion>) {
 
 /// Maximiza la ventana o la devuelve a su tamaño.
 ///
-/// En macOS se hace con el propio `NSWindow`: el maximizar de winit para ventanas sin marco
-/// primero la movía arriba a la izquierda y después la agrandaba (dos pasos que se veían). Así
-/// el sistema cambia posición y tamaño de una vez, con su animación, hasta la zona visible de su
-/// pantalla (sin tapar la barra de menús ni el Dock). Se guarda el marco anterior para volver.
+/// En macOS se hace con el propio `NSWindow`, hasta la zona visible de su pantalla (sin tapar
+/// la barra de menús ni el Dock), y se guarda el marco anterior para volver. **Sin animación**:
+/// mientras macOS anima el marco (~0,35 s) el hilo principal está ocupado y Slint no redibuja, así
+/// que el contenido se quedaba a su tamaño anterior pegado arriba a la izquierda y parecía que la
+/// ventana se movía a la esquina y luego crecía (pasaba igual con el maximizar de winit). Sin
+/// animación cambia de una vez y se redibuja en el siguiente fotograma.
 #[cfg(target_os = "macos")]
 pub fn alternar_maximizada(ventana: &slint::Window) {
     use objc2::msg_send;
@@ -1799,7 +1820,7 @@ pub fn alternar_maximizada(ventana: &slint::Window) {
                 MARCOS.with(|m| m.borrow_mut().insert(clave, marco));
                 visible
             };
-            let _: () = msg_send![&*v, setFrame: destino, display: true, animate: true];
+            let _: () = msg_send![&*v, setFrame: destino, display: true, animate: false];
         }
     });
 }
