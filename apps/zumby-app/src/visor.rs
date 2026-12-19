@@ -1,5 +1,6 @@
 //! Visor de fotos propio (`ui/visor.slint`). Pulsar una foto de la conversación la abre aquí en
-//! grande, con zoom; con las flechas se pasa por las demás fotos cargadas de esa conversación.
+//! grande, ajustada a la ventana (con «Ampliar a la ventana», que se recuerda, también se
+//! agrandan las pequeñas) y con zoom; con las flechas se pasa por las demás fotos cargadas de esa conversación.
 //! «Abrir fuera» la abre con la aplicación del sistema y «Guardar como…» la copia donde se elija.
 //!
 //! Hay un solo visor: abrir otra foto cambia la que se ve. La foto se decodifica en otro hilo,
@@ -48,6 +49,7 @@ pub fn abrir(app: &App, cuenta: &str, fotos: Vec<Foto>, indice: usize) {
         Some(v) => v,
         None => match Visor::crear() {
             Ok(v) => {
+                v.ventana.set_ampliar(app.prefs().visor_ampliar);
                 *app.visor.borrow_mut() = Some(v.clone());
                 v
             }
@@ -99,6 +101,12 @@ impl Visor {
         w.on_anterior(|| con(|app, v| v.mostrar(app, v.actual.get().saturating_sub(1))));
         w.on_siguiente(|| con(|app, v| v.mostrar(app, v.actual.get() + 1)));
         w.on_guardar(|| con(|_, v| v.guardar()));
+        w.on_ampliar_cambiado(|ampliar| {
+            con(|app, _| {
+                app.prefs.borrow_mut().visor_ampliar = ampliar;
+                app.guardar_preferencias();
+            })
+        });
         w.on_abrir_sistema(|| {
             con(|_, v| {
                 if let Some(ruta) = v.ruta_actual()

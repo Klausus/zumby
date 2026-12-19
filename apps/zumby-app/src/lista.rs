@@ -52,6 +52,8 @@ pub struct Preferencias {
     pub servicios_desactivados: BTreeSet<String>,
     /// Modo de ventanas: "clasico" o "lite" (§5).
     pub modo: String,
+    /// Visor de fotos: agrandar las fotos pequeñas hasta llenar la ventana.
+    pub visor_ampliar: bool,
 }
 
 impl Default for Preferencias {
@@ -74,6 +76,7 @@ impl Default for Preferencias {
             stickers_siempre: false,
             servicios_desactivados: BTreeSet::new(),
             modo: "clasico".into(),
+            visor_ampliar: false,
         }
     }
 }

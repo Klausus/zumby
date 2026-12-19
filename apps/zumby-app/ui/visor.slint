@@ -1,4 +1,5 @@
-// Visor de fotos propio: la foto ajustada a la ventana, zoom (botones, doble clic, Ctrl/⌘ +
+// Visor de fotos propio: la foto ajustada a la ventana (con «Ampliar a la ventana», también
+// las pequeñas se agrandan hasta llenarla; tecla A), zoom (botones, doble clic, Ctrl/⌘ +
 // rueda y teclas + - 0), arrastrar para moverla con zoom, anterior y siguiente (flechas del
 // teclado o de los lados) entre las fotos de la conversación, «Guardar como…» y «Abrir fuera»
 // («Abrir fuera»: con la aplicación del sistema). Esc cierra.
@@ -38,7 +39,7 @@ export component VentanaVisor inherits Window {
     background: transparent;
     preferred-width: 960px;
     preferred-height: 720px;
-    min-width: 600px;
+    min-width: 760px;
     min-height: 380px;
     default-font-family: "Segoe UI";
     default-font-size: 13px;
@@ -57,6 +58,9 @@ export component VentanaVisor inherits Window {
     in property <bool> hay-siguiente;
     // 0 = ajustada a la ventana; si no, la escala (1 = tamaño real).
     in-out property <float> zoom: 0;
+    // «Ampliar a la ventana»: ajustada, también se agrandan las fotos pequeñas para llenar la
+    // ventana (si no, se quedan a su tamaño real). Se recuerda.
+    in-out property <bool> ampliar;
 
     callback arrastrar();
     callback minimizar();
@@ -66,13 +70,15 @@ export component VentanaVisor inherits Window {
     callback siguiente();
     callback guardar();
     callback abrir-sistema();
+    callback ampliar-cambiado(bool);
 
     // Medidas de la foto a tamaño real (un píxel de la foto, uno de la pantalla).
     property <length> ancho-foto: root.foto.width * 1phx;
     property <length> alto-foto: root.foto.height * 1phx;
-    // Escala para que quepa entera, sin agrandar las pequeñas.
-    property <float> ajuste: root.ancho-foto > 0 && root.alto-foto > 0
-        ? min(1, min(lienzo.width / root.ancho-foto, lienzo.height / root.alto-foto)) : 1;
+    // Escala para que quepa entera; sin «ampliar», sin agrandar las pequeñas.
+    property <float> encaje: root.ancho-foto > 0 && root.alto-foto > 0
+        ? min(lienzo.width / root.ancho-foto, lienzo.height / root.alto-foto) : 1;
+    property <float> ajuste: root.ampliar ? root.encaje : min(1, root.encaje);
     property <float> escala: root.zoom > 0 ? root.zoom : root.ajuste;
 
     function acercar() {
@@ -83,7 +89,12 @@ export component VentanaVisor inherits Window {
     }
     // Ajustada ↔ tamaño real.
     function alternar() {
-        root.zoom = root.zoom == 0 && root.ajuste < 1 ? 1 : 0;
+        root.zoom = root.zoom == 0 && root.ajuste != 1 ? 1 : 0;
+    }
+    function alternar-ampliar() {
+        root.ampliar = !root.ampliar;
+        root.zoom = 0;
+        root.ampliar-cambiado(root.ampliar);
     }
 
     init => {
@@ -110,6 +121,10 @@ export component VentanaVisor inherits Window {
             }
             if (evento.text == "-") {
                 root.alejar();
+                return accept;
+            }
+            if (evento.text == "a" || evento.text == "A") {
+                root.alternar-ampliar();
                 return accept;
             }
             if (evento.text == "0") {
@@ -306,9 +321,20 @@ export component VentanaVisor inherits Window {
                                 alignment: center;
                                 BotonBarra {
                                     texto: root.zoom == 0 ? "Tamaño real" : "Ajustar";
-                                    activo: root.hay-foto && (root.zoom != 0 || root.ajuste < 1);
+                                    activo: root.hay-foto && (root.zoom != 0 || root.ajuste != 1);
                                     clicked => {
                                         root.alternar();
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                BotonBarra {
+                                    texto: "Ampliar a la ventana";
+                                    icono: "M 2.5 6 L 2.5 2.5 L 6 2.5 M 10 2.5 L 13.5 2.5 L 13.5 6 M 13.5 10 L 13.5 13.5 L 10 13.5 M 6 13.5 L 2.5 13.5 L 2.5 10";
+                                    marcado: root.ampliar;
+                                    clicked => {
+                                        root.alternar-ampliar();
                                     }
                                 }
                             }

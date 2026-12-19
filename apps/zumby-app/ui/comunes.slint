@@ -366,11 +366,15 @@ export component BotonBarra inherits Rectangle {
     in property <string> texto;
     in property <string> icono;
     in property <bool> activo: true;
+    // Opción encendida (un botón que se queda pulsado).
+    in property <bool> marcado;
     callback clicked();
     height: 30px;
     width: fila.preferred-width + 18px;
     border-radius: 4px;
-    background: zona.has-hover && root.activo ? #dbe9fb : transparent;
+    border-width: root.marcado ? 1px : 0;
+    border-color: #9dbbe3;
+    background: root.marcado ? (zona.has-hover ? #c4d9f4 : #d3e3f8) : zona.has-hover && root.activo ? #dbe9fb : transparent;
     opacity: root.activo ? 1 : 0.5;
     fila := HorizontalLayout {
         x: 9px;
