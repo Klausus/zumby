@@ -26,6 +26,10 @@
 //!   --espera MS           (con --captura) espera MS milisegundos antes de capturar (por defecto, 1 s)
 //!   --alto PX             (con --abrir) alto de la ventana de conversación, para capturar más
 //!   --pulsar ID           (con --abrir) pulsa el mensaje ID (reproduce la nota, abre el vídeo…)
+//!   --maximizar           (con --abrir) maximiza la conversación y la restaura, y dice su
+//!                         posición y tamaño en cada paso
+//!   --rueda N             (con --abrir) mueve la rueda del ratón N veces hacia arriba sobre la
+//!                         lista (como el usuario, cada 40 ms) y dice dónde se queda
 //!   --captura-lista RUTA.png  guarda una captura de la lista de chats (o de la ventana lite) a los
 //!                         8 s y sale
 //!   --anadir-telegram     como pulsar «+ Telegram»; con --captura, guarda la ventana del QR a los 8 s
@@ -96,6 +100,8 @@ struct Opciones {
     abrir: Option<String>,
     alto: Option<f32>,
     pulsar: Option<String>,
+    rueda: Option<u32>,
+    maximizar: bool,
     captura: Option<PathBuf>,
     espera: Option<u64>,
     modo: Option<String>,
@@ -121,6 +127,8 @@ fn opciones() -> Opciones {
         abrir: None,
         alto: None,
         pulsar: None,
+        rueda: None,
+        maximizar: false,
         captura: None,
         espera: None,
         modo: None,
@@ -147,6 +155,8 @@ fn opciones() -> Opciones {
             "--simular-grabacion" => o.simular_grabacion = true,
             "--alto" => o.alto = args.next().and_then(|a| a.parse().ok()),
             "--pulsar" => o.pulsar = args.next(),
+            "--rueda" => o.rueda = args.next().and_then(|n| n.parse().ok()),
+            "--maximizar" => o.maximizar = true,
             "--captura" => o.captura = args.next().map(PathBuf::from),
             "--espera" => o.espera = args.next().and_then(|s| s.parse().ok()),
             "--subir" => o.subir = true,
@@ -485,6 +495,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let debil = Rc::downgrade(&app);
         let (captura, subir, enviar, espera) = (op.captura.clone(), op.subir, op.enviar.clone(), op.espera);
         let (alto, pulsar, adjuntar, simular) = (op.alto, op.pulsar.clone(), op.adjuntar.clone(), op.simular_grabacion);
+        let (rueda, maximizar) = (op.rueda, op.maximizar);
         let t = Timer::default();
         t.start(slint::TimerMode::SingleShot, Duration::from_millis(1500), move || {
             let Some(app) = debil.upgrade() else { return };
@@ -507,6 +518,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             if let Some(alto) = alto {
                 c.ventana.window().set_size(slint::LogicalSize::new(660.0, alto));
+            }
+            if let Some(pasos) = rueda {
+                probar_rueda(c.ventana.as_weak(), pasos);
+            }
+            if maximizar {
+                probar_maximizar(c.ventana.as_weak());
             }
             if let Some(id) = pulsar.clone() {
                 let v = c.ventana.as_weak();
@@ -1675,7 +1692,119 @@ fn marcar_srgb(_ventana: &slint::Window) -> bool {
     true
 }
 
+/// `--rueda`: tras 1,5 s, `pasos` movimientos de rueda hacia arriba sobre la lista, cada 40 ms,
+/// como el usuario; medio segundo después dice dónde ha quedado la lista.
+fn probar_rueda(ventana: slint::Weak<VentanaConversacion>, pasos: u32) {
+    use slint::platform::WindowEvent;
+    let quedan = Rc::new(Cell::new(pasos));
+    let reloj = Rc::new(Timer::default());
+    let r = reloj.clone();
+    Timer::single_shot(Duration::from_millis(1500), move || {
+        let r2 = r.clone();
+        r.start(TimerMode::Repeated, Duration::from_millis(40), move || {
+            let Some(v) = ventana.upgrade() else { return };
+            if quedan.get() == 0 {
+                r2.stop();
+                let v = v.as_weak();
+                Timer::single_shot(Duration::from_millis(500), move || {
+                    let Some(v) = v.upgrade() else { return };
+                    let abajo = v.get_alto_visible() - v.get_alto_contenido();
+                    eprintln!(
+                        "[zumby] rueda: {:.0} px por encima del final (al final: {})",
+                        v.get_desplazamiento() - abajo,
+                        v.invoke_esta_al_final()
+                    );
+                });
+                return;
+            }
+            quedan.set(quedan.get() - 1);
+            let tamano = v.window().size().to_logical(v.window().scale_factor());
+            let position = slint::LogicalPosition::new(tamano.width / 3.0, tamano.height / 3.0);
+            v.window().dispatch_event(WindowEvent::PointerMoved { position });
+            v.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: 12.0 });
+        });
+    });
+}
+
+/// `--maximizar`: maximiza a los 1,5 s y restaura a los 3 s, diciendo dónde está la ventana.
+fn probar_maximizar(ventana: slint::Weak<VentanaConversacion>) {
+    let decir = |v: &VentanaConversacion, cuando: &str| {
+        let w = v.window();
+        let (p, t) = (w.position().to_logical(w.scale_factor()), w.size().to_logical(w.scale_factor()));
+        eprintln!("[zumby] {cuando}: en ({:.0}, {:.0}), {:.0}×{:.0}", p.x, p.y, t.width, t.height);
+    };
+    for (ms, paso) in [(1000u64, "antes"), (1500, "maximizar"), (4000, "restaurar"), (6500, "después")] {
+        let v = ventana.clone();
+        Timer::single_shot(Duration::from_millis(ms), move || {
+            let Some(v) = v.upgrade() else { return };
+            match paso {
+                "maximizar" | "restaurar" => alternar_maximizada(v.window()),
+                _ => decir(&v, paso),
+            }
+            if paso != "antes" && paso != "después" {
+                let d = v.as_weak();
+                Timer::single_shot(Duration::from_millis(900), move || {
+                    if let Some(v) = d.upgrade() {
+                        decir(&v, &format!("tras {paso}"));
+                    }
+                });
+            }
+        });
+    }
+}
+
 /// Maximiza la ventana o la devuelve a su tamaño.
+///
+/// En macOS se hace con el propio `NSWindow`: el maximizar de winit para ventanas sin marco
+/// primero la movía arriba a la izquierda y después la agrandaba (dos pasos que se veían). Así
+/// el sistema cambia posición y tamaño de una vez, con su animación, hasta la zona visible de su
+/// pantalla (sin tapar la barra de menús ni el Dock). Se guarda el marco anterior para volver.
+#[cfg(target_os = "macos")]
+pub fn alternar_maximizada(ventana: &slint::Window) {
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2::runtime::NSObject;
+    use objc2_core_foundation::CGRect;
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    thread_local! {
+        /// Marco de cada ventana antes de maximizarla (por la dirección de su `NSWindow`).
+        static MARCOS: RefCell<HashMap<usize, CGRect>> = RefCell::default();
+    }
+    let casi_igual = |a: CGRect, b: CGRect| {
+        (a.origin.x - b.origin.x).abs() < 2.0
+            && (a.origin.y - b.origin.y).abs() < 2.0
+            && (a.size.width - b.size.width).abs() < 2.0
+            && (a.size.height - b.size.height).abs() < 2.0
+    };
+    ventana.with_winit_window(|w| {
+        let Ok(asa) = w.window_handle() else { return };
+        let RawWindowHandle::AppKit(asa) = asa.as_raw() else { return };
+        // SAFETY: el `NSView` de la ventana de winit y su `NSWindow`, en el hilo principal.
+        unsafe {
+            let vista: &NSObject = asa.ns_view.cast().as_ref();
+            let Some(v): Option<Retained<NSObject>> = msg_send![vista, window] else { return };
+            let Some(pantalla): Option<Retained<NSObject>> = msg_send![&*v, screen] else { return };
+            let visible: CGRect = msg_send![&*pantalla, visibleFrame];
+            let marco: CGRect = msg_send![&*v, frame];
+            let clave = Retained::as_ptr(&v) as usize;
+            let destino = if casi_igual(marco, visible) {
+                // Ya está maximizada: vuelve a su marco (o, si no se sabe, se queda).
+                match MARCOS.with(|m| m.borrow_mut().remove(&clave)) {
+                    Some(anterior) => anterior,
+                    None => return,
+                }
+            } else {
+                MARCOS.with(|m| m.borrow_mut().insert(clave, marco));
+                visible
+            };
+            let _: () = msg_send![&*v, setFrame: destino, display: true, animate: true];
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn alternar_maximizada(ventana: &slint::Window) {
     ventana.set_maximized(!ventana.is_maximized());
 }

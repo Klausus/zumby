@@ -844,7 +844,9 @@ export component VentanaConversacion inherits Window {
     callback cancelar-grabacion();
     callback terminar-grabacion();
 
-    // La lista está abajo del todo (se mantiene ahí al crecer).
+    // La lista está abajo del todo (se mantiene ahí al crecer). Solo la cambia el usuario al
+    // desplazarla (`scrolled`) o la app al moverla: los ajustes que hace la propia lista al
+    // estimar su alto no la despegan.
     property <bool> pegada: true;
     out property <length> desplazamiento: lista.content-y;
     out property <length> alto-visible: lista.visible-height;
@@ -891,10 +893,12 @@ export component VentanaConversacion inherits Window {
 
     public function ir-al-final() {
         lista.content-y = min(0px, lista.visible-height - lista.content-height);
+        root.pegada = true;
     }
 
     public function poner-desplazamiento(y: length) {
         lista.content-y = max(min(0px, lista.visible-height - lista.content-height), min(0px, y));
+        root.pegada = lista.content-y <= lista.visible-height - lista.content-height + 4px;
     }
 
     // Para volver a la misma posición al cambiar de pestaña (modo lite).
@@ -903,7 +907,7 @@ export component VentanaConversacion inherits Window {
     }
 
     public function esta-al-final() -> bool {
-        lista.content-y <= lista.visible-height - lista.content-height + 30px
+        root.pegada
     }
 
     MarcoVentana {
@@ -1098,8 +1102,15 @@ export component VentanaConversacion inherits Window {
                         // se insertan antes de las filas que la lista tiene creadas, y Slint
                         // mantiene en su sitio lo que se está viendo.
                         // (con cualquier forma de desplazar: rueda, barra o teclado).
+                        // Solo lo que hace el usuario (rueda, trackpad, barra) la despega del
+                        // final, en cuanto sube un poco. Antes se miraba en cada cambio de
+                        // `content-y` con 30 px de margen: al subir desde abajo, la lista seguía
+                        // «pegada» y, al recalcular su alto estimado con las filas nuevas de
+                        // arriba, volvía a bajar sola.
+                        scrolled => {
+                            root.pegada = self.content-y <= self.visible-height - self.content-height + 4px;
+                        }
                         changed content-y => {
-                            root.pegada = self.content-y <= self.visible-height - self.content-height + 30px;
                             if (root.hay-anteriores && self.content-y > -2 * self.visible-height) {
                                 root.cargar-anteriores();
                             }
