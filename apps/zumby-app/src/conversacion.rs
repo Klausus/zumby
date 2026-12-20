@@ -24,7 +24,8 @@ use slint::{
 };
 use zumby_core::almacen::MensajeGuardado;
 use zumby_core::protocolo::{
-    ChatInfo, ChatKind, ChatMessage, ChatSummary, Encryption, FormattedText, MediaFile, MessageContent, TypingEvent,
+    ChatInfo, ChatKind, ChatMessage, ChatSummary, Encryption, FormattedText, MediaFile, MessageContent, PresenceStatus,
+    TypingEvent,
 };
 use zumby_core::zumbido::es_zumbido;
 
@@ -161,6 +162,8 @@ pub struct Conversacion {
     video: Rc<video::Integrado>,
     /// Adjuntos preparados, nota de voz que se graba y envíos en marcha.
     pub envio: crate::enviar::Envio,
+    /// Presencia del contacto (chats individuales).
+    presencia: Cell<Option<PresenceStatus>>,
 }
 
 impl Conversacion {
@@ -254,7 +257,9 @@ impl Conversacion {
             memoria_imagenes: RefCell::default(),
             video: Rc::default(),
             envio: Default::default(),
+            presencia: Cell::new(None),
         });
+        c.poner_presencia(app.presencias.borrow().get(&(cuenta.to_string(), chat.id.clone())).copied());
 
         let t = Instant::now();
         match app.nucleo.historial(cuenta, &chat.id, None, PAGINA) {
@@ -642,6 +647,24 @@ impl Conversacion {
         if escritores.is_empty() {
             self.escribiendo.stop();
         }
+    }
+
+    /// Cambia la presencia del contacto (por `Aviso::Presencia`).
+    pub fn poner_presencia(&self, estado: Option<PresenceStatus>) {
+        self.presencia.set(if self.tipo == ChatKind::Direct { estado } else { None });
+        self.refrescar_presencia();
+    }
+
+    /// Pinta la presencia: «En línea» o «Visto hace 5 min» (cambia con el tiempo: la app lo
+    /// vuelve a pintar cada 30 s).
+    pub fn refrescar_presencia(&self) {
+        let (estado, ahora) = (self.presencia.get(), crate::ahora());
+        let (relleno, anillo) = crate::presencia::colores(estado, ahora);
+        let v = &self.ventana;
+        v.set_presencia(crate::presencia::texto(estado, ahora).into());
+        v.set_relleno_presencia(relleno);
+        v.set_anillo_presencia(anillo);
+        v.set_en_linea(crate::presencia::en_linea(estado, ahora));
     }
 
     /// Han llegado los datos del chat: participantes (en un grupo) o la bio del contacto.
@@ -1430,25 +1453,39 @@ fn separador(anterior: Option<&InfoFila>, fecha: i64) -> String {
     }
 }
 
+/// "14 de diciembre" o, de otro año, "14 de diciembre de 2025".
+pub fn fecha_corta(fecha: i64) -> String {
+    use chrono::Datelike;
+    let (Some(dia), hoy) = (dia_de(fecha), Local::now().date_naive()) else { return String::new() };
+    let mes = MESES[dia.month0() as usize];
+    if dia.year() == hoy.year() {
+        format!("{} de {mes}", dia.day())
+    } else {
+        format!("{} de {mes} de {}", dia.day(), dia.year())
+    }
+}
+
+// TODO(i18n): con Fluent (§9).
+const MESES: [&str; 12] = [
+    "enero",
+    "febrero",
+    "marzo",
+    "abril",
+    "mayo",
+    "junio",
+    "julio",
+    "agosto",
+    "septiembre",
+    "octubre",
+    "noviembre",
+    "diciembre",
+];
+
 /// "Hoy", "Ayer", "lunes, 14 de diciembre" o, de otro año, "14 de diciembre de 2025".
 fn nombre_dia(fecha: i64, hoy: chrono::NaiveDate) -> String {
     use chrono::Datelike;
     // TODO(i18n): con Fluent (§9).
     const DIAS: [&str; 7] = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
-    const MESES: [&str; 12] = [
-        "enero",
-        "febrero",
-        "marzo",
-        "abril",
-        "mayo",
-        "junio",
-        "julio",
-        "agosto",
-        "septiembre",
-        "octubre",
-        "noviembre",
-        "diciembre",
-    ];
     let Some(dia) = dia_de(fecha) else { return String::new() };
     let mes = MESES[dia.month0() as usize];
     if dia == hoy {

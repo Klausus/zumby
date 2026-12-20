@@ -3,7 +3,7 @@
 // el buscador y los chats de todas las cuentas; arriba las pestañas; abajo las cuentas.
 
 import { ListView, LineEdit } from "std-widgets.slint";
-import { Avatar, Estilo, Etiqueta, IconoGrupo } from "comunes.slint";
+import { Avatar, Estilo, Etiqueta, IconoGrupo, Punto } from "comunes.slint";
 import { EstadoModulo } from "principal.slint";
 
 export struct FilaLite {
@@ -19,6 +19,10 @@ export struct FilaLite {
     fondo: color,
     tinta: color,
     grupo: bool,
+    // Chat individual: lleva el punto de presencia en la esquina del avatar (§5).
+    presencia: bool,
+    punto: color,
+    anillo: color,
     // Abierta en una pestaña (o en ventana aparte).
     abierta: bool,
     activa: bool,
@@ -192,6 +196,12 @@ export component PanelLite inherits Rectangle {
                                 color: c.tinta;
                                 font-size: 13px;
                                 font-weight: 600;
+                            }
+                            if c.presencia: Punto {
+                                x: parent.width - self.width + 1px;
+                                y: parent.height - self.height + 1px;
+                                relleno: c.punto;
+                                anillo: c.anillo;
                             }
                         }
                     }

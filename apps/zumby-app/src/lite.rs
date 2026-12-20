@@ -407,7 +407,8 @@ impl Lite {
 
         let activa =
             self.activa.get().and_then(|i| self.pestanas.borrow().get(i).map(|p| (p.cuenta.clone(), p.chat.clone())));
-        let filas = filas(&chats, &self.busqueda.borrow(), |cuenta, chat| {
+        let presencias = app.presencias.borrow();
+        let filas = filas(&chats, &self.busqueda.borrow(), &presencias, crate::ahora(), |cuenta, chat| {
             let abierta =
                 self.tiene(cuenta, chat) || app.conversaciones.borrow().contains_key(&(cuenta.into(), chat.into()));
             let es_activa = activa.as_ref().is_some_and(|(a, b)| a == cuenta && b == chat);
@@ -458,6 +459,8 @@ impl Lite {
 fn filas(
     chats: &[(String, ChatSummary)],
     busqueda: &str,
+    presencias: &crate::lista::Presencias,
+    ahora: i64,
     abierta: impl Fn(&str, &str) -> (bool, bool),
 ) -> Vec<FilaLite> {
     let buscando = crate::lista::normalizar(busqueda.trim());
@@ -472,7 +475,12 @@ fn filas(
             let (etiqueta, color_etiqueta) = crate::cuentas::etiqueta(cuenta);
             let (fondo, tinta) = conversacion::colores_avatar(&c.title);
             let (abierta, activa) = abierta(cuenta, &c.id);
+            let estado = presencias.get(&(cuenta.clone(), c.id.clone())).copied();
+            let (punto, anillo) = crate::presencia::colores(estado, ahora);
             FilaLite {
+                presencia: c.kind == ChatKind::Direct,
+                punto,
+                anillo,
                 cuenta: cuenta.to_string().into(),
                 id: c.id.as_str().into(),
                 titulo: crate::texto::una_linea(&c.title).into(),
@@ -514,11 +522,12 @@ mod tests {
     fn chats_del_mas_reciente_y_buscando() {
         let chats = vec![chat("1", "Ana García", 100), chat("2", "Marc Puig", 300), chat("3", "Mamá", 200)];
         let titulos = |f: &[FilaLite]| f.iter().map(|f| f.titulo.to_string()).collect::<Vec<_>>();
-        let todas = filas(&chats, "", |_, chat| (chat == "3", chat == "3"));
+        let sin = crate::lista::Presencias::default();
+        let todas = filas(&chats, "", &sin, 0, |_, chat| (chat == "3", chat == "3"));
         assert_eq!(titulos(&todas), ["Marc Puig", "Mamá", "Ana García"]);
         assert!(todas[1].activa && todas[1].abierta && !todas[0].abierta);
         // Sin mayúsculas ni acentos.
-        assert_eq!(titulos(&filas(&chats, "  MAMA ", |_, _| (false, false))), ["Mamá"]);
-        assert!(filas(&chats, "nadie", |_, _| (false, false)).is_empty());
+        assert_eq!(titulos(&filas(&chats, "  MAMA ", &sin, 0, |_, _| (false, false))), ["Mamá"]);
+        assert!(filas(&chats, "nadie", &sin, 0, |_, _| (false, false)).is_empty());
     }
 }

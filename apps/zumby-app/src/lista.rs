@@ -2,15 +2,18 @@
 //! ventana principal, y guarda las preferencias de la lista (estado, mensaje personal,
 //! favoritos y secciones plegadas) en `<datos>/preferencias.json`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use slint::{Color, SharedString};
+use slint::SharedString;
 use unicode_normalization::UnicodeNormalization;
-use zumby_core::protocolo::{ChatKind, ChatSummary, Encryption};
+use zumby_core::protocolo::{ChatKind, ChatSummary, Encryption, PresenceStatus};
 
-use crate::{FilaLista, FiltroCuenta, cuentas, texto};
+use crate::{FilaLista, FiltroCuenta, cuentas, presencia, texto};
+
+/// Presencia de cada chat individual: (cuenta, chat) → estado.
+pub type Presencias = HashMap<(String, String), PresenceStatus>;
 
 /// Pestañas de la lista (la 0 es Contactos).
 pub const ESTADOS: i32 = 1;
@@ -146,7 +149,15 @@ pub struct Vista {
 type Seccion<'a> = (String, String, Vec<&'a (String, ChatSummary)>);
 
 /// Las filas de la pestaña actual y el texto para cuando no hay ninguna.
-pub fn filas(chats: &[(String, ChatSummary)], vista: &Vista, prefs: &Preferencias) -> (Vec<FilaLista>, String) {
+/// Filas de la lista. Los contactos que se sabe que no están van a «Sin conexión» (como en
+/// el MSN), salvo los favoritos; los de presencia desconocida se quedan en su cuenta.
+pub fn filas(
+    chats: &[(String, ChatSummary)],
+    vista: &Vista,
+    prefs: &Preferencias,
+    presencias: &Presencias,
+    ahora: i64,
+) -> (Vec<FilaLista>, String) {
     // TODO(i18n): textos con Fluent (§9).
     if vista.pestana == ESTADOS {
         return (Vec::new(), "Los estados de WhatsApp y las historias de Telegram llegarán más adelante.".into());
@@ -159,7 +170,11 @@ pub fn filas(chats: &[(String, ChatSummary)], vista: &Vista, prefs: &Preferencia
             && (buscando.is_empty() || normalizar(&c.title).contains(&buscando))
     });
 
-    // Secciones en orden: favoritos, grupos y una por cuenta (en Canales, solo por cuenta).
+    let estado = |cuenta: &String, c: &ChatSummary| {
+        (c.kind == ChatKind::Direct).then(|| presencias.get(&(cuenta.clone(), c.id.clone())).copied()).flatten()
+    };
+    // Secciones en orden: favoritos, grupos, una por cuenta y «Sin conexión» (en Canales, solo
+    // por cuenta).
     let mut secciones: Vec<Seccion> = Vec::new();
     let mut meter = |clave: String, titulo: String, chat| match secciones.iter_mut().find(|s| s.0 == clave) {
         Some(s) => s.2.push(chat),
@@ -173,6 +188,8 @@ pub fn filas(chats: &[(String, ChatSummary)], vista: &Vista, prefs: &Preferencia
             meter("favoritos".into(), "Favoritos".into(), chat);
         } else if c.kind == ChatKind::Group {
             meter("grupos".into(), "Grupos".into(), chat);
+        } else if presencia::desconectado(estado(cuenta, c), ahora) {
+            meter("sin-conexion".into(), "Sin conexión".into(), chat);
         } else {
             meter(format!("cuenta:{cuenta}"), cuentas::nombre(cuenta), chat);
         }
@@ -180,6 +197,7 @@ pub fn filas(chats: &[(String, ChatSummary)], vista: &Vista, prefs: &Preferencia
     let orden = |clave: &str| match clave {
         "favoritos" => 0,
         "grupos" => 1,
+        "sin-conexion" => 3,
         _ => 2,
     };
     secciones.sort_by_key(|s| orden(&s.0));
@@ -201,6 +219,7 @@ pub fn filas(chats: &[(String, ChatSummary)], vista: &Vista, prefs: &Preferencia
         }
         for (cuenta, c) in chats {
             let (etiqueta, color_etiqueta) = cuentas::etiqueta(cuenta);
+            let (punto, anillo) = presencia::colores(estado(cuenta, c), ahora);
             filas.push(FilaLista {
                 cabecera: false,
                 seccion: clave.as_str().into(),
@@ -212,9 +231,8 @@ pub fn filas(chats: &[(String, ChatSummary)], vista: &Vista, prefs: &Preferencia
                 etiqueta: etiqueta.into(),
                 color_etiqueta,
                 grupo: c.kind == ChatKind::Group,
-                // Presencia aún desconocida (§5): relleno blanco con anillo gris.
-                punto: Color::from_rgb_u8(0xff, 0xff, 0xff),
-                anillo: Color::from_rgb_u8(0x9a, 0xa6, 0xb3),
+                punto,
+                anillo,
                 favorito: prefs.es_favorito(cuenta, &c.id),
                 seleccionada: vista.seleccion.as_ref().is_some_and(|(a, b)| a == cuenta && b == &c.id),
                 cifrado: c.encryption == Some(Encryption::EndToEnd),
@@ -252,6 +270,7 @@ pub fn normalizar(texto: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use slint::Color;
 
     fn chat(id: &str, titulo: &str, kind: ChatKind, unread: u32) -> ChatSummary {
         ChatSummary {
@@ -283,24 +302,41 @@ mod tests {
     fn secciones_favoritos_y_busqueda() {
         let mut prefs = Preferencias::default();
         let mut vista = Vista::default();
-        let (f, _) = filas(&chats(), &vista, &prefs);
+        let (f, _) = filas(&chats(), &vista, &prefs, &Presencias::default(), 0);
         assert_eq!(titulos(&f), ["# Grupos", "Familia", "# Telegram", "Ana García", "# Pruebas", "Marc Puig"]);
 
         prefs.alternar_favorito("fake-1", "1");
         prefs.alternar_plegada("grupos");
-        let (f, _) = filas(&chats(), &vista, &prefs);
+        let (f, _) = filas(&chats(), &vista, &prefs, &Presencias::default(), 0);
         assert_eq!(titulos(&f), ["# Favoritos", "Marc Puig", "# Grupos", "# Telegram", "Ana García"]);
         assert!(f[1].favorito && f[2].plegada);
 
         // Buscando no importan acentos ni mayúsculas, y las secciones se abren.
         vista.busqueda = "GARCIA".into();
-        let (f, _) = filas(&chats(), &vista, &prefs);
+        let (f, _) = filas(&chats(), &vista, &prefs, &Presencias::default(), 0);
         assert_eq!(titulos(&f), ["# Telegram", "Ana García"]);
         vista.busqueda = "fam".into();
-        assert_eq!(titulos(&filas(&chats(), &vista, &prefs).0), ["# Grupos", "Familia"]);
+        assert_eq!(titulos(&filas(&chats(), &vista, &prefs, &Presencias::default(), 0).0), ["# Grupos", "Familia"]);
         vista.busqueda = "nadie".into();
-        let (f, vacio) = filas(&chats(), &vista, &prefs);
+        let (f, vacio) = filas(&chats(), &vista, &prefs, &Presencias::default(), 0);
         assert!(f.is_empty() && vacio.contains("nadie"));
+    }
+
+    #[test]
+    fn sin_conexion_con_la_presencia() {
+        let mut prefs = Preferencias::default();
+        let vista = Vista::default();
+        let mut presencias = Presencias::default();
+        presencias.insert(("tg-1".into(), "1".into()), PresenceStatus::Offline { last_seen: Some(50) });
+        // Marc en línea hasta el segundo 200.
+        presencias.insert(("fake-1".into(), "1".into()), PresenceStatus::Online { expires: Some(200) });
+        let (f, _) = filas(&chats(), &vista, &prefs, &presencias, 100);
+        assert_eq!(titulos(&f), ["# Grupos", "Familia", "# Pruebas", "Marc Puig", "# Sin conexión", "Ana García"]);
+        assert_eq!(f[3].punto, Color::from_rgb_u8(0x2f, 0x9e, 0x44));
+        // Pasado su `expires`, también desconectado; un favorito se queda en Favoritos.
+        prefs.alternar_favorito("tg-1", "1");
+        let (f, _) = filas(&chats(), &vista, &prefs, &presencias, 300);
+        assert_eq!(titulos(&f), ["# Favoritos", "Ana García", "# Grupos", "Familia", "# Sin conexión", "Marc Puig"]);
     }
 
     #[test]
@@ -324,9 +360,9 @@ mod tests {
     fn canales_y_filtro_por_cuenta() {
         let prefs = Preferencias::default();
         let vista = Vista { pestana: CANALES, ..Vista::default() };
-        assert_eq!(titulos(&filas(&chats(), &vista, &prefs).0), ["# Telegram", "Noticias"]);
+        assert_eq!(titulos(&filas(&chats(), &vista, &prefs, &Presencias::default(), 0).0), ["# Telegram", "Noticias"]);
         let vista = Vista { filtro: Some("fake-1".into()), ..Vista::default() };
-        assert_eq!(titulos(&filas(&chats(), &vista, &prefs).0), ["# Pruebas", "Marc Puig"]);
+        assert_eq!(titulos(&filas(&chats(), &vista, &prefs, &Presencias::default(), 0).0), ["# Pruebas", "Marc Puig"]);
         assert_eq!(filtros(&["tg-1".into(), "fake-1".into()], Some("tg-1")).iter().filter(|f| f.activo).count(), 1);
     }
 }

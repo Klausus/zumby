@@ -490,6 +490,36 @@ pub struct MarkReadParams {
     pub message_id: Option<String>,
 }
 
+/// Presencia de un contacto: si está en línea o cuándo se le vio. Cada servicio da lo que puede
+/// (Telegram, todo esto; WhatsApp, solo de quien no lo oculta; Signal, nada).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PresenceStatus {
+    /// En línea; `expires` (segundos), hasta cuándo, si no llega otro aviso.
+    Online {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires: Option<i64>,
+    },
+    /// Desconectado; `last_seen` (segundos), cuándo se le vio, si lo deja ver.
+    Offline {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_seen: Option<i64>,
+    },
+    /// Oculta la hora exacta: se le vio hace poco, esta semana o este mes.
+    Recently,
+    LastWeek,
+    LastMonth,
+    /// No se sabe (bots, cuentas borradas, servicios sin presencia).
+    Unknown,
+}
+
+/// Evento `presence`: cambia la presencia del contacto de un chat individual.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PresenceEvent {
+    pub chat_id: String,
+    pub status: PresenceStatus,
+}
+
 /// Evento `typing`: alguien empieza o deja de escribir en un chat.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TypingEvent {

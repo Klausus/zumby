@@ -25,8 +25,8 @@ use zumby_protocol::{
     self as proto, Capabilities, ChatInfo, ChatKind, ChatMemberInfo, ChatSummary, CheckCodeParams, CheckPasswordParams,
     CodeNeededEvent, DownloadFileParams, DownloadFileResult, Encryption, GetChatInfoParams, GetHistoryParams,
     HelloParams, HelloResult, LoggedInEvent, LoginParams, MarkReadParams, MediaKind, Message, MessageDeletedEvent,
-    MessageEditedEvent, Notification, PROTOCOL_VERSION, PasswordNeededEvent, QrCodeEvent, Response, RpcError,
-    SendMediaParams, SendTextParams, TypingEvent, events, methods,
+    MessageEditedEvent, Notification, PROTOCOL_VERSION, PasswordNeededEvent, PresenceEvent, PresenceStatus,
+    QrCodeEvent, Response, RpcError, SendMediaParams, SendTextParams, TypingEvent, events, methods,
 };
 
 /// Chats que se cargan de la lista principal (los más recientes).
@@ -67,6 +67,8 @@ struct Chat {
     secreto: bool,
     /// Silenciado (`None`: lo que diga el ámbito: chats privados, grupos o canales).
     silencio: Option<bool>,
+    /// El otro usuario de un chat privado o secreto (para su presencia).
+    usuario: Option<i64>,
 }
 
 #[derive(Default)]
@@ -82,6 +84,8 @@ struct Estado {
     /// Silencio por defecto de los chats privados, los grupos y los canales.
     silencio_ambito: [bool; 3],
     usuarios: HashMap<i64, (String, bool)>,
+    /// Presencia de cada usuario (llega con `updateUser` y cambia con `updateUserStatus`).
+    presencias: HashMap<i64, PresenceStatus>,
     chats: HashMap<i64, Chat>,
     /// Ya se ha contestado a `list_chats`: los cambios de chats se avisan con `chat_updated`.
     lista_cargada: bool,
@@ -328,6 +332,7 @@ fn capacidades() -> Capabilities {
         qr_login: true,
         phone_login: true,
         typing: true,
+        presence: true,
         stable_file_ids: true,
         // 1: las animaciones llevan `animation` (17/12/2026).
         message_format: 1,
@@ -383,12 +388,50 @@ async fn lista_chats(m: &Arc<Modulo>) -> Result<Vec<ChatSummary>, RpcError> {
         }
     }
     m.barrera().await;
-    let mut estado = m.estado();
-    estado.lista_cargada = true;
-    let ambitos = estado.silencio_ambito;
-    let mut chats: Vec<(&i64, &Chat)> = estado.chats.iter().filter(|(_, c)| c.orden > 0).collect();
-    chats.sort_by_key(|(_, c)| std::cmp::Reverse(c.orden));
-    Ok(chats.into_iter().take(MAX_CHATS).map(|(id, c)| resumen(*id, c, &ambitos)).collect())
+    let (lista, presencias) = {
+        let mut estado = m.estado();
+        estado.lista_cargada = true;
+        let ambitos = estado.silencio_ambito;
+        let mut chats: Vec<(&i64, &Chat)> = estado.chats.iter().filter(|(_, c)| c.orden > 0).collect();
+        chats.sort_by_key(|(_, c)| std::cmp::Reverse(c.orden));
+        chats.truncate(MAX_CHATS);
+        let lista: Vec<ChatSummary> = chats.iter().map(|(id, c)| resumen(**id, c, &ambitos)).collect();
+        let ids: std::collections::HashSet<i64> = chats.iter().map(|(id, _)| **id).collect();
+        (lista, presencias_de(&estado, |id, _| ids.contains(&id)))
+    };
+    // La presencia de los contactos de la lista; después, solo los cambios (`UserStatus`).
+    for evento in presencias {
+        m.salida.evento(events::PRESENCE, evento);
+    }
+    Ok(lista)
+}
+
+/// Eventos de presencia de los chats individuales de la lista principal que cumplen `filtro`
+/// (sin el propio: «Mensajes guardados»).
+fn presencias_de(estado: &Estado, filtro: impl Fn(i64, &Chat) -> bool) -> Vec<PresenceEvent> {
+    estado
+        .chats
+        .iter()
+        .filter(|(id, c)| c.orden > 0 && matches!(c.tipo, ChatKind::Direct) && filtro(**id, c))
+        .filter_map(|(id, c)| {
+            let usuario = c.usuario.filter(|u| Some(*u) != estado.yo)?;
+            let status = *estado.presencias.get(&usuario)?;
+            Some(PresenceEvent { chat_id: id.to_string(), status })
+        })
+        .collect()
+}
+
+/// La presencia de Telegram en el modelo común.
+fn presencia(estado: &enums::UserStatus) -> PresenceStatus {
+    use enums::UserStatus as S;
+    match estado {
+        S::Online(o) => PresenceStatus::Online { expires: Some(i64::from(o.expires)) },
+        S::Offline(o) => PresenceStatus::Offline { last_seen: Some(i64::from(o.was_online)) },
+        S::Recently(_) => PresenceStatus::Recently,
+        S::LastWeek(_) => PresenceStatus::LastWeek,
+        S::LastMonth(_) => PresenceStatus::LastMonth,
+        S::Empty => PresenceStatus::Unknown,
+    }
 }
 
 /// Ámbito de los avisos de Telegram: 0 chats privados, 1 grupos, 2 canales.
@@ -661,7 +704,23 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
             let nombre = format!("{} {}", u.first_name, u.last_name).trim().to_string();
             let nombre = if nombre.is_empty() { "Cuenta eliminada".to_string() } else { nombre };
             let bot = matches!(u.r#type, enums::UserType::Bot(_));
-            m.estado().usuarios.insert(u.id, (nombre, bot));
+            let mut estado = m.estado();
+            estado.usuarios.insert(u.id, (nombre, bot));
+            estado.presencias.insert(u.id, presencia(&u.status));
+        }
+        U::UserStatus(u) => {
+            let eventos = {
+                let mut estado = m.estado();
+                let nueva = presencia(&u.status);
+                let antes = estado.presencias.insert(u.user_id, nueva);
+                if !estado.lista_cargada || antes == Some(nueva) {
+                    return;
+                }
+                presencias_de(&estado, |_, c| c.usuario == Some(u.user_id))
+            };
+            for evento in eventos {
+                m.salida.evento(events::PRESENCE, evento);
+            }
         }
         U::NewChat(n) => {
             let c = n.chat;
@@ -674,6 +733,11 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
                 enums::ChatType::Supergroup(_) => ChatKind::Group,
             };
             let chat = Chat {
+                usuario: match &c.r#type {
+                    enums::ChatType::Private(p) => Some(p.user_id),
+                    enums::ChatType::Secret(s) => Some(s.user_id),
+                    _ => None,
+                },
                 secreto: matches!(c.r#type, enums::ChatType::Secret(_)),
                 silencio: silencio_de(&c.notification_settings),
                 titulo: c.title,

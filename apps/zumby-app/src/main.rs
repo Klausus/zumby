@@ -60,6 +60,7 @@ mod lite;
 mod lottie;
 mod markdown;
 mod medios;
+mod presencia;
 mod procesos;
 mod sonido;
 mod sonidos;
@@ -226,6 +227,14 @@ pub struct App {
     lite: RefCell<Option<Rc<lite::Lite>>>,
     /// El visor de fotos, si está abierto.
     pub visor: RefCell<Option<Rc<visor::Visor>>>,
+    /// Presencia de los contactos (no se guarda: llega de los módulos al conectar).
+    pub presencias: RefCell<lista::Presencias>,
+    /// Junta los avisos de presencia (al conectar llegan cientos) en un solo repintado de la lista.
+    repintar_lista: Timer,
+    /// Cada 30 s: los «en línea» caducan y el «Visto hace 5 min» cambia.
+    reloj_presencia: Timer,
+    /// Chats en línea la última vez que se pintó la lista (para repintarla solo si cambian).
+    en_linea_pintados: RefCell<std::collections::HashSet<(String, String)>>,
 }
 
 /// En Wayland las apps no pueden colocar ni mover sus ventanas (§8, §15).
@@ -474,8 +483,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         desarrollo,
         lite: RefCell::default(),
         visor: RefCell::default(),
+        presencias: RefCell::default(),
+        repintar_lista: Timer::default(),
+        reloj_presencia: Timer::default(),
+        en_linea_pintados: RefCell::default(),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
+    app.vigilar_presencia();
 
     conectar_principal(&app);
     app.principal.window().set_position(slint::LogicalPosition::new(40.0, 60.0));
@@ -660,6 +674,19 @@ impl App {
                 if !self.guardadas.borrow().iter().any(|c| c.id == cuenta) {
                     return;
                 }
+                // Sin el módulo en marcha, la presencia de sus contactos vuelve a ser desconocida
+                // (la manda de nuevo al conectar).
+                if !matches!(estado, EstadoCuenta::Conectada { .. }) {
+                    let antes = self.presencias.borrow().len();
+                    self.presencias.borrow_mut().retain(|(c, _), _| *c != cuenta);
+                    if self.presencias.borrow().len() != antes {
+                        let abiertas: Vec<_> = self.conversaciones.borrow().values().cloned().collect();
+                        for c in abiertas.iter().filter(|c| c.cuenta == cuenta) {
+                            c.poner_presencia(None);
+                        }
+                        self.repintar_pronto();
+                    }
+                }
                 let visible = match estado {
                     EstadoCuenta::Arrancando => EstadoVisible::Conectando,
                     EstadoCuenta::Conectada { .. } => EstadoVisible::Conectada,
@@ -677,6 +704,16 @@ impl App {
                 self.refrescar_ajustes_modulos();
             }
             Aviso::Chats { .. } => self.refrescar_chats(),
+            Aviso::Presencia { cuenta, evento } => {
+                let clave = (cuenta, evento.chat_id);
+                self.presencias.borrow_mut().insert(clave.clone(), evento.status);
+                let abierta = self.conversaciones.borrow().get(&clave).cloned();
+                // También la de la pestaña activa del modo lite, que está en `conversaciones`.
+                if let Some(c) = abierta {
+                    c.poner_presencia(Some(evento.status));
+                }
+                self.repintar_pronto();
+            }
             Aviso::Mensaje { cuenta, mensaje, nuevo, en_directo } => {
                 let clave = (cuenta.clone(), mensaje.chat_id.clone());
                 let abierta = self.conversaciones.borrow().get(&clave).cloned();
@@ -1102,7 +1139,48 @@ impl App {
 
     /// Vuelve a leer la lista de chats (unos 0,05 ms por cuenta) y la pinta según la pestaña,
     /// la búsqueda y el filtro.
+    /// Repinta la lista dentro de un momento, una vez aunque lleguen muchos avisos seguidos.
+    fn repintar_pronto(&self) {
+        if self.repintar_lista.running() {
+            return;
+        }
+        self.repintar_lista.start(TimerMode::SingleShot, Duration::from_millis(150), || {
+            if let Some(app) = APP.with(|a| a.borrow().clone()) {
+                app.refrescar_chats();
+            }
+        });
+    }
+
+    /// Cada 30 s: repinta el «Visto hace…» de las conversaciones abiertas y, si algún «en línea»
+    /// ha caducado, la lista.
+    fn vigilar_presencia(&self) {
+        self.reloj_presencia.start(TimerMode::Repeated, Duration::from_secs(30), || {
+            let Some(app) = APP.with(|a| a.borrow().clone()) else { return };
+            let abiertas: Vec<_> = app.conversaciones.borrow().values().cloned().collect();
+            for c in abiertas {
+                c.refrescar_presencia();
+            }
+            let ahora = ahora();
+            let cambia = app
+                .presencias
+                .borrow()
+                .iter()
+                .any(|(k, e)| presencia::en_linea(Some(*e), ahora) != app.en_linea_pintados.borrow().contains(k));
+            if cambia {
+                app.refrescar_chats();
+            }
+        });
+    }
+
     fn refrescar_chats(&self) {
+        let ahora = ahora();
+        *self.en_linea_pintados.borrow_mut() = self
+            .presencias
+            .borrow()
+            .iter()
+            .filter(|(_, e)| presencia::en_linea(Some(**e), ahora))
+            .map(|(k, _)| k.clone())
+            .collect();
         let chats = match self.nucleo.chats() {
             Ok(c) => c,
             Err(e) => {
@@ -1111,7 +1189,7 @@ impl App {
             }
         };
         let vista = self.vista.borrow();
-        let (filas, vacio) = lista::filas(&chats, &vista, &self.prefs.borrow());
+        let (filas, vacio) = lista::filas(&chats, &vista, &self.prefs.borrow(), &self.presencias.borrow(), ahora);
         self.filas.set_vec(filas);
         self.principal.set_vacio(vacio.into());
         let canales = chats.iter().filter(|(_, c)| c.kind == ChatKind::Channel && c.unread > 0).count();
@@ -1690,6 +1768,11 @@ fn marcar_srgb(ventana: &slint::Window) -> bool {
 #[cfg(not(target_os = "macos"))]
 fn marcar_srgb(_ventana: &slint::Window) -> bool {
     true
+}
+
+/// La hora en segundos desde 1970.
+pub fn ahora() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 /// `--rueda`: tras 1,5 s, `pasos` movimientos de rueda hacia arriba sobre la lista, cada 40 ms,

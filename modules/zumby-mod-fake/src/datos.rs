@@ -9,7 +9,8 @@ use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use zumby_protocol::{
-    ChatKind, ChatMessage, ChatSummary, EntityKind, FormattedText, MediaFile, MessageContent, TextEntity,
+    ChatKind, ChatMessage, ChatSummary, EntityKind, FormattedText, MediaFile, MessageContent, PresenceEvent,
+    PresenceStatus, TextEntity,
 };
 
 pub const NOMBRE_PROPIO: &str = "Joan";
@@ -262,6 +263,29 @@ pub fn respuesta(recibido: &str) -> FormattedText {
 
 /// El mensaje espontáneo número `n`: (chat, id del autor, nombre, texto). Uno de cada seis es
 /// un zumbido de Ana (para probar que abre la conversación).
+/// Presencia de los contactos al dar la lista: Ana en línea, Marc visto hace 7 min, Mamá
+/// «recientemente» y, de los de más, uno de cada tipo por turnos (algunos, desconocida).
+pub fn presencias() -> Vec<PresenceEvent> {
+    let ahora = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let mut v = vec![
+        PresenceEvent { chat_id: "1".into(), status: PresenceStatus::Online { expires: Some(ahora + 300) } },
+        PresenceEvent { chat_id: "2".into(), status: PresenceStatus::Offline { last_seen: Some(ahora - 7 * 60) } },
+        PresenceEvent { chat_id: "3".into(), status: PresenceStatus::Recently },
+    ];
+    let extra = CHATS_EXTRA.get().map(Vec::as_slice).unwrap_or_default();
+    for (i, c) in extra.iter().enumerate() {
+        let status = match i % 5 {
+            0 => PresenceStatus::Online { expires: Some(ahora + 300) },
+            1 => PresenceStatus::Offline { last_seen: Some(ahora - 3 * 3600) },
+            2 => PresenceStatus::LastWeek,
+            3 => PresenceStatus::LastMonth,
+            _ => continue,
+        };
+        v.push(PresenceEvent { chat_id: c.0.into(), status });
+    }
+    v
+}
+
 pub fn espontaneo(n: u64) -> (&'static str, &'static str, &'static str, &'static str) {
     // Cada vez un chat distinto: individuales, grupos, el bot y el canal (que no debe avisar), un
     // zumbido de Ana y otro de Pau en Familia.

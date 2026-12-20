@@ -539,10 +539,17 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - Pestañas Contactos (sin los canales), Estados («llegarán más adelante») y Canales, con el número de canales sin leer.
      - Buscador sin mayúsculas ni acentos; el botón de la persona añade una cuenta (de momento, de Telegram).
      - Fichas para filtrar por cuenta (con más de una). Las cuentas del mismo servicio se numeran («Telegram 2») hasta que el usuario les ponga nombre.
-     - Secciones plegables: Favoritos, Grupos y una por cuenta. Clic derecho en un chat: abrir y añadir o quitar de favoritos. La sección «Sin conexión» espera a la presencia.
+     - Secciones plegables: Favoritos, Grupos, una por cuenta y «Sin conexión» (ver «Presencia», más abajo). Clic derecho en un chat: abrir y añadir o quitar de favoritos.
      - Abajo, un punto por cuenta (verde conectada, ámbar conectando o sin vincular, anillo pausada); al pasar el ratón dice qué le pasa y, si está sin vincular, al pulsar se abre el QR.
      - Estado, mensaje personal, favoritos y secciones plegadas se guardan en `<datos>/preferencias.json`.
-     - Junto al botón de la persona, los del modo lite y Ajustes. Falta la presencia real.
+     - Junto al botón de la persona, los del modo lite y Ajustes.
+   - **Presencia (20/12/2026):** `src/presencia.rs`.
+     - **Protocolo:** evento `presence {chat_id, status}` con `PresenceStatus`: `online {expires}`, `offline {last_seen}`, `recently`, `last_week`, `last_month` o `unknown`. El núcleo la pasa a la interfaz (`Aviso::Presencia`) **sin guardarla**: al arrancar es desconocida hasta que el módulo la manda, y vuelve a serlo si la cuenta se desconecta o se pausa.
+     - **Telegram:** el estado de cada usuario llega con `updateUser` y cambia con `updateUserStatus`. Tras `list_chats` se manda la de los chats individuales de la lista (sin «Mensajes guardados») y después solo los cambios. Capacidad `presence`. Solo se lee: Zumby no cambia todavía tu estado en Telegram.
+     - **Lista:** punto verde (en línea), gris (desconectado) o blanco con anillo (desconocida). Los que se sabe que no están pasan a **«Sin conexión»**, al final, salvo los favoritos; los de presencia desconocida se quedan en su cuenta. Los avisos de presencia se juntan en un repintado cada 150 ms (al conectar llegan cientos).
+     - **Conversación:** el punto y el texto tras el nombre («En línea» en verde, «Visto hace 7 min», «Visto hoy a las 12:40», «Visto ayer a las…», «Visto el 14 de diciembre», «Visto recientemente», «esta semana», «este mes»), y el marco de su imagen en verde si está en línea. **Modo lite:** punto en la esquina del avatar.
+     - Un «en línea» de Telegram vale hasta su `expires`; pasado ese momento sin otro aviso cuenta como «visto» a esa hora. Un reloj de 30 s repinta los «Visto hace…» de las conversaciones abiertas y la lista si alguno ha caducado.
+     - `zumby-mod-fake`: Ana en línea, Marc visto hace 7 min, Mamá «recientemente» y, con `--chats-extra`, uno de cada tipo; con `--mensajes-cada`, quien escribe pasa a en línea y Marc se conecta y desconecta.
    - **Ventana de conversación y de grupo (16/12/2026):** como `Conversacion.dc.html` y `ConversacionGrupo.dc.html`:
      - Cabecera con el nombre, la etiqueta de la cuenta y, debajo, la bio del contacto o «6 participantes · Laura, Pedro, Sergio, Marta y 2 más». En los grupos, botón «Participantes» con la lista completa.
      - **Grupos grandes (decidido el 16/12/2026):** los nombres solo se muestran si el grupo tiene **50 participantes o menos** y la lista llega entera. Si no, solo el total («25.227 participantes»), sin botón ni nombres: unos pocos nombres de miles no dicen nada. Telegram ni siquiera pide los miembros de los supergrupos de más de 50.

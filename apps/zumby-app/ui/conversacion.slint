@@ -682,6 +682,7 @@ component FilaMensaje inherits VerticalLayout {
 // tuya. Va a la derecha o a la izquierda según los ajustes (§5).
 component ColumnaImagenes inherits Rectangle {
     in property <bool> grupo;
+    in property <bool> en-linea;
     in property <string> iniciales-contacto;
     in property <color> fondo-contacto;
     in property <color> tinta-contacto;
@@ -705,8 +706,8 @@ component ColumnaImagenes inherits Rectangle {
                         iniciales: root.iniciales-contacto;
                         fondo: root.fondo-contacto;
                         tinta: root.tinta-contacto;
-                        // Presencia aún desconocida (§5): anillo gris.
-                        estado: Estilo.sin-presencia;
+                        // Presencia (§5): verde en línea; gris desconectado o desconocida.
+                        estado: root.en-linea ? Estilo.disponible : Estilo.sin-presencia;
                     }
                 }
                 if root.grupo: HorizontalLayout {
@@ -843,6 +844,12 @@ export component VentanaConversacion inherits Window {
     callback grabar();
     callback cancelar-grabacion();
     callback terminar-grabacion();
+
+    // Presencia del contacto (chats individuales): "En línea", "Visto hace 5 min"…
+    in property <string> presencia;
+    in property <color> relleno-presencia: #ffffff;
+    in property <color> anillo-presencia: Estilo.sin-presencia;
+    in property <bool> en-linea;
 
     // La lista está abajo del todo (se mantiene ahí al crecer). Solo la cambia el usuario al
     // desplazarla (`scrolled`) o la app al moverla: los ajustes que hace la propia lista al
@@ -1016,10 +1023,13 @@ export component VentanaConversacion inherits Window {
                         HorizontalLayout {
                             spacing: 8px;
                             alignment: start;
-                            // Presencia aún desconocida (§5).
+                            // Presencia (§5).
                             if !root.grupo: VerticalLayout {
                                 alignment: center;
-                                Punto { }
+                                Punto {
+                                    relleno: root.relleno-presencia;
+                                    anillo: root.anillo-presencia;
+                                }
                             }
                             Text {
                                 text: root.titulo;
@@ -1035,6 +1045,14 @@ export component VentanaConversacion inherits Window {
                                     texto: root.etiqueta;
                                     fondo: root.color-etiqueta;
                                 }
+                            }
+
+                            if !root.grupo && root.presencia != "": Text {
+                                text: root.presencia;
+                                color: root.en-linea ? Estilo.disponible : Estilo.secundario;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                overflow: elide;
                             }
                         }
 
@@ -1086,6 +1104,7 @@ export component VentanaConversacion inherits Window {
                     total-participantes: root.total-participantes;
                     mas-participantes: root.mas-participantes;
                     iniciales-propias: root.iniciales-propias;
+                    en-linea: root.en-linea;
                 }
 
                 if !root.lite && root.imagenes-izquierda: Rectangle {
@@ -1482,6 +1501,7 @@ export component VentanaConversacion inherits Window {
                     total-participantes: root.total-participantes;
                     mas-participantes: root.mas-participantes;
                     iniciales-propias: root.iniciales-propias;
+                    en-linea: root.en-linea;
                 }
 
                 // Panel del vídeo (§5). Siempre existe para que `hueco` tenga medidas; sin vídeo

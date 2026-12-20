@@ -23,7 +23,7 @@ use zumby_protocol::{
     Capabilities, ChatInfo, ChatMessage, ChatSummary, CheckCodeParams, CheckPasswordParams, CodeNeededEvent,
     DownloadFileParams, DownloadFileResult, FormattedText, GetChatInfoParams, GetHistoryParams, LoggedInEvent,
     LoginParams, MarkReadParams, MediaKind, MessageDeletedEvent, MessageEditedEvent, Notification, PasswordNeededEvent,
-    QrCodeEvent, SendMediaParams, SendTextParams, TypingEvent, events, methods,
+    PresenceEvent, QrCodeEvent, SendMediaParams, SendTextParams, TypingEvent, events, methods,
 };
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
@@ -95,6 +95,11 @@ pub enum Aviso {
     Escribiendo {
         cuenta: String,
         evento: TypingEvent,
+    },
+    /// Cambia la presencia del contacto de un chat individual (no se guarda en la base).
+    Presencia {
+        cuenta: String,
+        evento: PresenceEvent,
     },
     /// Han llegado mensajes antiguos de un chat (pedidos con [`Nucleo::pedir_anteriores`]) y
     /// ya están en la base. `cuantos` es 0 si el chat no tiene más.
@@ -640,6 +645,10 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
         events::TYPING => {
             let evento: TypingEvent = serde_json::from_value(params).map_err(json)?;
             (interno.avisar)(Aviso::Escribiendo { cuenta: cuenta.into(), evento });
+        }
+        events::PRESENCE => {
+            let evento: PresenceEvent = serde_json::from_value(params).map_err(json)?;
+            (interno.avisar)(Aviso::Presencia { cuenta: cuenta.into(), evento });
         }
         events::LOGGED_IN => {
             let evento: LoggedInEvent = serde_json::from_value(params).map_err(json)?;

@@ -29,8 +29,8 @@ use serde_json::{Value, json};
 use zumby_protocol::{
     self as proto, Capabilities, ChatMessage, CheckCodeParams, CheckPasswordParams, CodeNeededEvent,
     DownloadFileParams, DownloadFileResult, FormattedText, GetHistoryParams, HelloParams, HelloResult, LoginParams,
-    Message, MessageContent, Notification, PROTOCOL_VERSION, Response, RpcError, SendTextParams, TypingEvent, events,
-    methods,
+    Message, MessageContent, Notification, PROTOCOL_VERSION, PresenceEvent, PresenceStatus, Response, RpcError,
+    SendTextParams, TypingEvent, events, methods,
 };
 
 /// La salida es compartida: responden el bucle principal y los hilos que simulan al contacto.
@@ -247,7 +247,12 @@ fn atender(
         }
         methods::GET_CAPABILITIES => Ok(json!(capacidades())),
         methods::LOGOUT | methods::MARK_READ | methods::SET_TYPING => Ok(Value::Null),
-        methods::LIST_CHATS => Ok(json!(datos::chats())),
+        methods::LIST_CHATS => {
+            for p in datos::presencias() {
+                despues.push((events::PRESENCE, json!(p)));
+            }
+            Ok(json!(datos::chats()))
+        }
         methods::GET_HISTORY => {
             let p: GetHistoryParams = parametros(params)?;
             Ok(json!(datos::historial(&p.chat_id, p.before.as_deref(), p.limit)))
@@ -388,9 +393,22 @@ fn mensajes_espontaneos(salida: &Salida, cada: Duration) {
             continue;
         }
         let (chat, id, nombre, texto) = datos::espontaneo(n);
+        // Quien escribe desde un chat individual está en línea; Marc se conecta y se desconecta.
+        if matches!(chat, "1" | "2" | "3") {
+            let estado = PresenceStatus::Online { expires: Some(ahora() + 300) };
+            salida.evento(events::PRESENCE, json!(PresenceEvent { chat_id: chat.into(), status: estado }));
+        }
         let mensaje =
             mensaje_nuevo(chat, Some((id, nombre)), MessageContent::Text { text: FormattedText::plain(texto) });
         salida.evento(events::MESSAGE, json!(mensaje));
+        if n % 3 == 2 && chat != "2" {
+            let estado = if n.is_multiple_of(2) {
+                PresenceStatus::Offline { last_seen: Some(ahora()) }
+            } else {
+                PresenceStatus::Online { expires: Some(ahora() + 300) }
+            };
+            salida.evento(events::PRESENCE, json!(PresenceEvent { chat_id: "2".into(), status: estado }));
+        }
         n += 1;
     }
 }
