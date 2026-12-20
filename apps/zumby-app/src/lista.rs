@@ -92,23 +92,25 @@ impl Default for Preferencias {
     }
 }
 
-/// Los grupos de más de este número de participantes no cuentan con «individuales y grupos
-/// pequeños».
+/// Los grupos de más de este número de participantes son **salas** (grupos grandes): van en su
+/// propia sección y no cuentan en el Dock con «individuales y grupos».
 pub const GRUPO_PEQUENO: u32 = 50;
+
+/// Grupo de más de 50 participantes. Uno de tamaño desconocido es un grupo normal.
+pub fn es_sala(c: &ChatSummary) -> bool {
+    c.kind == ChatKind::Group && c.members.is_some_and(|n| n > GRUPO_PEQUENO)
+}
 
 /// Mensajes sin leer para el contador del Dock, según la preferencia `contador`: `no`, `todos`
 /// (no silenciados), `sin_grupos` (solo conversaciones individuales) o `grupos_pequenos`
-/// (individuales y grupos de hasta 50; un grupo del que no se sabe el tamaño, cuenta).
+/// (individuales y grupos, sin las salas; un grupo del que no se sabe el tamaño, cuenta).
 pub fn sin_leer(chats: &[(String, ChatSummary)], modo: &str) -> u64 {
     let cuenta = |(_, c): &&(String, ChatSummary)| {
         !c.muted
             && match modo {
                 "no" => false,
                 "sin_grupos" => c.kind == ChatKind::Direct,
-                "grupos_pequenos" => {
-                    c.kind == ChatKind::Direct
-                        || (c.kind == ChatKind::Group && c.members.is_none_or(|n| n <= GRUPO_PEQUENO))
-                }
+                "grupos_pequenos" => c.kind == ChatKind::Direct || (c.kind == ChatKind::Group && !es_sala(c)),
                 _ => true,
             }
     };
@@ -202,8 +204,8 @@ pub fn filas(
     let estado = |cuenta: &String, c: &ChatSummary| {
         (c.kind == ChatKind::Direct).then(|| presencias.get(&(cuenta.clone(), c.id.clone())).copied()).flatten()
     };
-    // Secciones en orden: favoritos, grupos, una por cuenta y «Sin conexión» (en Canales, solo
-    // por cuenta).
+    // Secciones en orden: favoritos, grupos, salas (grupos de más de 50), una por cuenta y «Sin
+    // conexión» (en Canales, solo por cuenta).
     let mut secciones: Vec<Seccion> = Vec::new();
     let mut meter = |clave: String, titulo: String, chat| match secciones.iter_mut().find(|s| s.0 == clave) {
         Some(s) => s.2.push(chat),
@@ -215,6 +217,9 @@ pub fn filas(
             meter(format!("canales:{cuenta}"), cuentas::nombre(cuenta), chat);
         } else if prefs.es_favorito(cuenta, &c.id) {
             meter("favoritos".into(), "Favoritos".into(), chat);
+        } else if es_sala(c) {
+            // TODO(i18n): con Fluent (§9).
+            meter("salas".into(), "Salas (grupos grandes)".into(), chat);
         } else if c.kind == ChatKind::Group {
             meter("grupos".into(), "Grupos".into(), chat);
         } else if presencia::desconectado(estado(cuenta, c), ahora) {
@@ -226,8 +231,9 @@ pub fn filas(
     let orden = |clave: &str| match clave {
         "favoritos" => 0,
         "grupos" => 1,
-        "sin-conexion" => 3,
-        _ => 2,
+        "salas" => 2,
+        "sin-conexion" => 4,
+        _ => 3,
     };
     secciones.sort_by_key(|s| orden(&s.0));
 
@@ -385,6 +391,25 @@ mod tests {
         // Las preferencias antiguas, con la casilla, se leen sin perder lo demás.
         let p: Preferencias = serde_json::from_str(r#"{"contador_dock": false, "estado": "ausente"}"#).unwrap();
         assert_eq!((p.contador.as_str(), p.estado.as_str()), ("todos", "ausente"));
+    }
+
+    #[test]
+    fn las_salas_van_aparte() {
+        let mut chats = chats();
+        let mut sala = chat("7", "Rust en español", ChatKind::Group, 9);
+        sala.members = Some(51);
+        let mut grupo = chat("8", "Amigos", ChatKind::Group, 1);
+        grupo.members = Some(50);
+        chats.push(("tg-1".into(), sala));
+        chats.push(("tg-1".into(), grupo));
+        let (f, _) = filas(&chats, &Vista::default(), &Preferencias::default(), &Presencias::default(), 0);
+        assert_eq!(
+            titulos(&f)[..6],
+            ["# Grupos", "Familia", "Amigos", "# Salas (grupos grandes)", "Rust en español", "# Telegram"]
+        );
+        // En el Dock, con «individuales y grupos», las salas no cuentan.
+        assert_eq!(sin_leer(&chats, "grupos_pequenos"), 2 + 1);
+        assert_eq!(sin_leer(&chats, "todos"), 2 + 5 + 9 + 1);
     }
 
     #[test]

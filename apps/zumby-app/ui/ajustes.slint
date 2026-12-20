@@ -1149,8 +1149,8 @@ export component VentanaAjustes inherits Window {
                                     }
 
                                     Opcion {
-                                        texto: "Sí, de las conversaciones individuales y los grupos pequeños";
-                                        detalle: "Sin los grupos de más de 50 participantes, ni canales ni bots.";
+                                        texto: "Sí, de las conversaciones individuales y los grupos (sin salas)";
+                                        detalle: "Sin las salas (grupos de más de 50 participantes), ni canales ni bots.";
                                         marcada: root.contador == "grupos_pequenos";
                                         clicked => {
                                             root.elegir("contador", "grupos_pequenos");
@@ -1158,8 +1158,8 @@ export component VentanaAjustes inherits Window {
                                     }
 
                                     Opcion {
-                                        texto: "Sí, excepto los grupos";
-                                        detalle: "Solo de las conversaciones individuales no silenciadas: sin grupos, canales ni bots.";
+                                        texto: "Sí, excepto grupos y salas";
+                                        detalle: "Solo de las conversaciones individuales no silenciadas: sin grupos, salas, canales ni bots.";
                                         marcada: root.contador == "sin_grupos";
                                         clicked => {
                                             root.elegir("contador", "sin_grupos");

@@ -86,7 +86,7 @@ async fn conecta_llama_y_para() {
     assert!(matches!(estado(&mut rx).await, EstadoCuenta::Conectada { modulo, .. } if modulo == "fake"));
 
     let chats = cuenta.llamar(methods::LIST_CHATS, Value::Null).await.unwrap();
-    assert_eq!(chats.as_array().unwrap().len(), 7);
+    assert_eq!(chats.as_array().unwrap().len(), 8);
 
     // Los eventos del módulo llegan por el mismo canal.
     cuenta.llamar(methods::LOGIN, Value::Null).await.unwrap();

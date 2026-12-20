@@ -52,7 +52,7 @@ fn sincroniza_envia_y_recibe() {
     esperar(&rx, |a| matches!(a, Aviso::Chats { .. }));
 
     let chats = nucleo.chats().unwrap();
-    assert_eq!(chats.len(), 7);
+    assert_eq!(chats.len(), 8);
     assert!(chats.iter().any(|(c, chat)| c == "fake-1" && chat.title == "Ana García" && chat.unread == 2));
     let pagina = nucleo.historial("fake-1", "1", None, 50).unwrap();
     assert_eq!(pagina.len(), 50);

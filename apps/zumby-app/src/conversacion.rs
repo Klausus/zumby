@@ -212,7 +212,8 @@ impl Conversacion {
         let nombre_propio = app.nucleo.nombre_propio(cuenta).unwrap_or_else(|| "Yo".into());
         let (fondo, tinta) = colores_avatar(&chat.title);
         ventana.set_titulo(crate::texto::una_linea(&chat.title).into());
-        ventana.set_subtitulo(subtitulo(chat.kind).into());
+        let sala = crate::lista::es_sala(chat);
+        ventana.set_subtitulo(if sala { "Sala" } else { subtitulo(chat.kind) }.into());
         ventana.set_grupo(chat.kind == ChatKind::Group);
         let (pie, cifrado) = pie(&crate::nombre_cuenta(cuenta), crate::cuentas::servicio(cuenta), chat.encryption);
         ventana.set_pie(pie.into());
@@ -680,7 +681,9 @@ impl Conversacion {
         // En un grupo grande (o si el servicio no da la lista entera) solo se muestra el total:
         // unos pocos nombres de miles no dicen nada.
         if recibidos < total || total as usize > MAX_LISTA {
-            let texto = format!("{} participantes", miles(total));
+            // Más de 50: una sala (grupo grande), como en la lista de contactos.
+            let sala = if total > crate::lista::GRUPO_PEQUENO { "Sala · " } else { "" };
+            let texto = format!("{sala}{} participantes", miles(total));
             self.ventana.set_subtitulo(texto.as_str().into());
             self.ventana.set_total_participantes(texto.into());
             return;

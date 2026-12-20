@@ -41,7 +41,19 @@ const CHATS: &[Chat] = &[
     ),
     ("6", "Despliegues", ChatKind::Bot, 0, &[("bot", "Despliegues")], 40),
     ("7", "Noticias Tech", ChatKind::Channel, 0, &[("canal", "Noticias Tech")], 30),
+    // Una sala (grupo de más de 50): ver `MIEMBROS_SALA`.
+    (
+        "8",
+        "Rust en español",
+        ChatKind::Group,
+        7,
+        &[("iker", "Iker Sola"), ("berta", "Berta Roig"), ("dani", "Dani Prat")],
+        60,
+    ),
 ];
+
+/// Participantes de la sala «Rust en español» (los demás grupos tienen los suyos y tú).
+const MIEMBROS_SALA: u32 = 1340;
 
 /// Chats de más (`--chats-extra N` o ZUMBY_FAKE_CHATS_EXTRA): "Contacto 1"…, más antiguos que
 /// los de los mockups. Sirven para probar listas largas y chats sin historial guardado (el núcleo
@@ -193,6 +205,7 @@ pub fn chats() -> Vec<ChatSummary> {
                 // Los grupos, con el número que da `get_chat_info` (los participantes y tú); el
                 // canal, uno grande.
                 members: match tipo {
+                    ChatKind::Group if id == "8" => Some(MIEMBROS_SALA),
                     ChatKind::Group => Some(participantes.len() as u32 + 1),
                     ChatKind::Channel => Some(1200),
                     _ => None,
@@ -232,11 +245,8 @@ pub fn info(chat: &str) -> zumby_protocol::ChatInfo {
         .map(|(id, nombre)| zumby_protocol::ChatMemberInfo { id: (*id).into(), name: (*nombre).into(), is_self: false })
         .collect();
     members.push(zumby_protocol::ChatMemberInfo { id: "yo".into(), name: NOMBRE_PROPIO.into(), is_self: true });
-    zumby_protocol::ChatInfo {
-        member_count: Some(members.len() as u32),
-        members,
-        description: Some("Grupo de prueba".into()),
-    }
+    let total = if chat == "8" { MIEMBROS_SALA } else { members.len() as u32 };
+    zumby_protocol::ChatInfo { member_count: Some(total), members, description: Some("Grupo de prueba".into()) }
 }
 
 /// Quién contesta cuando escribes en un chat: el contacto o, en un grupo, los dos primeros
