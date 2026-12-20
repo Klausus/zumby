@@ -706,7 +706,21 @@ impl App {
                 self.refrescar_modulos();
                 self.refrescar_ajustes_modulos();
             }
-            Aviso::Chats { .. } => self.refrescar_chats(),
+            Aviso::Chats { cuenta } => {
+                self.refrescar_chats();
+                // Los permisos de las conversaciones abiertas (te hacen administrador de un canal…).
+                let abiertas: Vec<_> =
+                    self.conversaciones.borrow().values().filter(|c| c.cuenta == cuenta).cloned().collect();
+                if !abiertas.is_empty()
+                    && let Ok(chats) = self.nucleo.chats()
+                {
+                    for c in abiertas {
+                        if let Some((_, chat)) = chats.iter().find(|(k, ch)| *k == cuenta && ch.id == c.chat) {
+                            c.poner_permisos(chat);
+                        }
+                    }
+                }
+            }
             Aviso::Presencia { cuenta, evento } => {
                 let clave = (cuenta, evento.chat_id);
                 self.presencias.borrow_mut().insert(clave.clone(), evento.status);

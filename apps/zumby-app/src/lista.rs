@@ -204,8 +204,8 @@ pub fn filas(
     let estado = |cuenta: &String, c: &ChatSummary| {
         (c.kind == ChatKind::Direct).then(|| presencias.get(&(cuenta.clone(), c.id.clone())).copied()).flatten()
     };
-    // Secciones en orden: favoritos, grupos, salas (grupos de más de 50), una por cuenta y «Sin
-    // conexión» (en Canales, solo por cuenta).
+    // Secciones en orden: favoritos, grupos, salas (grupos de más de 50), una por cuenta, bots y
+    // «Sin conexión» (en Canales, solo por cuenta).
     let mut secciones: Vec<Seccion> = Vec::new();
     let mut meter = |clave: String, titulo: String, chat| match secciones.iter_mut().find(|s| s.0 == clave) {
         Some(s) => s.2.push(chat),
@@ -222,6 +222,8 @@ pub fn filas(
             meter("salas".into(), "Salas (grupos grandes)".into(), chat);
         } else if c.kind == ChatKind::Group {
             meter("grupos".into(), "Grupos".into(), chat);
+        } else if c.kind == ChatKind::Bot {
+            meter("bots".into(), "Bots".into(), chat);
         } else if presencia::desconectado(estado(cuenta, c), ahora) {
             meter("sin-conexion".into(), "Sin conexión".into(), chat);
         } else {
@@ -232,7 +234,8 @@ pub fn filas(
         "favoritos" => 0,
         "grupos" => 1,
         "salas" => 2,
-        "sin-conexion" => 4,
+        "bots" => 4,
+        "sin-conexion" => 5,
         _ => 3,
     };
     secciones.sort_by_key(|s| orden(&s.0));
@@ -318,6 +321,7 @@ mod tests {
             encryption: None,
             muted: false,
             members: None,
+            read_only: false,
         }
     }
 
@@ -402,7 +406,10 @@ mod tests {
         grupo.members = Some(50);
         chats.push(("tg-1".into(), sala));
         chats.push(("tg-1".into(), grupo));
+        chats.push(("tg-1".into(), chat("9", "Despliegues", ChatKind::Bot, 0)));
         let (f, _) = filas(&chats, &Vista::default(), &Preferencias::default(), &Presencias::default(), 0);
+        // Los bots, en su sección, tras las cuentas.
+        assert_eq!(titulos(&f)[f.len() - 2..], ["# Bots", "Despliegues"]);
         assert_eq!(
             titulos(&f)[..6],
             ["# Grupos", "Familia", "Amigos", "# Salas (grupos grandes)", "Rust en español", "# Telegram"]

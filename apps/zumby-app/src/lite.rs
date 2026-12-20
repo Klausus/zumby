@@ -515,6 +515,7 @@ mod tests {
             encryption: None,
             muted: false,
             members: None,
+            read_only: false,
         };
         ("fake-1".into(), c)
     }

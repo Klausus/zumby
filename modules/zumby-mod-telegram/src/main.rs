@@ -73,6 +73,10 @@ struct Chat {
     grupo: Option<(bool, i64)>,
     /// Participantes (de un grupo o canal), si se sabe.
     miembros: Option<u32>,
+    /// Los permisos del chat dejan escribir a los miembros normales (grupos).
+    permiso_basico: bool,
+    /// Lo que dice tu estado en el grupo o canal (`None`: lo que digan los permisos del chat).
+    puede_grupo: Option<bool>,
 }
 
 #[derive(Default)]
@@ -94,6 +98,8 @@ struct Estado {
     /// Participantes de cada grupo básico o supergrupo: (es supergrupo, id) → número. Llegan con
     /// `updateBasicGroup`, `updateSupergroup` y `updateSupergroupFullInfo`, a veces antes que el chat.
     miembros: HashMap<(bool, i64), u32>,
+    /// Si tu estado en cada grupo o canal te deja escribir (ver `puede_por_estado`).
+    puede_grupo: HashMap<(bool, i64), Option<bool>>,
     /// Ya se ha contestado a `list_chats`: los cambios de chats se avisan con `chat_updated`.
     lista_cargada: bool,
     /// Envíos esperando la confirmación del servidor (por id temporal).
@@ -473,6 +479,8 @@ fn resumen(id: i64, c: &Chat, ambitos: &[bool; 3]) -> ChatSummary {
         encryption: Some(if c.secreto { Encryption::EndToEnd } else { Encryption::ClientServer }),
         muted: c.silencio.unwrap_or(ambitos[ambito(c.tipo)]),
         members: c.miembros,
+        // Canales en los que no eres administrador y grupos en los que no te dejan escribir.
+        read_only: c.grupo.is_some() && !c.puede_grupo.unwrap_or(c.permiso_basico),
     }
 }
 
@@ -753,6 +761,8 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
             };
             let chat = Chat {
                 miembros: grupo.and_then(|g| estado.miembros.get(&g).copied()),
+                permiso_basico: c.permissions.can_send_basic_messages,
+                puede_grupo: grupo.and_then(|g| estado.puede_grupo.get(&g).copied().flatten()),
                 grupo,
                 usuario: match &c.r#type {
                     enums::ChatType::Private(p) => Some(p.user_id),
@@ -770,8 +780,19 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
             estado.chats.insert(c.id, chat);
         }
         U::ChatTitle(t) => cambio_chat(m, t.chat_id, |c| c.titulo = t.title),
-        U::BasicGroup(g) => cambio_miembros(m, (false, g.basic_group.id), g.basic_group.member_count),
-        U::Supergroup(g) => cambio_miembros(m, (true, g.supergroup.id), g.supergroup.member_count),
+        U::BasicGroup(g) => {
+            let clave = (false, g.basic_group.id);
+            cambio_puede(m, clave, puede_por_estado(&g.basic_group.status, false));
+            cambio_miembros(m, clave, g.basic_group.member_count);
+        }
+        U::Supergroup(g) => {
+            let clave = (true, g.supergroup.id);
+            cambio_puede(m, clave, puede_por_estado(&g.supergroup.status, g.supergroup.is_channel));
+            cambio_miembros(m, clave, g.supergroup.member_count);
+        }
+        U::ChatPermissions(u) => {
+            cambio_chat(m, u.chat_id, |c| c.permiso_basico = u.permissions.can_send_basic_messages);
+        }
         U::SupergroupFullInfo(g) => cambio_miembros(m, (true, g.supergroup_id), g.supergroup_full_info.member_count),
         U::ChatNotificationSettings(u) => {
             cambio_chat(m, u.chat_id, |c| c.silencio = silencio_de(&u.notification_settings));
@@ -851,6 +872,35 @@ fn ultimo_de(msg: &types::Message) -> (String, i64, i64) {
 
 fn orden_principal(posiciones: &[types::ChatPosition]) -> Option<i64> {
     posiciones.iter().find(|p| matches!(p.list, enums::ChatList::Main)).map(|p| p.order)
+}
+
+/// Si tu estado en un grupo o canal te deja escribir: `None` si depende de los permisos del
+/// chat (miembro normal de un grupo).
+fn puede_por_estado(estado: &enums::ChatMemberStatus, canal: bool) -> Option<bool> {
+    use enums::ChatMemberStatus as S;
+    match estado {
+        S::Creator(_) => Some(true),
+        // En un canal, solo los administradores con permiso para publicar.
+        S::Administrator(a) => Some(!canal || a.rights.can_post_messages),
+        S::Member(_) if canal => Some(false),
+        S::Member(_) => None,
+        S::Restricted(r) => Some(!canal && r.permissions.can_send_basic_messages),
+        S::Left | S::Banned(_) => Some(false),
+    }
+}
+
+/// Cambia tu estado en un grupo o canal (te hacen administrador, te restringen, sales…).
+fn cambio_puede(m: &Modulo, grupo: (bool, i64), puede: Option<bool>) {
+    let chats: Vec<i64> = {
+        let mut estado = m.estado();
+        if estado.puede_grupo.insert(grupo, puede) == Some(puede) {
+            return;
+        }
+        estado.chats.iter().filter(|(_, c)| c.grupo == Some(grupo)).map(|(id, _)| *id).collect()
+    };
+    for id in chats {
+        cambio_chat(m, id, |c| c.puede_grupo = puede);
+    }
 }
 
 /// Llega el número de participantes de un grupo (0: Telegram no lo sabe; se ignora).

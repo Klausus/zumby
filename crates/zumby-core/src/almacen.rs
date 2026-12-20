@@ -96,6 +96,10 @@ const MIGRACIONES: &[&str] = &[
     -- Participantes de un grupo o canal (NULL: no se sabe).
     ALTER TABLE chats ADD COLUMN miembros INTEGER;
 ",
+    r"
+    -- No se puede escribir (canal sin ser administrador, grupo que no deja).
+    ALTER TABLE chats ADD COLUMN solo_lectura INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 /// Un mensaje guardado, con lo que añade el core.
@@ -182,12 +186,13 @@ impl Almacen {
         {
             let mut sentencia = tx.prepare_cached(
                 "INSERT INTO chats (id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad, cifrado, silenciado,
-                     miembros)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     miembros, solo_lectura)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT (id) DO UPDATE SET titulo = ?2, tipo = ?3, no_leidos = ?4,
                      ultimo_mensaje = coalesce(?5, ultimo_mensaje),
                      ultima_actividad = max(coalesce(?6, 0), coalesce(ultima_actividad, 0)),
-                     cifrado = coalesce(?7, cifrado), silenciado = ?8, miembros = coalesce(?9, miembros)",
+                     cifrado = coalesce(?7, cifrado), silenciado = ?8, miembros = coalesce(?9, miembros),
+                     solo_lectura = ?10",
             )?;
             for c in chats {
                 sentencia.execute(params![
@@ -199,7 +204,8 @@ impl Almacen {
                     c.last_activity,
                     c.encryption.map(cifrado_a_texto),
                     c.muted,
-                    c.members
+                    c.members,
+                    c.read_only
                 ])?;
             }
         }
@@ -210,7 +216,8 @@ impl Almacen {
     /// Los chats, del más reciente al más antiguo.
     pub fn chats(&self) -> Result<Vec<ChatSummary>, AlmacenError> {
         let mut sentencia = self.db.prepare_cached(
-            "SELECT id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad, cifrado, silenciado, miembros
+            "SELECT id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad, cifrado, silenciado, miembros,
+                 solo_lectura
              FROM chats
              ORDER BY ultima_actividad IS NULL, ultima_actividad DESC, titulo",
         )?;
@@ -225,6 +232,7 @@ impl Almacen {
                 encryption: f.get::<_, Option<String>>(6)?.as_deref().and_then(texto_a_cifrado),
                 muted: f.get(7)?,
                 members: f.get(8)?,
+                read_only: f.get(9)?,
             })
         })?;
         Ok(filas.collect::<Result<_, _>>()?)
@@ -584,6 +592,7 @@ mod tests {
             encryption: None,
             muted: false,
             members: None,
+            read_only: false,
         }
     }
 
@@ -636,6 +645,10 @@ mod tests {
         a.guardar_chats(&[c]).unwrap();
         a.guardar_chats(&[chat("1", "Ana")]).unwrap();
         assert_eq!(a.chat("1").unwrap().unwrap().members, Some(73));
+        let mut c = chat("1", "Ana");
+        c.read_only = true;
+        a.guardar_chats(&[c]).unwrap();
+        assert!(a.chat("1").unwrap().unwrap().read_only);
     }
 
     #[test]

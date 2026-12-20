@@ -40,6 +40,7 @@ fn main() {
             encryption: None,
             muted: false,
             members: None,
+            read_only: false,
         })
         .collect();
     a.guardar_chats(&lista).unwrap();

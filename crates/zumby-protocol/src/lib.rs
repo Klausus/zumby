@@ -235,6 +235,10 @@ pub struct ChatSummary {
     /// los grupos grandes en el número de sin leer).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub members: Option<u32>,
+    /// No puedes escribir: un canal en el que no eres administrador o un grupo que no deja
+    /// escribir a los miembros. La interfaz quita el cuadro de escribir.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 /// Cifrado de un chat (CLAUDE.md §5: se muestra en el pie de la conversación).

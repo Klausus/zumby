@@ -332,6 +332,7 @@ mod tests {
             encryption: None,
             muted: false,
             members: None,
+            read_only: false,
         }
     }
 

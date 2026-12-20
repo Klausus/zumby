@@ -212,6 +212,7 @@ impl Conversacion {
         let nombre_propio = app.nucleo.nombre_propio(cuenta).unwrap_or_else(|| "Yo".into());
         let (fondo, tinta) = colores_avatar(&chat.title);
         ventana.set_titulo(crate::texto::una_linea(&chat.title).into());
+        ventana.set_solo_lectura(false);
         let sala = crate::lista::es_sala(chat);
         ventana.set_subtitulo(if sala { "Sala" } else { subtitulo(chat.kind) }.into());
         ventana.set_grupo(chat.kind == ChatKind::Group);
@@ -260,6 +261,7 @@ impl Conversacion {
             envio: Default::default(),
             presencia: Cell::new(None),
         });
+        c.poner_permisos(chat);
         c.poner_presencia(app.presencias.borrow().get(&(cuenta.to_string(), chat.id.clone())).copied());
 
         let t = Instant::now();
@@ -428,6 +430,9 @@ impl Conversacion {
             move |texto| {
                 let texto = texto.trim().to_string();
                 con(&|c, app| {
+                    if c.solo_lectura() {
+                        return;
+                    }
                     // Con adjuntos, el texto va como pie del primero.
                     if c.envio.hay_adjuntos() {
                         c.envio.enviar(c, app, &texto);
@@ -446,7 +451,13 @@ impl Conversacion {
         });
         v.on_adjuntar({
             let con = con.clone();
-            move || con(&|c, app| c.envio.elegir(c, app))
+            move || {
+                con(&|c, app| {
+                    if !c.solo_lectura() {
+                        c.envio.elegir(c, app);
+                    }
+                })
+            }
         });
         v.on_quitar_adjunto({
             let con = con.clone();
@@ -454,7 +465,13 @@ impl Conversacion {
         });
         v.on_grabar({
             let con = con.clone();
-            move || con(&|c, _| c.envio.grabar(c))
+            move || {
+                con(&|c, _| {
+                    if !c.solo_lectura() {
+                        c.envio.grabar(c);
+                    }
+                })
+            }
         });
         v.on_cancelar_grabacion({
             let con = con.clone();
@@ -468,6 +485,9 @@ impl Conversacion {
             let con = con.clone();
             move || {
                 con(&|c, app| {
+                    if c.solo_lectura() {
+                        return;
+                    }
                     app.nucleo.enviar_texto(&c.cuenta, &c.chat, FormattedText::plain("📳"));
                     // Tu propia ventana también tiembla (§8).
                     app.sonar(Evento::Zumbido);
@@ -526,7 +546,9 @@ impl Conversacion {
                     winit::event::WindowEvent::HoveredFileCancelled => con(&|c, _| c.ventana.set_arrastrando(false)),
                     winit::event::WindowEvent::DroppedFile(ruta) => con(&|c, app| {
                         c.ventana.set_arrastrando(false);
-                        c.envio.anadir(c, app, ruta);
+                        if !c.solo_lectura() {
+                            c.envio.anadir(c, app, ruta);
+                        }
                     }),
                     _ => {}
                 }
@@ -648,6 +670,29 @@ impl Conversacion {
         if escritores.is_empty() {
             self.escribiendo.stop();
         }
+    }
+
+    /// En un chat de solo lectura no se puede escribir, enviar zumbidos ni adjuntar.
+    pub fn solo_lectura(&self) -> bool {
+        self.ventana.get_solo_lectura()
+    }
+
+    /// Si se puede escribir en el chat (al abrirlo y cuando cambia: te hacen administrador…).
+    pub fn poner_permisos(&self, chat: &ChatSummary) {
+        // TODO(i18n): con Fluent (§9).
+        let aviso = match chat.kind {
+            ChatKind::Channel => "Solo los administradores pueden publicar en este canal.",
+            _ => "Solo los administradores pueden escribir en este grupo.",
+        };
+        let v = &self.ventana;
+        if chat.read_only && !v.get_solo_lectura() {
+            // Sin cuadro de escribir: fuera lo preparado y el foco (si no, el teclado seguiría
+            // escribiendo en el cuadro oculto).
+            self.envio.soltar(self);
+            v.invoke_soltar_foco();
+        }
+        v.set_aviso_solo_lectura(aviso.into());
+        v.set_solo_lectura(chat.read_only);
     }
 
     /// Cambia la presencia del contacto (por `Aviso::Presencia`).

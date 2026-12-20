@@ -210,6 +210,8 @@ pub fn chats() -> Vec<ChatSummary> {
                     ChatKind::Channel => Some(1200),
                     _ => None,
                 },
+                // En el canal no puedes escribir (no eres administrador).
+                read_only: tipo == ChatKind::Channel,
             }
         })
         .collect()
