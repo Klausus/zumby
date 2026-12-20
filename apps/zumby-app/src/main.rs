@@ -1106,6 +1106,7 @@ impl App {
                 nombre_cuenta: nombre_cuenta(cuenta),
                 texto: avisos::texto(&chat, mensaje),
                 grupo: chat.kind == ChatKind::Group,
+                bot: chat.kind == ChatKind::Bot,
             },
         );
     }

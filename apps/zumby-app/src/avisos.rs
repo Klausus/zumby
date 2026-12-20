@@ -55,6 +55,7 @@ pub struct Contenido {
     pub nombre_cuenta: String,
     pub texto: String,
     pub grupo: bool,
+    pub bot: bool,
 }
 
 /// ¿Hay que avisar de este mensaje? `enfocada`: su conversación está abierta y activa.
@@ -231,6 +232,7 @@ fn rellenar(v: &VentanaAviso, c: &Contenido) {
     v.set_cuenta(c.nombre_cuenta.as_str().into());
     v.set_texto(c.texto.as_str().into());
     v.set_grupo(c.grupo);
+    v.set_bot(c.bot);
 }
 
 /// Cierra el aviso pasado su tiempo; con el ratón encima, espera un poco más.

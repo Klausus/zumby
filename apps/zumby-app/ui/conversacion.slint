@@ -5,7 +5,7 @@
 // el usuario sube hasta arriba.
 
 import { ListView, TextEdit, Button, Palette } from "std-widgets.slint";
-import { BotonVentana, Etiqueta, Avatar, BarraTitulo, MarcoVentana, Estilo, Punto, AvatarGrupo, Participante, BotonPrincipal, BotonBarra, Candado, IconoGrupo } from "comunes.slint";
+import { BotonVentana, Etiqueta, Avatar, BarraTitulo, MarcoVentana, Estilo, Punto, AvatarGrupo, Participante, BotonPrincipal, BotonBarra, Candado, IconoGrupo, IconoBot } from "comunes.slint";
 import { PanelLite, BarraPestanas, BarraCuentas, FilaLite, PestanaLite } from "lite.slint";
 import { EstadoModulo } from "principal.slint";
 export { FilaLite, PestanaLite }
@@ -682,6 +682,7 @@ component FilaMensaje inherits VerticalLayout {
 // tuya. Va a la derecha o a la izquierda según los ajustes (§5).
 component ColumnaImagenes inherits Rectangle {
     in property <bool> grupo;
+    in property <bool> bot;
     in property <bool> en-linea;
     in property <string> iniciales-contacto;
     in property <color> fondo-contacto;
@@ -699,7 +700,7 @@ component ColumnaImagenes inherits Rectangle {
             alignment: space-between;
             VerticalLayout {
                 spacing: 10px;
-                if !root.grupo: HorizontalLayout {
+                if !root.grupo && !root.bot: HorizontalLayout {
                     alignment: center;
                     Avatar {
                         tamano: 100px;
@@ -710,9 +711,11 @@ component ColumnaImagenes inherits Rectangle {
                         estado: root.en-linea ? Estilo.disponible : Estilo.sin-presencia;
                     }
                 }
-                if root.grupo: HorizontalLayout {
+                if root.grupo || root.bot: HorizontalLayout {
                     alignment: center;
-                    AvatarGrupo { }
+                    AvatarGrupo {
+                        bot: root.bot;
+                    }
                 }
                 if root.grupo: VerticalLayout {
                     padding-left: 12px;
@@ -855,6 +858,8 @@ export component VentanaConversacion inherits Window {
     in property <color> relleno-presencia: #ffffff;
     in property <color> anillo-presencia: Estilo.sin-presencia;
     in property <bool> en-linea;
+    // Chat con un bot: icono de robot en lugar del punto de presencia.
+    in property <bool> bot;
 
     // La lista está abajo del todo (se mantiene ahí al crecer). Solo la cambia el usuario al
     // desplazarla (`scrolled`) o la app al moverla: los ajustes que hace la propia lista al
@@ -1029,11 +1034,18 @@ export component VentanaConversacion inherits Window {
                             spacing: 8px;
                             alignment: start;
                             // Presencia (§5).
-                            if !root.grupo: VerticalLayout {
+                            if !root.grupo && !root.bot: VerticalLayout {
                                 alignment: center;
                                 Punto {
                                     relleno: root.relleno-presencia;
                                     anillo: root.anillo-presencia;
+                                }
+                            }
+                            if root.bot: VerticalLayout {
+                                alignment: center;
+                                IconoBot {
+                                    width: 16px;
+                                    height: 16px;
                                 }
                             }
                             Text {
@@ -1110,6 +1122,7 @@ export component VentanaConversacion inherits Window {
                     mas-participantes: root.mas-participantes;
                     iniciales-propias: root.iniciales-propias;
                     en-linea: root.en-linea;
+                    bot: root.bot;
                 }
 
                 if !root.lite && root.imagenes-izquierda: Rectangle {
@@ -1535,6 +1548,7 @@ export component VentanaConversacion inherits Window {
                     mas-participantes: root.mas-participantes;
                     iniciales-propias: root.iniciales-propias;
                     en-linea: root.en-linea;
+                    bot: root.bot;
                 }
 
                 // Panel del vídeo (§5). Siempre existe para que `hueco` tenga medidas; sin vídeo

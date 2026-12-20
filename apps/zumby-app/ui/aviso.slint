@@ -9,6 +9,7 @@ export component VentanaAviso inherits Window {
     in property <string> cuenta;
     in property <string> texto;
     in property <bool> grupo;
+    in property <bool> bot;
     in property <string> iniciales;
     in property <color> fondo;
     in property <color> tinta;
@@ -111,11 +112,12 @@ export component VentanaAviso inherits Window {
                 spacing: 10px;
                 VerticalLayout {
                     alignment: start;
-                    if root.grupo: AvatarGrupo {
+                    if root.grupo || root.bot: AvatarGrupo {
+                        bot: root.bot;
                         tamano: 44px;
                         drop-shadow-blur: 0;
                     }
-                    if !root.grupo: Rectangle {
+                    if !root.grupo && !root.bot: Rectangle {
                         width: 44px;
                         height: 44px;
                         border-radius: 8px;

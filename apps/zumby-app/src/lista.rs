@@ -269,6 +269,7 @@ pub fn filas(
                 etiqueta: etiqueta.into(),
                 color_etiqueta,
                 grupo: c.kind == ChatKind::Group,
+                bot: c.kind == ChatKind::Bot,
                 punto,
                 anillo,
                 favorito: prefs.es_favorito(cuenta, &c.id),

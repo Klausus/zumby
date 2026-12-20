@@ -281,9 +281,22 @@ export component IconoGrupo inherits Path {
     commands: "M 8.4 5.5 A 2.4 2.4 0 1 1 3.6 5.5 A 2.4 2.4 0 1 1 8.4 5.5 M 1.5 13 C 1.9 10.6 3.7 9.2 6 9.2 C 8.3 9.2 10.1 10.6 10.5 13 M 13.4 6 A 1.9 1.9 0 1 1 9.6 6 A 1.9 1.9 0 1 1 13.4 6 M 11.8 9.6 C 13.4 9.8 14.4 10.9 14.7 12.6";
 }
 
-// Imagen de un grupo: marco gris y el icono de personas.
+// Robot (los bots): cabeza con antena, ojos, boca y orejas, de trazo como los demás iconos.
+export component IconoBot inherits Path {
+    width: 14px;
+    height: 14px;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    stroke: #3d6fa8;
+    stroke-width: 1.3px;
+    fill: transparent;
+    commands: "M 4.5 5 L 11.5 5 A 1.5 1.5 0 0 1 13 6.5 L 13 11.5 A 1.5 1.5 0 0 1 11.5 13 L 4.5 13 A 1.5 1.5 0 0 1 3 11.5 L 3 6.5 A 1.5 1.5 0 0 1 4.5 5 Z M 8 5 L 8 3 M 8.9 2.1 A 0.9 0.9 0 1 1 7.1 2.1 A 0.9 0.9 0 1 1 8.9 2.1 M 6.9 8.5 A 0.9 0.9 0 1 1 5.1 8.5 A 0.9 0.9 0 1 1 6.9 8.5 M 10.9 8.5 A 0.9 0.9 0 1 1 9.1 8.5 A 0.9 0.9 0 1 1 10.9 8.5 M 6.3 11 L 9.7 11 M 1.4 8 L 1.4 10.5 M 14.6 8 L 14.6 10.5";
+}
+
+// Imagen de un grupo: marco gris y el icono de personas (con `bot`, la de un bot: el robot).
 export component AvatarGrupo inherits Rectangle {
     in property <length> tamano: 88px;
+    in property <bool> bot;
     width: root.tamano;
     height: root.tamano;
     border-radius: root.tamano * 0.136;
@@ -297,11 +310,17 @@ export component AvatarGrupo inherits Rectangle {
         width: parent.width - 8px;
         height: parent.height - 8px;
         border-radius: root.tamano * 0.1;
-        background: #d9d2f3;
-        IconoGrupo {
+        background: root.bot ? #d3e5f6 : #d9d2f3;
+        if !root.bot: IconoGrupo {
             width: root.tamano * 0.45;
             height: root.tamano * 0.45;
             stroke: #3f2a78;
+            stroke-width: 1.6px;
+        }
+        if root.bot: IconoBot {
+            width: root.tamano * 0.5;
+            height: root.tamano * 0.5;
+            stroke: #1d4f91;
             stroke-width: 1.6px;
         }
     }

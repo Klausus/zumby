@@ -216,6 +216,7 @@ impl Conversacion {
         let sala = crate::lista::es_sala(chat);
         ventana.set_subtitulo(if sala { "Sala" } else { subtitulo(chat.kind) }.into());
         ventana.set_grupo(chat.kind == ChatKind::Group);
+        ventana.set_bot(chat.kind == ChatKind::Bot);
         let (pie, cifrado) = pie(&crate::nombre_cuenta(cuenta), crate::cuentas::servicio(cuenta), chat.encryption);
         ventana.set_pie(pie.into());
         ventana.set_cifrado(cifrado);

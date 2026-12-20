@@ -5,7 +5,7 @@
 // Es una vista "tonta": Rust le da las filas ya filtradas y agrupadas (`src/lista.rs`).
 
 import { ListView, Palette } from "std-widgets.slint";
-import { Avatar, Etiqueta, BarraTitulo, MarcoVentana, Estilo, Punto, IconoGrupo, Candado } from "comunes.slint";
+import { Avatar, Etiqueta, BarraTitulo, MarcoVentana, Estilo, Punto, IconoGrupo, IconoBot, Candado } from "comunes.slint";
 
 // Una fila de la lista: cabecera de sección o chat.
 export struct FilaLista {
@@ -23,6 +23,8 @@ export struct FilaLista {
     etiqueta: string,
     color-etiqueta: color,
     grupo: bool,
+    // Bot: icono de robot en lugar del punto de presencia.
+    bot: bool,
     // Presencia: relleno y anillo del punto (§5; "desconocida" = blanco con anillo gris).
     punto: color,
     anillo: color,
@@ -645,12 +647,16 @@ export component MainWindow inherits Window {
                                 alignment: center;
                                 IconoGrupo { }
                             }
-                            if !fila.grupo: VerticalLayout {
+                            if !fila.grupo && !fila.bot: VerticalLayout {
                                 alignment: center;
                                 Punto {
                                     relleno: fila.punto;
                                     anillo: fila.anillo;
                                 }
+                            }
+                            if fila.bot: VerticalLayout {
+                                alignment: center;
+                                IconoBot { }
                             }
                             HorizontalLayout {
                                 horizontal-stretch: 1;

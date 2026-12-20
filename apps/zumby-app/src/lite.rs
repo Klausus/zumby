@@ -493,6 +493,7 @@ fn filas(
                 fondo,
                 tinta,
                 grupo: c.kind == ChatKind::Group,
+                bot: c.kind == ChatKind::Bot,
                 abierta,
                 activa,
             }
