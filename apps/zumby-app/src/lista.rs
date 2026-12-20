@@ -59,8 +59,11 @@ pub struct Preferencias {
     /// llenar la ventana (lo normal, desde el 19/12/2026). Antes se guardaba al revés
     /// (`visor_ampliar`, por defecto no); ese valor se ignora y todos empiezan ajustando.
     pub visor_tamano_real: bool,
-    /// Número de mensajes sin leer en el icono del Dock (Ajustes › Notificaciones).
-    pub contador_dock: bool,
+    /// Número de mensajes sin leer en el icono del Dock (Ajustes › Notificaciones): `no`, `todos`
+    /// (los chats no silenciados) o `sin_grupos` (solo las conversaciones individuales no
+    /// silenciadas: ni grupos, ni canales, ni bots). Se llama `contador` y no `contador_dock`
+    /// porque este fue una casilla (sí o no) unas horas; su valor se ignora.
+    pub contador: String,
 }
 
 impl Default for Preferencias {
@@ -84,9 +87,32 @@ impl Default for Preferencias {
             servicios_desactivados: BTreeSet::new(),
             modo: "clasico".into(),
             visor_tamano_real: false,
-            contador_dock: true,
+            contador: "todos".into(),
         }
     }
+}
+
+/// Los grupos de más de este número de participantes no cuentan con «individuales y grupos
+/// pequeños».
+pub const GRUPO_PEQUENO: u32 = 50;
+
+/// Mensajes sin leer para el contador del Dock, según la preferencia `contador`: `no`, `todos`
+/// (no silenciados), `sin_grupos` (solo conversaciones individuales) o `grupos_pequenos`
+/// (individuales y grupos de hasta 50; un grupo del que no se sabe el tamaño, cuenta).
+pub fn sin_leer(chats: &[(String, ChatSummary)], modo: &str) -> u64 {
+    let cuenta = |(_, c): &&(String, ChatSummary)| {
+        !c.muted
+            && match modo {
+                "no" => false,
+                "sin_grupos" => c.kind == ChatKind::Direct,
+                "grupos_pequenos" => {
+                    c.kind == ChatKind::Direct
+                        || (c.kind == ChatKind::Group && c.members.is_none_or(|n| n <= GRUPO_PEQUENO))
+                }
+                _ => true,
+            }
+    };
+    chats.iter().filter(cuenta).map(|(_, c)| u64::from(c.unread)).sum()
 }
 
 impl Preferencias {
@@ -285,6 +311,7 @@ mod tests {
             last_activity: None,
             encryption: None,
             muted: false,
+            members: None,
         }
     }
 
@@ -323,6 +350,41 @@ mod tests {
         vista.busqueda = "nadie".into();
         let (f, vacio) = filas(&chats(), &vista, &prefs, &Presencias::default(), 0);
         assert!(f.is_empty() && vacio.contains("nadie"));
+    }
+
+    #[test]
+    fn contador_del_dock() {
+        let mut chats = chats();
+        let mut silenciado = chats[0].1.clone();
+        silenciado.id = "9".into();
+        silenciado.unread = 100;
+        silenciado.muted = true;
+        chats.push(("tg-1".into(), silenciado));
+        let (directos, todos): (u64, u64) = (
+            chats
+                .iter()
+                .filter(|(_, c)| c.kind == ChatKind::Direct && !c.muted)
+                .map(|(_, c)| u64::from(c.unread))
+                .sum(),
+            chats.iter().filter(|(_, c)| !c.muted).map(|(_, c)| u64::from(c.unread)).sum(),
+        );
+        assert!(todos > directos, "los datos de prueba deben tener grupos o canales sin leer");
+        assert_eq!(sin_leer(&chats, "todos"), todos);
+        assert_eq!(sin_leer(&chats, "sin_grupos"), directos);
+        assert_eq!(sin_leer(&chats, "no"), 0);
+        // Individuales y grupos pequeños: Familia (sin tamaño conocido, cuenta) y, con 51
+        // participantes, ya no.
+        let familia = chats.iter().position(|(_, c)| c.kind == ChatKind::Group).unwrap();
+        chats[familia].1.unread = 4;
+        let de_familia = 4;
+        assert_eq!(sin_leer(&chats, "grupos_pequenos"), directos + de_familia);
+        chats[familia].1.members = Some(50);
+        assert_eq!(sin_leer(&chats, "grupos_pequenos"), directos + de_familia);
+        chats[familia].1.members = Some(51);
+        assert_eq!(sin_leer(&chats, "grupos_pequenos"), directos);
+        // Las preferencias antiguas, con la casilla, se leen sin perder lo demás.
+        let p: Preferencias = serde_json::from_str(r#"{"contador_dock": false, "estado": "ausente"}"#).unwrap();
+        assert_eq!((p.contador.as_str(), p.estado.as_str()), ("todos", "ausente"));
     }
 
     #[test]

@@ -1175,14 +1175,11 @@ impl App {
         });
     }
 
-    /// Número en el icono del Dock (macOS): los mensajes sin leer de los chats no silenciados,
-    /// como las apps oficiales. Solo se toca si cambia.
+    /// Número en el icono del Dock (macOS): los mensajes sin leer de los chats no silenciados
+    /// (como las apps oficiales), solo de las conversaciones individuales o ninguno, según
+    /// Ajustes. Solo se toca si cambia.
     fn poner_contador(&self, chats: &[(String, zumby_core::protocolo::ChatSummary)]) {
-        let total: u64 = if self.prefs().contador_dock {
-            chats.iter().filter(|(_, c)| !c.muted).map(|(_, c)| u64::from(c.unread)).sum()
-        } else {
-            0
-        };
+        let total = lista::sin_leer(chats, &self.prefs().contador);
         if self.contador.replace(total) != total {
             eprintln!("[zumby] sin leer en el Dock: {total}");
             contador_dock(total);
@@ -1456,6 +1453,7 @@ impl App {
                 "zumbidos_de" => &mut p.zumbidos_de,
                 "avisos" => &mut p.avisos,
                 "render" => &mut p.render,
+                "contador" => &mut p.contador,
                 otra => {
                     eprintln!("[zumby] ajuste desconocido: {otra}");
                     return;
@@ -1469,6 +1467,9 @@ impl App {
                 c.ventana.set_imagenes_izquierda(valor == "izquierda");
             }
         }
+        if clave == "contador" {
+            self.refrescar_chats();
+        }
         self.refrescar_ajustes();
     }
 
@@ -1480,7 +1481,6 @@ impl App {
                 "zumbido_abrir" => &mut p.zumbido_abrir,
                 "zumbido_grupos" => &mut p.zumbido_grupos,
                 "stickers_siempre" => &mut p.stickers_siempre,
-                "contador_dock" => &mut p.contador_dock,
                 otra => {
                     eprintln!("[zumby] ajuste desconocido: {otra}");
                     return;
@@ -1493,9 +1493,6 @@ impl App {
             for c in self.conversaciones.borrow().values() {
                 c.stickers_siempre(marcada);
             }
-        }
-        if clave == "contador_dock" {
-            self.refrescar_chats();
         }
         self.refrescar_ajustes();
     }

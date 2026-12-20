@@ -174,7 +174,7 @@ fn base() -> i64 {
 
 pub fn chats() -> Vec<ChatSummary> {
     todos()
-        .map(|&(id, titulo, tipo, no_leidos, _, total)| {
+        .map(|&(id, titulo, tipo, no_leidos, participantes, total)| {
             let ultimo = mensaje(id, total);
             ChatSummary {
                 id: id.into(),
@@ -190,6 +190,13 @@ pub fn chats() -> Vec<ChatSummary> {
                     zumby_protocol::Encryption::ClientServer
                 }),
                 muted: false,
+                // Los grupos, con el número que da `get_chat_info` (los participantes y tú); el
+                // canal, uno grande.
+                members: match tipo {
+                    ChatKind::Group => Some(participantes.len() as u32 + 1),
+                    ChatKind::Channel => Some(1200),
+                    _ => None,
+                },
             }
         })
         .collect()

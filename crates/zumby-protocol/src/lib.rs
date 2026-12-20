@@ -231,6 +231,10 @@ pub struct ChatSummary {
     /// Silenciado en el servicio: no se avisa de sus mensajes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub muted: bool,
+    /// Participantes de un grupo o canal, si el módulo lo sabe (sirve, p. ej., para no contar
+    /// los grupos grandes en el número de sin leer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub members: Option<u32>,
 }
 
 /// Cifrado de un chat (CLAUDE.md §5: se muestra en el pie de la conversación).

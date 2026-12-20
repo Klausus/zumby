@@ -69,6 +69,10 @@ struct Chat {
     silencio: Option<bool>,
     /// El otro usuario de un chat privado o secreto (para su presencia).
     usuario: Option<i64>,
+    /// Grupo básico o supergrupo (o canal) del chat: (es supergrupo, id).
+    grupo: Option<(bool, i64)>,
+    /// Participantes (de un grupo o canal), si se sabe.
+    miembros: Option<u32>,
 }
 
 #[derive(Default)]
@@ -87,6 +91,9 @@ struct Estado {
     /// Presencia de cada usuario (llega con `updateUser` y cambia con `updateUserStatus`).
     presencias: HashMap<i64, PresenceStatus>,
     chats: HashMap<i64, Chat>,
+    /// Participantes de cada grupo básico o supergrupo: (es supergrupo, id) → número. Llegan con
+    /// `updateBasicGroup`, `updateSupergroup` y `updateSupergroupFullInfo`, a veces antes que el chat.
+    miembros: HashMap<(bool, i64), u32>,
     /// Ya se ha contestado a `list_chats`: los cambios de chats se avisan con `chat_updated`.
     lista_cargada: bool,
     /// Envíos esperando la confirmación del servidor (por id temporal).
@@ -388,7 +395,7 @@ async fn lista_chats(m: &Arc<Modulo>) -> Result<Vec<ChatSummary>, RpcError> {
         }
     }
     m.barrera().await;
-    let (lista, presencias) = {
+    let (lista, presencias, sin_miembros) = {
         let mut estado = m.estado();
         estado.lista_cargada = true;
         let ambitos = estado.silencio_ambito;
@@ -397,8 +404,14 @@ async fn lista_chats(m: &Arc<Modulo>) -> Result<Vec<ChatSummary>, RpcError> {
         chats.truncate(MAX_CHATS);
         let lista: Vec<ChatSummary> = chats.iter().map(|(id, c)| resumen(**id, c, &ambitos)).collect();
         let ids: std::collections::HashSet<i64> = chats.iter().map(|(id, _)| **id).collect();
-        (lista, presencias_de(&estado, |id, _| ids.contains(&id)))
+        let sin_miembros: Vec<i64> = chats
+            .iter()
+            .filter(|(_, c)| c.tipo == ChatKind::Group && c.miembros.is_none())
+            .filter_map(|(_, c)| c.grupo.filter(|g| g.0).map(|g| g.1))
+            .collect();
+        (lista, presencias_de(&estado, |id, _| ids.contains(&id)), sin_miembros)
     };
+    tokio::spawn(pedir_miembros(m.clone(), sin_miembros));
     // La presencia de los contactos de la lista; después, solo los cambios (`UserStatus`).
     for evento in presencias {
         m.salida.evento(events::PRESENCE, evento);
@@ -459,6 +472,7 @@ fn resumen(id: i64, c: &Chat, ambitos: &[bool; 3]) -> ChatSummary {
         // grupos y canales) va cifrado hasta sus servidores.
         encryption: Some(if c.secreto { Encryption::EndToEnd } else { Encryption::ClientServer }),
         muted: c.silencio.unwrap_or(ambitos[ambito(c.tipo)]),
+        members: c.miembros,
     }
 }
 
@@ -732,7 +746,14 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
                 enums::ChatType::Supergroup(s) if s.is_channel => ChatKind::Channel,
                 enums::ChatType::Supergroup(_) => ChatKind::Group,
             };
+            let grupo = match &c.r#type {
+                enums::ChatType::BasicGroup(g) => Some((false, g.basic_group_id)),
+                enums::ChatType::Supergroup(g) => Some((true, g.supergroup_id)),
+                _ => None,
+            };
             let chat = Chat {
+                miembros: grupo.and_then(|g| estado.miembros.get(&g).copied()),
+                grupo,
                 usuario: match &c.r#type {
                     enums::ChatType::Private(p) => Some(p.user_id),
                     enums::ChatType::Secret(s) => Some(s.user_id),
@@ -749,6 +770,9 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
             estado.chats.insert(c.id, chat);
         }
         U::ChatTitle(t) => cambio_chat(m, t.chat_id, |c| c.titulo = t.title),
+        U::BasicGroup(g) => cambio_miembros(m, (false, g.basic_group.id), g.basic_group.member_count),
+        U::Supergroup(g) => cambio_miembros(m, (true, g.supergroup.id), g.supergroup.member_count),
+        U::SupergroupFullInfo(g) => cambio_miembros(m, (true, g.supergroup_id), g.supergroup_full_info.member_count),
         U::ChatNotificationSettings(u) => {
             cambio_chat(m, u.chat_id, |c| c.silencio = silencio_de(&u.notification_settings));
         }
@@ -827,6 +851,36 @@ fn ultimo_de(msg: &types::Message) -> (String, i64, i64) {
 
 fn orden_principal(posiciones: &[types::ChatPosition]) -> Option<i64> {
     posiciones.iter().find(|p| matches!(p.list, enums::ChatList::Main)).map(|p| p.order)
+}
+
+/// Llega el número de participantes de un grupo (0: Telegram no lo sabe; se ignora).
+fn cambio_miembros(m: &Modulo, grupo: (bool, i64), numero: i32) {
+    let Ok(numero) = u32::try_from(numero) else { return };
+    if numero == 0 {
+        return;
+    }
+    let chats: Vec<i64> = {
+        let mut estado = m.estado();
+        if estado.miembros.insert(grupo, numero) == Some(numero) {
+            return;
+        }
+        estado.chats.iter().filter(|(_, c)| c.grupo == Some(grupo)).map(|(id, _)| *id).collect()
+    };
+    for id in chats {
+        cambio_chat(m, id, |c| c.miembros = Some(numero));
+    }
+}
+
+/// De los supergrupos de la lista, Telegram no siempre da el número de participantes con el
+/// grupo: se pide su información completa, de uno en uno (sirve para el contador del Dock,
+/// que puede no contar los grupos grandes). Llega con `updateSupergroupFullInfo`.
+async fn pedir_miembros(m: Arc<Modulo>, supergrupos: Vec<i64>) {
+    for id in supergrupos {
+        if let Err(e) = functions::get_supergroup_full_info(id, m.cliente()).await {
+            eprintln!("[mod-telegram] sin el número de participantes de un supergrupo: {}", e.message);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// Cambia un chat y, si la lista ya se ha mandado, avisa al core.

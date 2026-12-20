@@ -213,7 +213,7 @@ impl Ajustes {
             v.set_avisos(p.avisos.as_str().into());
             v.set_render(p.render.as_str().into());
             v.set_stickers_siempre(p.stickers_siempre);
-            v.set_contador_dock(p.contador_dock);
+            v.set_contador(p.contador.as_str().into());
         }
         self.refrescar_sonidos(app);
         self.refrescar_modulos(app);

@@ -331,6 +331,7 @@ mod tests {
             last_activity: None,
             encryption: None,
             muted: false,
+            members: None,
         }
     }
 

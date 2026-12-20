@@ -619,7 +619,7 @@ export component VentanaAjustes inherits Window {
     in property <string> render;
     in property <string> render-actual;
     in property <bool> stickers-siempre;
-    in property <bool> contador-dock;
+    in property <string> contador;
     // El número del icono solo existe de momento en macOS (Dock).
     in property <bool> hay-contador: true;
     in property <[FilaConsumo]> consumo;
@@ -1121,16 +1121,50 @@ export component VentanaAjustes inherits Window {
                                     text: "Nunca se avisa (ni suena) de la conversación que tienes abierta delante, de los chats silenciados en su servicio ni de los canales, ni con tu estado en Ocupado.";
                                 }
 
-                                if root.hay-contador: Casilla {
-                                    texto: "Mostrar en el Dock cuántos mensajes hay sin leer";
-                                    marcada: root.contador-dock;
-                                    cambiada(m) => {
-                                        root.marcar("contador_dock", m);
+                                if root.hay-contador: VerticalLayout {
+                                    spacing: 8px;
+                                    Rectangle {
+                                        height: 6px;
                                     }
-                                }
 
-                                if root.hay-contador: Nota {
-                                    text: "No cuentan los chats silenciados en su servicio.";
+                                    Subtitulo {
+                                        text: "Número de mensajes sin leer en el Dock";
+                                    }
+
+                                    Opcion {
+                                        texto: "No";
+                                        marcada: root.contador == "no";
+                                        clicked => {
+                                            root.elegir("contador", "no");
+                                        }
+                                    }
+
+                                    Opcion {
+                                        texto: "Sí";
+                                        detalle: "De todos los chats que no están silenciados en su servicio.";
+                                        marcada: root.contador != "no" && root.contador != "sin_grupos" && root.contador != "grupos_pequenos";
+                                        clicked => {
+                                            root.elegir("contador", "todos");
+                                        }
+                                    }
+
+                                    Opcion {
+                                        texto: "Sí, de las conversaciones individuales y los grupos pequeños";
+                                        detalle: "Sin los grupos de más de 50 participantes, ni canales ni bots.";
+                                        marcada: root.contador == "grupos_pequenos";
+                                        clicked => {
+                                            root.elegir("contador", "grupos_pequenos");
+                                        }
+                                    }
+
+                                    Opcion {
+                                        texto: "Sí, excepto los grupos";
+                                        detalle: "Solo de las conversaciones individuales no silenciadas: sin grupos, canales ni bots.";
+                                        marcada: root.contador == "sin_grupos";
+                                        clicked => {
+                                            root.elegir("contador", "sin_grupos");
+                                        }
+                                    }
                                 }
 
                                 Rectangle {

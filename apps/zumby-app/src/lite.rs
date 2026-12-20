@@ -514,6 +514,7 @@ mod tests {
             last_activity: Some(cuando),
             encryption: None,
             muted: false,
+            members: None,
         };
         ("fake-1".into(), c)
     }
