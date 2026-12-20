@@ -59,6 +59,8 @@ pub struct Preferencias {
     /// llenar la ventana (lo normal, desde el 19/12/2026). Antes se guardaba al revés
     /// (`visor_ampliar`, por defecto no); ese valor se ignora y todos empiezan ajustando.
     pub visor_tamano_real: bool,
+    /// Número de mensajes sin leer en el icono del Dock (Ajustes › Notificaciones).
+    pub contador_dock: bool,
 }
 
 impl Default for Preferencias {
@@ -82,6 +84,7 @@ impl Default for Preferencias {
             servicios_desactivados: BTreeSet::new(),
             modo: "clasico".into(),
             visor_tamano_real: false,
+            contador_dock: true,
         }
     }
 }

@@ -39,6 +39,7 @@ impl Ajustes {
         v.set_vlc_disponible(crate::video::vlc().is_some());
         v.set_video_integrado_disponible(!cfg!(target_os = "linux"));
         v.set_wayland(crate::es_wayland());
+        v.set_hay_contador(cfg!(target_os = "macos"));
         v.set_sistema_disponible(crate::avisos::sistema_disponible());
         v.set_render_actual(app.render_actual.as_str().into());
         v.set_carpeta_datos(app.datos.display().to_string().into());
@@ -212,6 +213,7 @@ impl Ajustes {
             v.set_avisos(p.avisos.as_str().into());
             v.set_render(p.render.as_str().into());
             v.set_stickers_siempre(p.stickers_siempre);
+            v.set_contador_dock(p.contador_dock);
         }
         self.refrescar_sonidos(app);
         self.refrescar_modulos(app);

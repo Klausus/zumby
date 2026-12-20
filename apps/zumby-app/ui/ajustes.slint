@@ -619,6 +619,9 @@ export component VentanaAjustes inherits Window {
     in property <string> render;
     in property <string> render-actual;
     in property <bool> stickers-siempre;
+    in property <bool> contador-dock;
+    // El número del icono solo existe de momento en macOS (Dock).
+    in property <bool> hay-contador: true;
     in property <[FilaConsumo]> consumo;
     // Privacidad y datos.
     in property <string> carpeta-datos;
@@ -1116,6 +1119,18 @@ export component VentanaAjustes inherits Window {
 
                                 Nota {
                                     text: "Nunca se avisa (ni suena) de la conversación que tienes abierta delante, de los chats silenciados en su servicio ni de los canales, ni con tu estado en Ocupado.";
+                                }
+
+                                if root.hay-contador: Casilla {
+                                    texto: "Mostrar en el Dock cuántos mensajes hay sin leer";
+                                    marcada: root.contador-dock;
+                                    cambiada(m) => {
+                                        root.marcar("contador_dock", m);
+                                    }
+                                }
+
+                                if root.hay-contador: Nota {
+                                    text: "No cuentan los chats silenciados en su servicio.";
                                 }
 
                                 Rectangle {

@@ -233,6 +233,8 @@ pub struct App {
     repintar_lista: Timer,
     /// Cada 30 s: los «en línea» caducan y el «Visto hace 5 min» cambia.
     reloj_presencia: Timer,
+    /// El número del Dock que se ha puesto (sin leer).
+    contador: Cell<u64>,
     /// Chats en línea la última vez que se pintó la lista (para repintarla solo si cambian).
     en_linea_pintados: RefCell<std::collections::HashSet<(String, String)>>,
 }
@@ -487,6 +489,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         repintar_lista: Timer::default(),
         reloj_presencia: Timer::default(),
         en_linea_pintados: RefCell::default(),
+        contador: Cell::new(0),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     app.vigilar_presencia();
@@ -1172,6 +1175,20 @@ impl App {
         });
     }
 
+    /// Número en el icono del Dock (macOS): los mensajes sin leer de los chats no silenciados,
+    /// como las apps oficiales. Solo se toca si cambia.
+    fn poner_contador(&self, chats: &[(String, zumby_core::protocolo::ChatSummary)]) {
+        let total: u64 = if self.prefs().contador_dock {
+            chats.iter().filter(|(_, c)| !c.muted).map(|(_, c)| u64::from(c.unread)).sum()
+        } else {
+            0
+        };
+        if self.contador.replace(total) != total {
+            eprintln!("[zumby] sin leer en el Dock: {total}");
+            contador_dock(total);
+        }
+    }
+
     fn refrescar_chats(&self) {
         let ahora = ahora();
         *self.en_linea_pintados.borrow_mut() = self
@@ -1194,6 +1211,7 @@ impl App {
         self.principal.set_vacio(vacio.into());
         let canales = chats.iter().filter(|(_, c)| c.kind == ChatKind::Channel && c.unread > 0).count();
         self.principal.set_canales_sin_leer(canales as i32);
+        self.poner_contador(&chats);
         let cuentas: Vec<String> = self.guardadas.borrow().iter().map(|c| c.id.clone()).collect();
         self.principal.set_filtros(ModelRc::new(VecModel::from(lista::filtros(&cuentas, vista.filtro.as_deref()))));
         drop(vista);
@@ -1462,6 +1480,7 @@ impl App {
                 "zumbido_abrir" => &mut p.zumbido_abrir,
                 "zumbido_grupos" => &mut p.zumbido_grupos,
                 "stickers_siempre" => &mut p.stickers_siempre,
+                "contador_dock" => &mut p.contador_dock,
                 otra => {
                     eprintln!("[zumby] ajuste desconocido: {otra}");
                     return;
@@ -1474,6 +1493,9 @@ impl App {
             for c in self.conversaciones.borrow().values() {
                 c.stickers_siempre(marcada);
             }
+        }
+        if clave == "contador_dock" {
+            self.refrescar_chats();
         }
         self.refrescar_ajustes();
     }
@@ -1907,6 +1929,33 @@ pub fn alternar_maximizada(ventana: &slint::Window) {
         }
     });
 }
+
+/// Pone el número del Dock («999+» si pasa de mil); con 0, lo quita.
+#[cfg(target_os = "macos")]
+fn contador_dock(total: u64) {
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, NSObject};
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+
+    let texto = match total {
+        0 => None,
+        1..=999 => Some(NSString::from_str(&total.to_string())),
+        _ => Some(NSString::from_str("999+")),
+    };
+    // SAFETY: `NSApplication` y su `NSDockTile`, desde el hilo principal (el de la interfaz).
+    unsafe {
+        let clase: &AnyClass = class!(NSApplication);
+        let app: Retained<NSObject> = msg_send![clase, sharedApplication];
+        let Some(dock): Option<Retained<NSObject>> = msg_send![&*app, dockTile] else { return };
+        let _: () = msg_send![&*dock, setBadgeLabel: texto.as_deref()];
+    }
+}
+
+/// TODO: Windows (superposición en la barra de tareas, `ITaskbarList3::SetOverlayIcon`) y Linux
+/// (Unity LauncherEntry, que solo entienden algunos escritorios).
+#[cfg(not(target_os = "macos"))]
+fn contador_dock(_total: u64) {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn alternar_maximizada(ventana: &slint::Window) {
