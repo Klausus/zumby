@@ -107,6 +107,53 @@ fn sincroniza_envia_y_recibe() {
     std::fs::remove_dir_all(&datos).unwrap();
 }
 
+/// Con la app cerrada llegan 300 mensajes a Ana (`--historial-extra`): al volver, el núcleo
+/// baja los últimos 250 y deja un hueco con lo que falta, que se rellena al pedir lo anterior.
+#[test]
+fn huecos_del_historial() {
+    let datos = carpeta("huecos");
+    let clave = Clave::generar().unwrap();
+    let arrancar = |args: &[&str]| {
+        let (tx, rx) = mpsc::channel();
+        let nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(args)], move |a| {
+            let _ = tx.send(a);
+        })
+        .unwrap();
+        esperar(&rx, |a| matches!(a, Aviso::Chats { .. }));
+        esperar(&rx, |a| matches!(a, Aviso::Chats { .. }));
+        (nucleo, rx)
+    };
+    let ids = |p: &[zumby_core::almacen::MensajeGuardado]| -> Vec<u32> {
+        p.iter().map(|m| m.mensaje.id.parse().unwrap()).collect()
+    };
+
+    // Primera vez: los 100 últimos (301 a 400).
+    let (nucleo, _rx) = arrancar(&[]);
+    assert_eq!(ids(&nucleo.historial("fake-1", "1", None, 50).unwrap()).last(), Some(&400));
+    drop(nucleo);
+
+    // Vuelve con 300 más (401 a 700): baja 5 páginas (446 a 700) y no enlaza.
+    let (nucleo, rx) = arrancar(&["--historial-extra", "300"]);
+    let ultima = ids(&nucleo.historial("fake-1", "1", None, 50).unwrap());
+    assert_eq!((ultima[0], ultima[49]), (651, 700));
+    // Subiendo, la página se para en el hueco (446) en lugar de saltar a 400.
+    assert_eq!(ids(&nucleo.historial("fake-1", "1", Some("447"), 50).unwrap()), [446]);
+    assert!(nucleo.historial("fake-1", "1", Some("446"), 50).unwrap().is_empty());
+
+    // Al pedir lo anterior al hueco llega lo que falta (y uno de los guardados): se cierra.
+    nucleo.pedir_anteriores("fake-1", "1", Some("446".into()));
+    esperar(&rx, |a| matches!(a, Aviso::Anteriores { .. }));
+    let relleno = ids(&nucleo.historial("fake-1", "1", Some("446"), 50).unwrap());
+    assert_eq!((relleno[0], relleno[49]), (396, 445));
+    assert_eq!(ids(&nucleo.historial("fake-1", "1", Some("396"), 50).unwrap()).len(), 50, "de seguido hasta 301");
+
+    // Abrir el chat otra vez en la misma sesión no vuelve a pedir nada.
+    nucleo.ponerse_al_dia("fake-1", "1");
+    assert!(rx.recv_timeout(Duration::from_millis(500)).map_or(true, |a| !matches!(a, Aviso::AlDia { .. })));
+    drop(nucleo);
+    let _ = std::fs::remove_dir_all(&datos);
+}
+
 #[test]
 fn mensajes_espontaneos() {
     let datos = carpeta("espontaneos");

@@ -271,7 +271,8 @@ impl Conversacion {
                 // Puede haber más en el servicio aunque la base tenga pocos (chat sin sincronizar).
                 c.ventana.set_hay_anteriores(true);
                 c.anadir_al_principio(&pagina);
-                if pagina.len() < PAGINA as usize {
+                // Vacío, lo trae `ponerse_al_dia`; corto (o cortado por un hueco), lo de antes.
+                if !pagina.is_empty() && pagina.len() < PAGINA as usize {
                     c.pedir_al_modulo(app);
                 }
             }
@@ -285,7 +286,29 @@ impl Conversacion {
             app.nucleo.pedir_info(cuenta, &chat.id);
         }
         app.nucleo.marcar_leido(cuenta, &chat.id);
+        // Lo que llegó con la app cerrada (los chats más recientes ya lo tienen al sincronizar).
+        app.nucleo.ponerse_al_dia(cuenta, &chat.id);
         c
+    }
+
+    /// El chat se ha puesto al día con `nuevos` mensajes que llegaron con la app cerrada (al
+    /// final o en medio): se vuelve a leer la última página y se baja al final. Pasa justo
+    /// después de abrir la conversación.
+    pub fn al_dia(&self, app: &App, nuevos: usize) {
+        if nuevos == 0 {
+            return;
+        }
+        self.modelo.clear();
+        self.filas.borrow_mut().clear();
+        self.ventana.set_hay_anteriores(true);
+        let leidos = self.leer_ultimos(app);
+        if leidos > 0 && leidos < PAGINA as usize {
+            self.pedir_al_modulo(app);
+        }
+        self.bajar_al_final();
+        if self.enfocada.get() {
+            app.nucleo.marcar_leido(&self.cuenta, &self.chat);
+        }
     }
 
     /// Se quita de la ventana (otra pestaña del modo lite): guarda el borrador y cierra el vídeo.

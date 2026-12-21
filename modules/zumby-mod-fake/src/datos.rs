@@ -69,6 +69,16 @@ fn buscar(chat: &str) -> Option<&'static Chat> {
     todos().find(|c| c.0 == chat)
 }
 
+/// Mensajes de más al final del chat con Ana (`--historial-extra`).
+pub static HISTORIAL_EXTRA: OnceLock<u32> = OnceLock::new();
+
+/// Mensajes del chat: los suyos y, en el de Ana, los de más. Las fechas se calculan con los
+/// suyos (`mensaje`), así que los de siempre no cambian y los de más van detrás.
+fn total(chat: &str) -> u32 {
+    let base = buscar(chat).map_or(0, |c| c.5);
+    if chat == "1" { base + HISTORIAL_EXTRA.get().copied().unwrap_or(0) } else { base }
+}
+
 /// Los chats de más acaban antes: "extra-i", i días antes que los de los mockups.
 fn desfase(chat: &str) -> i64 {
     chat.strip_prefix("extra-").and_then(|n| n.parse::<i64>().ok()).map_or(0, |n| n * 86_400)
@@ -186,8 +196,8 @@ fn base() -> i64 {
 
 pub fn chats() -> Vec<ChatSummary> {
     todos()
-        .map(|&(id, titulo, tipo, no_leidos, participantes, total)| {
-            let ultimo = mensaje(id, total);
+        .map(|&(id, titulo, tipo, no_leidos, participantes, _)| {
+            let ultimo = mensaje(id, total(id));
             ChatSummary {
                 id: id.into(),
                 title: titulo.into(),
@@ -219,7 +229,10 @@ pub fn chats() -> Vec<ChatSummary> {
 
 /// Los `limite` mensajes anteriores a `antes` (o los últimos), en orden cronológico.
 pub fn historial(chat: &str, antes: Option<&str>, limite: u32) -> Vec<ChatMessage> {
-    let Some(&(.., total)) = buscar(chat) else { return Vec::new() };
+    if buscar(chat).is_none() {
+        return Vec::new();
+    }
+    let total = total(chat);
     let fin = match antes {
         // Los ids del historial son números del 1 al total; uno nuevo (mayor) pide desde el final.
         Some(id) => id.parse::<u32>().map_or(total, |n| n.saturating_sub(1).min(total)),

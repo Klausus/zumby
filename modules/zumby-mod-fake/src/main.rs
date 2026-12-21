@@ -16,6 +16,9 @@
 //!                         vincularla una vez (queda marcada en su carpeta de datos). El QR no se
 //!                         puede escanear; con el número: código 12345 y, si el número acaba en 0,
 //!                         contraseña «zumby».
+//!   --historial-extra N   (o ZUMBY_FAKE_HISTORIAL_EXTRA) el chat con Ana tiene N mensajes más,
+//!                         después de los suyos: como si hubieran llegado con la app cerrada
+//!                         (para probar los huecos del historial).
 
 mod datos;
 
@@ -98,6 +101,11 @@ fn main() {
         opcion("--chats-extra").or_else(|| std::env::var("ZUMBY_FAKE_CHATS_EXTRA").ok().and_then(|n| n.parse().ok()));
     if let Some(n) = extra {
         datos::crear_chats_extra(n as u32);
+    }
+    let historial_extra = opcion("--historial-extra")
+        .or_else(|| std::env::var("ZUMBY_FAKE_HISTORIAL_EXTRA").ok().and_then(|n| n.parse().ok()));
+    if let Some(n) = historial_extra {
+        let _ = datos::HISTORIAL_EXTRA.set(n as u32);
     }
     // Multimedia de prueba: `--medios CARPETA` o la variable ZUMBY_FAKE_MEDIOS (la app la pasa
     // tal cual a sus módulos).

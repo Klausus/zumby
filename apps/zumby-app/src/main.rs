@@ -812,6 +812,12 @@ impl App {
                     c.info_recibida(&info);
                 }
             }
+            Aviso::AlDia { cuenta, chat, nuevos } => {
+                let c = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
+                if let Some(c) = c {
+                    c.al_dia(self, nuevos);
+                }
+            }
             Aviso::Anteriores { cuenta, chat, cuantos } => {
                 let c = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
                 if let Some(c) = c {

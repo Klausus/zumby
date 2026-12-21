@@ -41,6 +41,13 @@ const HISTORIAL_INICIAL: u32 = 100;
 const CHATS_CON_HISTORIAL: usize = 30;
 /// Página de mensajes antiguos que se pide al módulo cuando la base no tiene más.
 const PAGINA_MODULO: u32 = 50;
+/// Al ponerse al día, páginas que se piden como mucho para enlazar con lo guardado (250
+/// mensajes); si no se llega, queda un hueco que se rellena al subir por la conversación.
+const PAGINAS_AL_DIA: usize = 5;
+/// Para saber si lo recibido enlaza con lo guardado se pide un mensaje de más: si ese ya
+/// estaba, enlaza (si no, una página llena de nuevos que acaba justo donde empieza lo guardado
+/// parecería un hueco).
+const PAGINA_ENLACE: u32 = PAGINA_MODULO + 1;
 
 #[derive(Debug, thiserror::Error)]
 pub enum NucleoError {
@@ -107,6 +114,13 @@ pub enum Aviso {
         cuenta: String,
         chat: String,
         cuantos: usize,
+    },
+    /// Un chat se ha puesto al día ([`Nucleo::ponerse_al_dia`]): han entrado `nuevos` mensajes
+    /// que llegaron con la app cerrada (al final o en medio).
+    AlDia {
+        cuenta: String,
+        chat: String,
+        nuevos: usize,
     },
     /// Lo que se pidió con [`Nucleo::pedir_info`]: participantes, descripción…
     InfoChat {
@@ -186,6 +200,9 @@ struct CuentaViva {
     cuenta: Cuenta,
     almacen: Mutex<Almacen>,
     nombre_propio: Mutex<Option<String>>,
+    /// Chats que ya se han puesto al día (o se están poniendo) desde que se vinculó la cuenta:
+    /// después, lo nuevo llega por eventos. Se vacía en cada `logged_in`.
+    al_dia: Mutex<std::collections::HashSet<String>>,
 }
 
 struct Interno {
@@ -224,7 +241,12 @@ impl Interno {
             pausada: d.pausada,
         };
         let cuenta = Cuenta::lanzar(config, Politica::default(), self.eventos.clone());
-        let viva = CuentaViva { cuenta, almacen: Mutex::new(almacen), nombre_propio: Mutex::new(None) };
+        let viva = CuentaViva {
+            cuenta,
+            almacen: Mutex::new(almacen),
+            nombre_propio: Mutex::new(None),
+            al_dia: Mutex::default(),
+        };
         self.cuentas.write().unwrap_or_else(|e| e.into_inner()).insert(d.id, Arc::new(viva));
         Ok(())
     }
@@ -457,18 +479,56 @@ impl Nucleo {
 
     /// Pide al módulo los mensajes anteriores a `antes` (el más antiguo guardado), cuando la
     /// base no tiene más. Llegan como `Aviso::Anteriores`.
+    ///
+    /// Si `antes` es el de un hueco, lo que llega lo rellena: si enlaza con lo guardado (algún
+    /// mensaje ya estaba), el hueco se cierra; si no, pasa al más antiguo de lo recibido.
     pub fn pedir_anteriores(&self, cuenta: &str, chat: &str, antes: Option<String>) {
-        let params = GetHistoryParams { chat_id: chat.into(), before: antes, limit: PAGINA_MODULO };
+        let mut params = GetHistoryParams { chat_id: chat.into(), before: antes, limit: PAGINA_MODULO };
         let interno = self.interno.clone();
         let id = cuenta.to_string();
         self.en_segundo_plano(cuenta, async move {
             let viva = interno.cuenta(&id)?;
+            let hueco = match &params.before {
+                Some(antes) => viva.almacen().es_hueco(&params.chat_id, antes)?.then(|| antes.clone()),
+                None => None,
+            };
+            if hueco.is_some() {
+                params.limit = PAGINA_ENLACE;
+            }
             let valor = viva.cuenta.llamar(methods::GET_HISTORY, json!(params)).await?;
             let mensajes: Vec<ChatMessage> = serde_json::from_value(valor).map_err(ModuloError::from)?;
             let cuantos = mensajes.len();
-            viva.almacen().guardar_mensajes(&mensajes)?;
+            let nuevos = viva.almacen().guardar_mensajes(&mensajes)?;
+            if let Some(antes) = hueco {
+                let almacen = viva.almacen();
+                almacen.quitar_hueco(&params.chat_id, &antes)?;
+                if nuevos == cuantos
+                    && cuantos == PAGINA_ENLACE as usize
+                    && let Some(primero) = mensajes.first()
+                {
+                    almacen.poner_hueco(&params.chat_id, &primero.id)?;
+                }
+            }
             (interno.avisar)(Aviso::Anteriores { cuenta: id, chat: params.chat_id, cuantos });
             Ok(())
+        });
+    }
+
+    /// Pone al día un chat que se abre: lo que llegó con la app cerrada (al sincronizar solo se
+    /// hace con los más recientes). Una vez por chat mientras la cuenta sigue vinculada. Avisa
+    /// con `Aviso::AlDia`.
+    pub fn ponerse_al_dia(&self, cuenta: &str, chat: &str) {
+        let interno = self.interno.clone();
+        let (id, chat) = (cuenta.to_string(), chat.to_string());
+        let Some(runtime) = &self.runtime else { return };
+        runtime.spawn(async move {
+            let Ok(viva) = interno.cuenta(&id) else { return };
+            match al_dia(&viva, &chat).await {
+                Ok(Some(nuevos)) => (interno.avisar)(Aviso::AlDia { cuenta: id, chat, nuevos }),
+                Ok(None) => {}
+                // Sin el módulo conectado: se intentará al abrirlo otra vez.
+                Err(e) => eprintln!("[nucleo] {id}: no se pudo poner al día un chat: {e}"),
+            }
         });
     }
 
@@ -739,25 +799,67 @@ async fn renovar_ids_de_ficheros(viva: &CuentaViva, cuenta: &str) -> Result<(), 
 }
 
 /// Al conectar: lista de chats y, de los que no tienen nada guardado, su historial reciente.
+/// Pone al día un chat con lo que llegó con la app cerrada. Sin nada guardado, baja el
+/// historial inicial. Si lo hay, pide la última página y, mientras todo lo recibido sea nuevo
+/// (no enlaza con lo guardado), las anteriores, hasta `PAGINAS_AL_DIA`; si aun así no enlaza,
+/// marca un hueco (ver `Almacen::historial`). Al guardar también se actualizan los mensajes que
+/// ya estaban. Devuelve los mensajes nuevos o `None` si el chat ya estaba al día en esta sesión.
+async fn al_dia(viva: &CuentaViva, chat: &str) -> Result<Option<usize>, NucleoError> {
+    if !viva.al_dia.lock().unwrap_or_else(|e| e.into_inner()).insert(chat.to_string()) {
+        return Ok(None);
+    }
+    let resultado = rellenar(viva, chat).await;
+    if resultado.is_err() {
+        viva.al_dia.lock().unwrap_or_else(|e| e.into_inner()).remove(chat);
+    }
+    resultado.map(Some)
+}
+
+async fn rellenar(viva: &CuentaViva, chat: &str) -> Result<usize, NucleoError> {
+    let pedir = |before: Option<String>, limit: u32| async move {
+        let params = GetHistoryParams { chat_id: chat.to_string(), before, limit };
+        let valor = viva.cuenta.llamar(methods::GET_HISTORY, json!(params)).await?;
+        let mensajes: Vec<ChatMessage> = serde_json::from_value(valor).map_err(ModuloError::from)?;
+        Ok::<_, NucleoError>(mensajes)
+    };
+    if !viva.almacen().tiene_mensajes(chat)? {
+        let mensajes = pedir(None, HISTORIAL_INICIAL).await?;
+        return Ok(viva.almacen().guardar_mensajes(&mensajes)?);
+    }
+    let mut antes = None;
+    let mut total = 0;
+    for pagina in 0..PAGINAS_AL_DIA {
+        let mensajes = pedir(antes, PAGINA_ENLACE).await?;
+        let nuevos = viva.almacen().guardar_mensajes(&mensajes)?;
+        total += nuevos;
+        // Enlaza con lo guardado (o no hay más): al día.
+        let Some(primero) = mensajes.first() else { break };
+        if nuevos < mensajes.len() || mensajes.len() < PAGINA_ENLACE as usize {
+            break;
+        }
+        if pagina + 1 == PAGINAS_AL_DIA {
+            viva.almacen().poner_hueco(chat, &primero.id)?;
+            break;
+        }
+        antes = Some(primero.id.clone());
+    }
+    Ok(total)
+}
+
 async fn sincronizar(interno: Arc<Interno>, cuenta: String) {
     let resultado: Result<(), NucleoError> = async {
         let viva = interno.cuenta(&cuenta)?;
+        // Vinculada de nuevo: lo que llegó mientras tanto no ha venido por eventos.
+        viva.al_dia.lock().unwrap_or_else(|e| e.into_inner()).clear();
         renovar_ids_de_ficheros(&viva, &cuenta).await?;
         let valor = viva.cuenta.llamar(methods::LIST_CHATS, Value::Null).await?;
         let chats: Vec<ChatSummary> = serde_json::from_value(valor).map_err(ModuloError::from)?;
         viva.almacen().guardar_chats(&chats)?;
         (interno.avisar)(Aviso::Chats { cuenta: cuenta.clone() });
 
-        // De los chats más recientes, lo último: el historial inicial si no hay nada guardado y,
-        // si lo hay, la última página otra vez. Así entra lo que llegó con la app cerrada y se
-        // ponen al día los mensajes guardados (al guardar se actualizan).
-        // TODO: detectar huecos de más de una página (§13, pendiente).
+        // Los chats más recientes, al día (los demás, al abrirlos).
         for chat in chats.iter().take(CHATS_CON_HISTORIAL) {
-            let limit = if viva.almacen().tiene_mensajes(&chat.id)? { PAGINA_MODULO } else { HISTORIAL_INICIAL };
-            let params = GetHistoryParams { chat_id: chat.id.clone(), before: None, limit };
-            let valor = viva.cuenta.llamar(methods::GET_HISTORY, json!(params)).await?;
-            let mensajes: Vec<ChatMessage> = serde_json::from_value(valor).map_err(ModuloError::from)?;
-            viva.almacen().guardar_mensajes(&mensajes)?;
+            al_dia(&viva, &chat.id).await?;
         }
         (interno.avisar)(Aviso::Chats { cuenta: cuenta.clone() });
         Ok(())

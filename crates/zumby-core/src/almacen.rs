@@ -100,6 +100,12 @@ const MIGRACIONES: &[&str] = &[
     -- No se puede escribir (canal sin ser administrador, grupo que no deja).
     ALTER TABLE chats ADD COLUMN solo_lectura INTEGER NOT NULL DEFAULT 0;
 ",
+    r"
+    -- Huecos del historial: faltan los mensajes justo anteriores al mensaje `antes` (el más
+    -- antiguo de un tramo seguido), aunque haya otros guardados más atrás. Pasa si llegan muchos
+    -- mensajes con la app cerrada: al sincronizar se baja solo lo último (§13).
+    CREATE TABLE huecos (chat TEXT NOT NULL, antes TEXT NOT NULL, PRIMARY KEY (chat, antes));
+",
 ];
 
 /// Un mensaje guardado, con lo que añade el core.
@@ -263,9 +269,35 @@ impl Almacen {
     pub fn vaciar_mensajes(&mut self) -> Result<usize, AlmacenError> {
         let tx = self.db.transaction()?;
         let cuantos = tx.execute("DELETE FROM mensajes", [])?;
+        tx.execute("DELETE FROM huecos", [])?;
         tx.execute("INSERT INTO mensajes_fts (mensajes_fts) VALUES ('rebuild')", [])?;
         tx.commit()?;
         Ok(cuantos)
+    }
+
+    /// Marca que faltan los mensajes anteriores a `antes` (ver la tabla `huecos`).
+    pub fn poner_hueco(&self, chat: &str, antes: &str) -> Result<(), AlmacenError> {
+        self.db.execute("INSERT OR IGNORE INTO huecos (chat, antes) VALUES (?1, ?2)", [chat, antes])?;
+        Ok(())
+    }
+
+    pub fn quitar_hueco(&self, chat: &str, antes: &str) -> Result<(), AlmacenError> {
+        self.db.execute("DELETE FROM huecos WHERE chat = ?1 AND antes = ?2", [chat, antes])?;
+        Ok(())
+    }
+
+    pub fn es_hueco(&self, chat: &str, antes: &str) -> Result<bool, AlmacenError> {
+        Ok(self
+            .db
+            .query_row("SELECT 1 FROM huecos WHERE chat = ?1 AND antes = ?2", [chat, antes], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
+    fn huecos(&self, chat: &str) -> Result<std::collections::HashSet<String>, AlmacenError> {
+        let mut s = self.db.prepare_cached("SELECT antes FROM huecos WHERE chat = ?1")?;
+        let filas = s.query_map([chat], |f| f.get::<_, String>(0))?;
+        Ok(filas.collect::<Result<_, _>>()?)
     }
 
     pub fn tiene_mensajes(&self, chat: &str) -> Result<bool, AlmacenError> {
@@ -349,6 +381,10 @@ impl Almacen {
     /// Una página del historial: los `limite` mensajes anteriores a `antes` (o los últimos si es
     /// `None`), **en orden cronológico** (el más antiguo primero). Si `antes` no está guardado,
     /// la página sale vacía.
+    ///
+    /// **No cruza un hueco:** la página acaba en el mensaje marcado (sin lo de detrás) y, si
+    /// `antes` es el marcado, sale vacía. Así, quien lee ve una página corta y pide lo que falta
+    /// al módulo con `before` = el primer mensaje que tiene, que es el del hueco.
     pub fn historial(
         &self,
         chat: &str,
@@ -374,6 +410,16 @@ impl Almacen {
                 s.query_map(params![chat, antes, limite], leer_mensaje)?.collect::<Result<Vec<_>, _>>()?
             }
         };
+        let huecos = self.huecos(chat)?;
+        if !huecos.is_empty() {
+            if antes.is_some_and(|a| huecos.contains(a)) {
+                return Ok(Vec::new());
+            }
+            // Las filas van de la más nueva a la más antigua: se corta tras la del hueco.
+            if let Some(i) = filas.iter().position(|f| huecos.contains(&f.mensaje.id)) {
+                filas.truncate(i + 1);
+            }
+        }
         filas.reverse();
         filas.into_iter().map(|f| f.convertir()).collect()
     }
@@ -665,6 +711,27 @@ mod tests {
         assert!(a.historial("1", Some("1"), 4).unwrap().is_empty());
         assert!(a.historial("1", Some("no-existe"), 4).unwrap().is_empty());
         assert!(a.historial("otro", None, 4).unwrap().is_empty());
+    }
+
+    #[test]
+    fn el_historial_no_cruza_un_hueco() {
+        let mut a = Almacen::en_memoria().unwrap();
+        for i in 1..=10 {
+            a.guardar_mensaje(&texto("1", &i.to_string(), 1000 + i, "hola")).unwrap();
+        }
+        // Faltan los anteriores al 7 (aunque del 1 al 6 estén guardados).
+        a.poner_hueco("1", "7").unwrap();
+        assert!(a.es_hueco("1", "7").unwrap() && !a.es_hueco("1", "6").unwrap() && !a.es_hueco("2", "7").unwrap());
+        assert_eq!(ids(&a.historial("1", None, 10).unwrap()), ["7", "8", "9", "10"]);
+        assert_eq!(ids(&a.historial("1", Some("9"), 10).unwrap()), ["7", "8"]);
+        assert!(a.historial("1", Some("7"), 10).unwrap().is_empty());
+        // Rellenado: se lee de seguido.
+        a.quitar_hueco("1", "7").unwrap();
+        assert_eq!(ids(&a.historial("1", Some("7"), 10).unwrap()), ["1", "2", "3", "4", "5", "6"]);
+        // Al vaciar los mensajes también se van los huecos.
+        a.poner_hueco("1", "3").unwrap();
+        a.vaciar_mensajes().unwrap();
+        assert!(!a.es_hueco("1", "3").unwrap());
     }
 
     #[test]
