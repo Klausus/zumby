@@ -16,6 +16,11 @@ edition = "2024"
 publish = false
 # Licencia pendiente de decidir antes de la v1.0 (será libre/open source). Ver CLAUDE.md §16.
 
+# softbuffer con un parche para macOS: conserva el fotograma anterior para que Slint repinte solo
+# lo que cambia (ver parches/softbuffer/LEEME-ZUMBY.md).
+[patch.crates-io]
+softbuffer = { path = "parches/softbuffer" }
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
