@@ -384,7 +384,47 @@ impl Almacen {
             "UPDATE mensajes SET borrado = 1, texto = '', contenido = ?3 WHERE chat = ?1 AND id = ?2",
             params![chat, id, vacio],
         )?;
+        if cambiados > 0 {
+            self.rehacer_vista_previa(chat)?;
+        }
         Ok(cambiados > 0)
+    }
+
+    /// Quita mensajes de la base (borrados solo para ti: no queda ni la línea). Devuelve cuántos.
+    pub fn quitar_mensajes(&mut self, chat: &str, ids: &[String]) -> Result<usize, AlmacenError> {
+        let tx = self.db.transaction()?;
+        let mut quitados = 0;
+        for id in ids {
+            quitados += tx.execute("DELETE FROM mensajes WHERE chat = ?1 AND id = ?2", params![chat, id])?;
+            tx.execute("DELETE FROM huecos WHERE chat = ?1 AND antes = ?2", params![chat, id])?;
+        }
+        tx.commit()?;
+        if quitados > 0 {
+            self.rehacer_vista_previa(chat)?;
+        }
+        Ok(quitados)
+    }
+
+    /// La vista previa del chat vuelve a ser la de su último mensaje guardado (tras borrar o
+    /// quitar el que había).
+    fn rehacer_vista_previa(&self, chat: &str) -> Result<(), AlmacenError> {
+        let ultimo: Option<(String, bool)> = self
+            .db
+            .query_row(
+                "SELECT contenido, borrado FROM mensajes WHERE chat = ?1 ORDER BY fecha DESC, orden DESC LIMIT 1",
+                [chat],
+                |f| Ok((f.get(0)?, f.get(1)?)),
+            )
+            .optional()?;
+        let Some((contenido, borrado)) = ultimo else { return Ok(()) };
+        // TODO(i18n): con Fluent (§9).
+        let vista = if borrado {
+            "Se eliminó este mensaje".to_string()
+        } else {
+            vista_previa(&serde_json::from_str(&contenido)?)
+        };
+        self.db.execute("UPDATE chats SET ultimo_mensaje = ?2 WHERE id = ?1", params![chat, vista])?;
+        Ok(())
     }
 
     /// Un mensaje guardado (p. ej. al que responde otro).
@@ -757,6 +797,21 @@ mod tests {
         assert!(a.historial("1", Some("1"), 4).unwrap().is_empty());
         assert!(a.historial("1", Some("no-existe"), 4).unwrap().is_empty());
         assert!(a.historial("otro", None, 4).unwrap().is_empty());
+    }
+
+    #[test]
+    fn quitar_y_borrar_rehacen_la_vista_previa() {
+        let mut a = Almacen::en_memoria().unwrap();
+        a.guardar_chats(&[chat("1", "Ana")]).unwrap();
+        a.guardar_mensajes(&[texto("1", "1", 10, "primero"), texto("1", "2", 20, "segundo")]).unwrap();
+        let vista = |a: &Almacen| a.chat("1").unwrap().unwrap().last_message;
+        assert_eq!(vista(&a).as_deref(), Some("segundo"));
+        assert_eq!(a.quitar_mensajes("1", &["2".into()]).unwrap(), 1);
+        assert!(a.mensaje("1", "2").unwrap().is_none());
+        assert_eq!(vista(&a).as_deref(), Some("primero"));
+        assert!(a.buscar("segundo", 10).unwrap().is_empty());
+        a.borrar_mensaje("1", "1").unwrap();
+        assert_eq!(vista(&a).as_deref(), Some("Se eliminó este mensaje"));
     }
 
     #[test]

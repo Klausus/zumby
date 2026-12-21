@@ -22,6 +22,7 @@
 
 mod datos;
 
+use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,6 +36,7 @@ use zumby_protocol::{
     Message, MessageContent, MessageStatus, Notification, PROTOCOL_VERSION, PresenceEvent, PresenceStatus,
     ReceiptEvent, Response, RpcError, SendTextParams, TypingEvent, events, methods,
 };
+use zumby_protocol::{ChatKind, DeleteParams, EditParams, MessageActions, MessageDeletedEvent, MessageRef};
 
 /// La salida es compartida: responden el bucle principal y los hilos que simulan al contacto.
 #[derive(Clone)]
@@ -59,6 +61,24 @@ impl Salida {
 /// Ids de los mensajes nuevos. Empiezan en la hora de arranque (en milisegundos) para no repetir
 /// los de otra sesión: un id ya guardado no cuenta como mensaje nuevo (sin aviso ni no leído).
 static SIGUIENTE_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Mensajes nuevos (enviados o recibidos en esta sesión) y los editados, por (chat, id): los del
+/// historial se generan, pero estos hay que recordarlos para editarlos.
+static NUEVOS: Mutex<Option<HashMap<(String, String), ChatMessage>>> = Mutex::new(None);
+
+fn recordar(m: &ChatMessage) {
+    let mut nuevos = NUEVOS.lock().unwrap_or_else(|e| e.into_inner());
+    nuevos.get_or_insert_default().insert((m.chat_id.clone(), m.id.clone()), m.clone());
+}
+
+fn buscar_mensaje(chat: &str, id: &str) -> Result<ChatMessage, RpcError> {
+    let nuevos = NUEVOS.lock().unwrap_or_else(|e| e.into_inner());
+    nuevos
+        .as_ref()
+        .and_then(|n| n.get(&(chat.to_string(), id.to_string())).cloned())
+        .or_else(|| datos::del_historial(chat, id))
+        .ok_or_else(|| RpcError::new(1000, format!("no existe el mensaje {id}")))
+}
 
 /// En qué punto de la vinculación está la cuenta.
 #[derive(Debug, Clone, PartialEq)]
@@ -254,6 +274,45 @@ fn atender(
             }))
         }
         methods::GET_CAPABILITIES => Ok(json!(capacidades())),
+        // Como Telegram: los propios se editan y se borran para todos; los de los demás, solo
+        // para ti salvo en los chats individuales; en los canales, nada.
+        methods::GET_MESSAGE_ACTIONS => {
+            let p: MessageRef = parametros(params)?;
+            let m = buscar_mensaje(&p.chat_id, &p.message_id)?;
+            let tipo = datos::tipo(&p.chat_id);
+            let canal = tipo == Some(ChatKind::Channel);
+            Ok(json!(MessageActions {
+                can_edit: m.outgoing
+                    && !matches!(m.content, MessageContent::Sticker { .. } | MessageContent::Voice { .. }),
+                can_delete_for_me: !canal,
+                can_delete_for_all: !canal && (m.outgoing || tipo == Some(ChatKind::Direct)),
+            }))
+        }
+        methods::EDIT => {
+            let p: EditParams = parametros(params)?;
+            let mut m = buscar_mensaje(&p.chat_id, &p.message_id)?;
+            if !m.outgoing {
+                return Err(RpcError::new(1000, "solo se editan los propios"));
+            }
+            match &mut m.content {
+                MessageContent::Text { text } => *text = p.text,
+                MessageContent::Photo { caption, .. }
+                | MessageContent::Video { caption, .. }
+                | MessageContent::Document { caption, .. }
+                | MessageContent::Audio { caption, .. } => *caption = p.text,
+                _ => return Err(RpcError::new(1000, "este mensaje no se puede editar")),
+            }
+            m.edit_date = Some(ahora());
+            recordar(&m);
+            Ok(json!(m))
+        }
+        // Como Telegram, después llega `message_deleted` (también si es solo para ti).
+        methods::DELETE => {
+            let p: DeleteParams = parametros(params)?;
+            let evento = MessageDeletedEvent { chat_id: p.chat_id, message_ids: p.message_ids };
+            despues.push((events::MESSAGE_DELETED, json!(evento)));
+            Ok(json!({}))
+        }
         methods::LOGOUT | methods::MARK_READ | methods::SET_TYPING => Ok(Value::Null),
         methods::LIST_CHATS => {
             for p in datos::presencias() {
@@ -357,7 +416,7 @@ fn contenido_enviado(p: &zumby_protocol::SendMediaParams) -> Result<MessageConte
 }
 
 fn mensaje_nuevo(chat: &str, autor: Option<(&str, &str)>, content: MessageContent) -> ChatMessage {
-    ChatMessage {
+    let m = ChatMessage {
         id: SIGUIENTE_ID.fetch_add(1, Ordering::Relaxed).to_string(),
         chat_id: chat.into(),
         sender_id: autor.map_or("yo", |(id, _)| id).into(),
@@ -369,7 +428,9 @@ fn mensaje_nuevo(chat: &str, autor: Option<(&str, &str)>, content: MessageConten
         forwarded: false,
         status: autor.is_none().then_some(MessageStatus::Sent),
         content,
-    }
+    };
+    recordar(&m);
+    m
 }
 
 /// El contacto escribe y contesta. A un zumbido contesta con otro (para probar el temblor).

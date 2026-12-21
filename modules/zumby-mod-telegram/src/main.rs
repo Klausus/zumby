@@ -29,6 +29,7 @@ use zumby_protocol::{
     PresenceStatus, QrCodeEvent, ReceiptEvent, Response, RpcError, SendMediaParams, SendTextParams, TypingEvent,
     events, methods,
 };
+use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageRef};
 
 /// Chats que se cargan de la lista principal (los más recientes).
 const MAX_CHATS: usize = 200;
@@ -301,6 +302,28 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
             let p: SendMediaParams = parametros(params)?;
             Ok(json!(enviar_medio(m, &p).await?))
         }
+        methods::GET_MESSAGE_ACTIONS => {
+            let p: MessageRef = parametros(params)?;
+            let (chat, id) = (id_numerico(&p.chat_id)?, id_numerico(&p.message_id)?);
+            let enums::MessageProperties::MessageProperties(x) =
+                functions::get_message_properties(chat, id, m.cliente()).await.map_err(error_td)?;
+            Ok(json!(MessageActions {
+                can_edit: x.can_be_edited,
+                can_delete_for_me: x.can_be_deleted_only_for_self,
+                can_delete_for_all: x.can_be_deleted_for_all_users,
+            }))
+        }
+        methods::EDIT => {
+            let p: EditParams = parametros(params)?;
+            Ok(json!(editar(m, &p).await?))
+        }
+        methods::DELETE => {
+            let p: DeleteParams = parametros(params)?;
+            let chat = id_numerico(&p.chat_id)?;
+            let ids = p.message_ids.iter().map(|id| id_numerico(id)).collect::<Result<Vec<_>, _>>()?;
+            functions::delete_messages(chat, ids, p.for_all, m.cliente()).await.map_err(error_td)?;
+            Ok(json!({}))
+        }
         methods::MARK_READ => {
             let p: MarkReadParams = parametros(params)?;
             let chat = id_numerico(&p.chat_id)?;
@@ -349,6 +372,9 @@ fn capacidades() -> Capabilities {
         phone_login: true,
         typing: true,
         presence: true,
+        edit: true,
+        delete: true,
+        receipts: true,
         stable_file_ids: true,
         // 1: las animaciones llevan `animation` (17/12/2026).
         // 2: los propios llevan su estado (✓ y ✓✓).
@@ -598,6 +624,27 @@ async fn enviar_medio(m: &Arc<Modulo>, p: &SendMediaParams) -> Result<proto::Cha
         }),
     };
     enviar(m, &p.chat_id, p.reply_to.as_deref(), contenido, ESPERA_SUBIDA).await
+}
+
+/// Cambia el texto de un mensaje propio o, si lleva multimedia, su pie.
+async fn editar(m: &Arc<Modulo>, p: &EditParams) -> Result<proto::ChatMessage, RpcError> {
+    let (chat, id) = (id_numerico(&p.chat_id)?, id_numerico(&p.message_id)?);
+    let enums::Message::Message(actual) = functions::get_message(chat, id, m.cliente()).await.map_err(error_td)?;
+    let texto = convertir::texto_tdlib(&p.text);
+    let enums::Message::Message(editado) = match actual.content {
+        enums::MessageContent::MessageText(_) => {
+            let contenido = enums::InputMessageContent::InputMessageText(types::InputMessageText {
+                text: texto,
+                link_preview_options: None,
+                clear_draft: false,
+            });
+            functions::edit_message_text(chat, id, contenido, m.cliente()).await
+        }
+        _ => functions::edit_message_caption(chat, id, Some(texto), false, m.cliente()).await,
+    }
+    .map_err(error_td)?;
+    let estado = m.estado();
+    Ok(convertido(&estado, &editado))
 }
 
 /// Manda el mensaje (con `respuesta`, como respuesta a ese) y espera a que el servidor lo

@@ -301,7 +301,7 @@ impl Envio {
     }
 
     /// La línea de debajo de los mensajes. Los errores se borran solos a los 10 s.
-    fn avisar(&self, c: &Conversacion, texto: String, error: bool) {
+    pub fn avisar(&self, c: &Conversacion, texto: String, error: bool) {
         c.ventana.set_estado_envio(texto.into());
         c.ventana.set_error_envio(error);
         if error {

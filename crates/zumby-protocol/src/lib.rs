@@ -27,8 +27,13 @@ pub mod methods {
     pub const MARK_READ: &str = "mark_read";
     pub const SET_TYPING: &str = "set_typing";
     pub const REACT: &str = "react";
+    /// Cambia el texto (o el pie) de un mensaje propio (`EditParams`). Contesta con el
+    /// `ChatMessage` ya editado.
     pub const EDIT: &str = "edit";
+    /// Borra mensajes (`DeleteParams`), para todos o solo en esta cuenta.
     pub const DELETE: &str = "delete";
+    /// Qué se puede hacer con un mensaje (`MessageRef`). Contesta con `MessageActions`.
+    pub const GET_MESSAGE_ACTIONS: &str = "get_message_actions";
     pub const GET_CAPABILITIES: &str = "get_capabilities";
     /// Datos de un chat que no van en la lista: participantes de un grupo, descripción.
     /// Contesta con `ChatInfo`.
@@ -528,6 +533,44 @@ pub struct SendMediaParams {
     pub file_name: Option<String>,
     #[serde(default)]
     pub reply_to: Option<String>,
+}
+
+/// Un mensaje de un chat (parámetros de `get_message_actions`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageRef {
+    pub chat_id: String,
+    pub message_id: String,
+}
+
+/// Lo que el servicio deja hacer con un mensaje (lo que no se sabe, `false`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageActions {
+    #[serde(default)]
+    pub can_edit: bool,
+    /// Borrarlo solo de esta cuenta (los demás lo siguen viendo).
+    #[serde(default)]
+    pub can_delete_for_me: bool,
+    /// Borrarlo para todos los del chat.
+    #[serde(default)]
+    pub can_delete_for_all: bool,
+}
+
+/// Parámetros de `edit`: el texto nuevo (en un mensaje con multimedia, el pie).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditParams {
+    pub chat_id: String,
+    pub message_id: String,
+    pub text: FormattedText,
+}
+
+/// Parámetros de `delete`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeleteParams {
+    pub chat_id: String,
+    pub message_ids: Vec<String>,
+    /// Para todos; si no, solo en esta cuenta.
+    #[serde(default)]
+    pub for_all: bool,
 }
 
 /// Parámetros de `mark_read`: todo lo recibido en el chat hasta `message_id` (o hasta el final).

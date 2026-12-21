@@ -26,6 +26,7 @@ use zumby_protocol::{
     PasswordNeededEvent, PresenceEvent, QrCodeEvent, ReceiptEvent, SendMediaParams, SendTextParams, TypingEvent,
     events, methods,
 };
+use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageRef};
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
 use crate::clave::Clave;
@@ -99,6 +100,26 @@ pub enum Aviso {
     Borrado {
         cuenta: String,
         evento: MessageDeletedEvent,
+    },
+    /// Mensajes borrados solo para ti: ya no están en la base (se quitan de la lista).
+    Quitados {
+        cuenta: String,
+        chat: String,
+        ids: Vec<String>,
+    },
+    /// Qué se puede hacer con un mensaje (pedido con [`Nucleo::acciones`]); `Err` si el módulo
+    /// no lo sabe decir.
+    Acciones {
+        cuenta: String,
+        chat: String,
+        id: String,
+        acciones: Result<MessageActions, String>,
+    },
+    /// Falló algo pedido en un chat (editar, borrar); `error` ya dice qué.
+    Fallo {
+        cuenta: String,
+        chat: String,
+        error: String,
     },
     Escribiendo {
         cuenta: String,
@@ -645,6 +666,92 @@ impl Nucleo {
     }
 
     /// Lanza una tarea; si falla, se avisa a la interfaz con el error.
+    /// Pregunta al módulo qué se puede hacer con un mensaje (editarlo, borrarlo para todos…).
+    /// Contesta con `Aviso::Acciones`.
+    pub fn acciones(&self, cuenta: &str, chat: &str, id: &str) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let (cuenta, chat, id) = (cuenta.to_string(), chat.to_string(), id.to_string());
+        runtime.spawn(async move {
+            let pedir = async {
+                let viva = interno.cuenta(&cuenta)?;
+                let params = MessageRef { chat_id: chat.clone(), message_id: id.clone() };
+                let valor = viva.cuenta.llamar(methods::GET_MESSAGE_ACTIONS, json!(params)).await?;
+                Ok::<_, NucleoError>(serde_json::from_value(valor).map_err(ModuloError::from)?)
+            };
+            let acciones = pedir.await.map_err(|e| e.to_string());
+            (interno.avisar)(Aviso::Acciones { cuenta, chat, id, acciones });
+        });
+    }
+
+    /// Cambia el texto (o el pie) de un mensaje propio. Al terminar, `Aviso::Editado` (ya
+    /// guardado) o `Aviso::Fallo`.
+    pub fn editar(&self, cuenta: &str, chat: &str, id: &str, texto: FormattedText) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let (cuenta, chat, id) = (cuenta.to_string(), chat.to_string(), id.to_string());
+        runtime.spawn(async move {
+            let editar = async {
+                let viva = interno.cuenta(&cuenta)?;
+                let params = EditParams { chat_id: chat.clone(), message_id: id.clone(), text: texto };
+                let valor = viva.cuenta.llamar(methods::EDIT, json!(params)).await?;
+                let m: ChatMessage = serde_json::from_value(valor).map_err(ModuloError::from)?;
+                let fecha = m.edit_date.unwrap_or_else(ahora);
+                viva.almacen().editar_mensaje(&chat, &id, &m.content, fecha)?;
+                Ok::<_, NucleoError>(MessageEditedEvent {
+                    chat_id: chat.clone(),
+                    message_id: id.clone(),
+                    content: m.content,
+                    edit_date: fecha,
+                })
+            };
+            match editar.await {
+                Ok(evento) => {
+                    (interno.avisar)(Aviso::Editado { cuenta: cuenta.clone(), evento });
+                    (interno.avisar)(Aviso::Chats { cuenta });
+                }
+                // TODO(i18n): con Fluent (§9).
+                Err(e) => (interno.avisar)(Aviso::Fallo { cuenta, chat, error: format!("No se pudo editar: {e}") }),
+            }
+        });
+    }
+
+    /// Borra mensajes para todos (se quedan como «Se eliminó este mensaje»: `Aviso::Borrado`)
+    /// o solo para ti (se quitan de la base: `Aviso::Quitados`). Si falla, `Aviso::Fallo`.
+    pub fn borrar(&self, cuenta: &str, chat: &str, ids: Vec<String>, para_todos: bool) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let (cuenta, chat) = (cuenta.to_string(), chat.to_string());
+        runtime.spawn(async move {
+            let borrar = async {
+                let viva = interno.cuenta(&cuenta)?;
+                let params = DeleteParams { chat_id: chat.clone(), message_ids: ids.clone(), for_all: para_todos };
+                viva.cuenta.llamar(methods::DELETE, json!(params)).await?;
+                let mut almacen = viva.almacen();
+                if para_todos {
+                    for id in &ids {
+                        almacen.borrar_mensaje(&chat, id)?;
+                    }
+                } else {
+                    almacen.quitar_mensajes(&chat, &ids)?;
+                }
+                Ok::<_, NucleoError>(())
+            };
+            match borrar.await {
+                Ok(()) if para_todos => {
+                    let evento = MessageDeletedEvent { chat_id: chat, message_ids: ids };
+                    (interno.avisar)(Aviso::Borrado { cuenta: cuenta.clone(), evento });
+                    (interno.avisar)(Aviso::Chats { cuenta });
+                }
+                Ok(()) => {
+                    (interno.avisar)(Aviso::Quitados { cuenta: cuenta.clone(), chat, ids });
+                    (interno.avisar)(Aviso::Chats { cuenta });
+                }
+                Err(e) => (interno.avisar)(Aviso::Fallo { cuenta, chat, error: format!("No se pudo eliminar: {e}") }),
+            }
+        });
+    }
+
     fn en_segundo_plano(&self, cuenta: &str, tarea: impl Future<Output = Result<(), NucleoError>> + Send + 'static) {
         let Some(runtime) = &self.runtime else { return };
         let avisar = self.interno.avisar.clone();

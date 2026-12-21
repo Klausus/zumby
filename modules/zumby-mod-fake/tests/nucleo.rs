@@ -329,3 +329,52 @@ fn saliente_vacio() -> zumby_core::nucleo::Saliente {
         respuesta: None,
     }
 }
+
+#[test]
+fn editar_y_borrar() {
+    let datos = carpeta("editar");
+    let clave = Clave::generar().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&[])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+    esperar(&rx, |a| matches!(a, Aviso::Chats { .. }));
+    esperar(&rx, |a| matches!(a, Aviso::Chats { .. }));
+
+    nucleo.enviar_texto("fake-1", "2", FormattedText::plain("Hola Marc"), None);
+    let propio = esperar(&rx, |a| matches!(a, Aviso::Mensaje { mensaje, .. } if mensaje.outgoing));
+    let Aviso::Mensaje { mensaje, .. } = propio else { unreachable!() };
+
+    // Lo propio se puede editar y borrar para todos.
+    nucleo.acciones("fake-1", "2", &mensaje.id);
+    let Aviso::Acciones { acciones, .. } = esperar(&rx, |a| matches!(a, Aviso::Acciones { .. })) else {
+        unreachable!()
+    };
+    let acciones = acciones.unwrap();
+    assert!(acciones.can_edit && acciones.can_delete_for_all && acciones.can_delete_for_me);
+
+    nucleo.editar("fake-1", "2", &mensaje.id, FormattedText::plain("Hola, Marc"));
+    let Aviso::Editado { evento, .. } = esperar(&rx, |a| matches!(a, Aviso::Editado { .. })) else { unreachable!() };
+    assert_eq!(evento.content.text(), "Hola, Marc");
+    let guardado = nucleo.mensaje("fake-1", "2", &mensaje.id).unwrap().unwrap();
+    assert_eq!(guardado.mensaje.content.text(), "Hola, Marc");
+
+    // Para todos: se queda como borrado. Solo para mí (uno de Marc): fuera de la base.
+    nucleo.borrar("fake-1", "2", vec![mensaje.id.clone()], true);
+    esperar(&rx, |a| matches!(a, Aviso::Borrado { .. }));
+    assert!(nucleo.mensaje("fake-1", "2", &mensaje.id).unwrap().unwrap().borrado);
+    assert!(nucleo.mensaje("fake-1", "2", "60").unwrap().is_some());
+    nucleo.borrar("fake-1", "2", vec!["60".into()], false);
+    let quitados = esperar(&rx, |a| matches!(a, Aviso::Quitados { .. }));
+    assert!(matches!(quitados, Aviso::Quitados { ids, .. } if ids == ["60"]));
+    assert!(nucleo.mensaje("fake-1", "2", "60").unwrap().is_none());
+
+    // Lo de otro no se edita: el módulo lo rechaza y llega el fallo.
+    nucleo.editar("fake-1", "2", "58", FormattedText::plain("no"));
+    let fallo = esperar(&rx, |a| matches!(a, Aviso::Fallo { .. }));
+    assert!(matches!(fallo, Aviso::Fallo { error, .. } if error.starts_with("No se pudo editar")));
+
+    drop(nucleo);
+    let _ = std::fs::remove_dir_all(datos);
+}

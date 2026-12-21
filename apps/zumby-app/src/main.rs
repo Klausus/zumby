@@ -27,6 +27,8 @@
 //!   --alto PX             (con --abrir) alto de la ventana de conversación, para capturar más
 //!   --pulsar ID           (con --abrir) pulsa el mensaje ID (reproduce la nota, abre el vídeo…)
 //!   --responder ID        (con --abrir) como «Responder» en el mensaje ID (con --enviar, lo envía)
+//!   --accion ID:QUE       (con --abrir) «editar» o «eliminar» en el mensaje ID; con --enviar, guarda
+//!                         la edición; con --borrar todos|mi, confirma el borrado
 //!   --maximizar           (con --abrir) maximiza la conversación y la restaura, y dice su
 //!                         posición y tamaño en cada paso
 //!   --rueda N             (con --abrir) mueve la rueda del ratón N veces hacia arriba sobre la
@@ -103,6 +105,8 @@ struct Opciones {
     alto: Option<f32>,
     pulsar: Option<String>,
     responder: Option<String>,
+    accion: Option<String>,
+    borrar: Option<String>,
     rueda: Option<u32>,
     maximizar: bool,
     captura: Option<PathBuf>,
@@ -131,6 +135,8 @@ fn opciones() -> Opciones {
         alto: None,
         pulsar: None,
         responder: None,
+        accion: None,
+        borrar: None,
         rueda: None,
         maximizar: false,
         captura: None,
@@ -160,6 +166,8 @@ fn opciones() -> Opciones {
             "--alto" => o.alto = args.next().and_then(|a| a.parse().ok()),
             "--pulsar" => o.pulsar = args.next(),
             "--responder" => o.responder = args.next(),
+            "--accion" => o.accion = args.next(),
+            "--borrar" => o.borrar = args.next(),
             "--rueda" => o.rueda = args.next().and_then(|n| n.parse().ok()),
             "--maximizar" => o.maximizar = true,
             "--captura" => o.captura = args.next().map(PathBuf::from),
@@ -517,6 +525,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let (captura, subir, enviar, espera) = (op.captura.clone(), op.subir, op.enviar.clone(), op.espera);
         let (alto, pulsar, adjuntar, simular) = (op.alto, op.pulsar.clone(), op.adjuntar.clone(), op.simular_grabacion);
         let (rueda, maximizar, responder) = (op.rueda, op.maximizar, op.responder.clone());
+        let (accion, borrar) = (op.accion.clone(), op.borrar.clone());
         let t = Timer::default();
         t.start(slint::TimerMode::SingleShot, Duration::from_millis(1500), move || {
             let Some(app) = debil.upgrade() else { return };
@@ -535,9 +544,22 @@ fn main() -> Result<(), Box<dyn Error>> {
                 c.ventana.set_nivel_grabacion(0.35);
             }
             if let Some(id) = &responder {
-                c.ventana.invoke_responder(id.as_str().into());
+                c.ventana.invoke_accion_mensaje(id.as_str().into(), "responder".into());
             }
-            if let Some(texto) = &enviar {
+            if let Some((id, que)) = accion.as_deref().and_then(|a| a.split_once(':')) {
+                c.ventana.invoke_accion_mensaje(id.into(), que.into());
+                // Lo que sigue, cuando ha contestado el módulo.
+                let (v, enviar, borrar) = (c.ventana.as_weak(), enviar.clone(), borrar.clone());
+                Timer::single_shot(Duration::from_millis(700), move || {
+                    let Some(v) = v.upgrade() else { return };
+                    if let Some(texto) = &enviar {
+                        v.invoke_enviar(texto.as_str().into());
+                    }
+                    if let Some(b) = &borrar {
+                        v.invoke_borrar(b == "todos");
+                    }
+                });
+            } else if let Some(texto) = &enviar {
                 c.ventana.invoke_enviar(texto.as_str().into());
             }
             if let Some(alto) = alto {
@@ -726,6 +748,25 @@ impl App {
                             c.poner_permisos(chat);
                         }
                     }
+                }
+            }
+            Aviso::Quitados { cuenta, chat, ids } => {
+                let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
+                if let Some(c) = abierta {
+                    c.quitar(self, &ids);
+                }
+            }
+            Aviso::Acciones { cuenta, chat, id, acciones } => {
+                let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
+                if let Some(c) = abierta {
+                    c.acciones_recibidas(self, &id, acciones);
+                }
+            }
+            Aviso::Fallo { cuenta, chat, error } => {
+                let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
+                match abierta {
+                    Some(c) => c.envio.avisar(&c, error, true),
+                    None => eprintln!("[zumby] {error}"),
                 }
             }
             Aviso::Confirmados { cuenta, chat, ids, estado } => {

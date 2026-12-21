@@ -69,6 +69,17 @@ fn buscar(chat: &str) -> Option<&'static Chat> {
     todos().find(|c| c.0 == chat)
 }
 
+/// Tipo de un chat.
+pub fn tipo(chat: &str) -> Option<ChatKind> {
+    buscar(chat).map(|c| c.2)
+}
+
+/// Un mensaje del historial generado (ids de 1 al total del chat).
+pub fn del_historial(chat: &str, id: &str) -> Option<ChatMessage> {
+    let n: u32 = id.parse().ok()?;
+    (buscar(chat).is_some() && (1..=total(chat)).contains(&n)).then(|| mensaje(chat, n))
+}
+
 /// Mensajes de más al final del chat con Ana (`--historial-extra`).
 pub static HISTORIAL_EXTRA: OnceLock<u32> = OnceLock::new();
 

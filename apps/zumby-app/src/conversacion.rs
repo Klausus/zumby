@@ -24,8 +24,8 @@ use slint::{
 };
 use zumby_core::almacen::MensajeGuardado;
 use zumby_core::protocolo::{
-    ChatInfo, ChatKind, ChatMessage, ChatSummary, Encryption, FormattedText, MediaFile, MessageContent, MessageStatus,
-    PresenceStatus, TypingEvent,
+    ChatInfo, ChatKind, ChatMessage, ChatSummary, Encryption, EntityKind, FormattedText, MediaFile, MessageActions,
+    MessageContent, MessageStatus, PresenceStatus, TypingEvent,
 };
 use zumby_core::zumbido::es_zumbido;
 
@@ -166,6 +166,26 @@ pub struct Conversacion {
     presencia: Cell<Option<PresenceStatus>>,
     /// Mensaje al que se está respondiendo (lo lleva el siguiente envío).
     respuesta: RefCell<Option<String>>,
+    /// Mensaje propio que se está editando.
+    edicion: RefCell<Option<Edicion>>,
+    /// Se ha pedido al módulo qué se puede hacer con un mensaje, para editarlo o borrarlo.
+    pendiente: RefCell<Option<(String, Accion)>>,
+    /// Mensaje cuyo borrado se está confirmando.
+    borrando: RefCell<Option<String>>,
+}
+
+struct Edicion {
+    id: String,
+    /// El texto (o pie) que tenía: si no cambia, no se manda nada.
+    original: String,
+    /// Lo que había en el cuadro antes de editar (vuelve al terminar).
+    borrador: String,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Accion {
+    Editar,
+    Eliminar,
 }
 
 impl Conversacion {
@@ -264,6 +284,9 @@ impl Conversacion {
             envio: Default::default(),
             presencia: Cell::new(None),
             respuesta: RefCell::new(None),
+            edicion: RefCell::new(None),
+            pendiente: RefCell::new(None),
+            borrando: RefCell::new(None),
         });
         c.poner_permisos(chat);
         c.poner_presencia(app.presencias.borrow().get(&(cuenta.to_string(), chat.id.clone())).copied());
@@ -318,6 +341,7 @@ impl Conversacion {
     pub fn desmontar(&self, app: &App) {
         self.envio.soltar(self);
         self.cancelar_respuesta();
+        self.cerrar_borrado();
         self.guardar_borrador(app);
         self.cerrar_video();
         self.escribiendo.stop();
@@ -461,6 +485,10 @@ impl Conversacion {
                     if c.solo_lectura() {
                         return;
                     }
+                    if c.edicion.borrow().is_some() {
+                        c.guardar_edicion(app, &texto);
+                        return;
+                    }
                     // Con adjuntos, el texto va como pie del primero.
                     if c.envio.hay_adjuntos() {
                         c.envio.enviar(c, app, &texto);
@@ -478,9 +506,24 @@ impl Conversacion {
                 })
             }
         });
-        v.on_responder({
+        v.on_accion_mensaje({
             let con = con.clone();
-            move |id| con(&|c, app| c.responder(app, &id))
+            move |id, accion| {
+                con(&|c, app| match accion.as_str() {
+                    "responder" => c.responder(app, &id),
+                    "editar" => c.pedir_acciones(app, &id, Accion::Editar),
+                    "eliminar" => c.pedir_acciones(app, &id, Accion::Eliminar),
+                    _ => {}
+                })
+            }
+        });
+        v.on_borrar({
+            let con = con.clone();
+            move |para_todos| con(&|c, app| c.borrar(app, para_todos))
+        });
+        v.on_cerrar_borrado({
+            let con = con.clone();
+            move || con(&|c, _| c.cerrar_borrado())
         });
         v.on_cancelar_respuesta({
             let con = con.clone();
@@ -655,15 +698,26 @@ impl Conversacion {
     }
 
     /// Recarga un mensaje editado o borrado desde la base.
+    /// Si ya no está en la base (borrado solo para ti), se quita de la lista.
     pub fn recargar(&self, app: &App, id: &str) {
         let Some(i) = self.filas.borrow().iter().position(|f| f.id == id) else { return };
-        // La página que acaba en ese mensaje: se pide el siguiente como referencia.
-        let siguiente = self.filas.borrow().get(i + 1).map(|f| f.id.clone());
-        let Ok(pagina) = app.nucleo.historial(&self.cuenta, &self.chat, siguiente.as_deref(), 1) else { return };
-        let Some(guardado) = pagina.into_iter().last().filter(|g| g.mensaje.id == id) else { return };
+        let Ok(guardado) = app.nucleo.mensaje(&self.cuenta, &self.chat, id) else { return };
         let anterior = i.checked_sub(1).and_then(|j| self.filas.borrow().get(j).cloned());
-        let (fila, _) = self.fila(app, &guardado, anterior.as_ref());
+        let Some(guardado) = guardado else {
+            self.modelo.remove(i);
+            self.filas.borrow_mut().remove(i);
+            // La que viene detrás puede necesitar ahora la cabecera o el separador de día.
+            let siguiente = self.filas.borrow().get(i).map(|f| f.id.clone());
+            if let Some(Ok(Some(g))) = siguiente.map(|s| app.nucleo.mensaje(&self.cuenta, &self.chat, &s)) {
+                let (fila, info) = self.fila(app, &g, anterior.as_ref());
+                self.modelo.set_row_data(i, fila);
+                self.filas.borrow_mut()[i] = info;
+            }
+            return;
+        };
+        let (fila, info) = self.fila(app, &guardado, anterior.as_ref());
         self.modelo.set_row_data(i, fila);
+        self.filas.borrow_mut()[i] = info;
     }
 
     /// La ventana está activa (no hace falta avisar de sus mensajes).
@@ -716,6 +770,7 @@ impl Conversacion {
         if self.solo_lectura() {
             return;
         }
+        self.cancelar_edicion();
         let (autor, texto, _) = self.cita(app, id);
         let v = &self.ventana;
         v.set_respuesta_autor(if autor.is_empty() { "un mensaje".into() } else { autor.into() });
@@ -725,9 +780,125 @@ impl Conversacion {
         v.invoke_enfocar_entrada();
     }
 
+    /// × o Esc encima del cuadro: deja de responder o de editar.
     pub fn cancelar_respuesta(&self) {
         self.respuesta.borrow_mut().take();
         self.ventana.set_respondiendo(false);
+        self.cancelar_edicion();
+    }
+
+    /// «Editar» o «Eliminar…»: antes se pregunta al servicio si se puede (y si se puede borrar
+    /// para todos). Sigue en `acciones_recibidas`.
+    fn pedir_acciones(&self, app: &App, id: &str, accion: Accion) {
+        if accion == Accion::Editar && self.solo_lectura() {
+            return;
+        }
+        *self.pendiente.borrow_mut() = Some((id.to_string(), accion));
+        app.nucleo.acciones(&self.cuenta, &self.chat, id);
+    }
+
+    /// Ha contestado el módulo (`Aviso::Acciones`). Si no lo sabe decir, lo de siempre: los
+    /// propios se editan y se borran para todos; cualquiera, solo para ti.
+    pub fn acciones_recibidas(&self, app: &App, id: &str, acciones: Result<MessageActions, String>) {
+        let Some((pedido, accion)) = self.pendiente.borrow_mut().take_if(|(p, _)| p == id) else { return };
+        let acciones = acciones.unwrap_or_else(|e| {
+            eprintln!("[zumby] qué se puede hacer con el mensaje {pedido}: {e}");
+            let propio =
+                app.nucleo.mensaje(&self.cuenta, &self.chat, id).ok().flatten().is_some_and(|g| g.mensaje.outgoing);
+            MessageActions { can_edit: propio, can_delete_for_me: true, can_delete_for_all: propio }
+        });
+        // TODO(i18n): con Fluent (§9).
+        match accion {
+            Accion::Editar if acciones.can_edit => self.empezar_edicion(app, id),
+            Accion::Editar => self.envio.avisar(self, "Este mensaje ya no se puede editar.".into(), true),
+            Accion::Eliminar => {
+                let (_, texto, _) = self.cita(app, id);
+                let nota = match (acciones.can_delete_for_me, acciones.can_delete_for_all) {
+                    (true, true) => {
+                        "«Solo para mí» lo quita de tu cuenta (también del móvil); «Para todos» lo borra también a los demás."
+                    }
+                    (false, true) => "Se borrará para todos los del chat.",
+                    (true, false) => "Se quitará de tu cuenta (también del móvil); los demás lo seguirán viendo.",
+                    (false, false) => {
+                        "El servicio no deja borrarlo (en los grupos grandes y los canales, solo los administradores)."
+                    }
+                };
+                let v = &self.ventana;
+                v.set_borrado_texto(texto.into());
+                v.set_borrado_nota(nota.into());
+                v.set_borrado_mi(acciones.can_delete_for_me);
+                v.set_borrado_todos(acciones.can_delete_for_all);
+                v.set_borrando(true);
+                *self.borrando.borrow_mut() = Some(id.to_string());
+            }
+        }
+    }
+
+    fn borrar(&self, app: &App, para_todos: bool) {
+        if let Some(id) = self.borrando.borrow_mut().take() {
+            app.nucleo.borrar(&self.cuenta, &self.chat, vec![id], para_todos);
+        }
+        self.ventana.set_borrando(false);
+    }
+
+    pub fn cerrar_borrado(&self) {
+        self.borrando.borrow_mut().take();
+        self.ventana.set_borrando(false);
+    }
+
+    /// Pone el texto del mensaje en el cuadro para cambiarlo; «Enviar» pasa a «Guardar».
+    fn empezar_edicion(&self, app: &App, id: &str) {
+        let Ok(Some(g)) = app.nucleo.mensaje(&self.cuenta, &self.chat, id) else { return };
+        self.respuesta.borrow_mut().take();
+        self.ventana.set_respondiendo(false);
+        self.cancelar_edicion();
+        let v = &self.ventana;
+        let original = g.mensaje.content.text().to_string();
+        let borrador = v.get_borrador().to_string();
+        // El cuadro de escribir no tiene formato: al guardar, el texto va sin él.
+        let con_formato = match &g.mensaje.content {
+            MessageContent::Text { text } => text.entities.iter().any(|e| !matches!(e.kind, EntityKind::Mention)),
+            _ => false,
+        };
+        // TODO(i18n): con Fluent (§9).
+        v.set_edicion_aviso(if con_formato { " (al guardar se quita el formato)".into() } else { SharedString::new() });
+        let (_, texto, _) = self.cita(app, id);
+        v.set_respuesta_texto(texto.into());
+        v.set_borrador(original.as_str().into());
+        v.set_dudosas(ModelRc::default());
+        v.set_editando(true);
+        *self.edicion.borrow_mut() = Some(Edicion { id: id.to_string(), original, borrador });
+        v.invoke_enfocar_entrada();
+    }
+
+    /// Deja de editar: el cuadro vuelve a tener lo que había antes.
+    fn cancelar_edicion(&self) {
+        let Some(e) = self.edicion.borrow_mut().take() else { return };
+        self.ventana.set_editando(false);
+        self.ventana.set_borrador(e.borrador.into());
+        self.ventana.set_dudosas(ModelRc::default());
+    }
+
+    /// «Guardar»: manda el texto nuevo si ha cambiado (un mensaje de texto no se queda vacío).
+    fn guardar_edicion(&self, app: &App, texto: &str) {
+        let Some((id, original)) = self.edicion.borrow().as_ref().map(|e| (e.id.clone(), e.original.clone())) else {
+            return;
+        };
+        let es_texto = self.filas.borrow().iter().find(|f| f.id == id).is_some_and(|f| f.medio.is_none());
+        if texto.is_empty() && es_texto {
+            return;
+        }
+        if texto != original.trim() {
+            app.nucleo.editar(&self.cuenta, &self.chat, &id, FormattedText::plain(texto));
+        }
+        self.cancelar_edicion();
+    }
+
+    /// Mensajes borrados solo para ti: fuera de la lista.
+    pub fn quitar(&self, app: &App, ids: &[String]) {
+        for id in ids {
+            self.recargar(app, id);
+        }
     }
 
     /// El mensaje al que va a responder lo siguiente que se envíe (y deja de responder).
@@ -983,7 +1154,8 @@ impl Conversacion {
 
         // TODO(i18n): las líneas se traducirán con Fluent (§9).
         let (tipo, cuerpo, solo_emojis) = if g.borrado {
-            (TipoMensaje::Aviso, StyledText::from_plain_text("Se eliminó este mensaje."), false)
+            let linea = if m.outgoing { "Has eliminado este mensaje." } else { "Se eliminó este mensaje." };
+            (TipoMensaje::Aviso, StyledText::from_plain_text(linea), false)
         } else if zumbido {
             let linea = if m.outgoing {
                 "Has enviado un zumbido.".to_string()
@@ -1059,7 +1231,8 @@ impl Conversacion {
             respuesta_autor: respuesta_autor.into(),
             respuesta_texto: respuesta_texto.into(),
             respuesta_color: Color::from_argb_encoded(0xff00_0000 | respuesta_color),
-            estado: if m.outgoing { m.status.map_or(0, |e| e.numero() as i32) } else { 0 },
+            estado: if m.outgoing && !g.borrado { m.status.map_or(0, |e| e.numero() as i32) } else { 0 },
+            borrado: g.borrado,
         };
         (fila, info)
     }
