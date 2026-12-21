@@ -24,8 +24,8 @@ use slint::{
 };
 use zumby_core::almacen::MensajeGuardado;
 use zumby_core::protocolo::{
-    ChatInfo, ChatKind, ChatMessage, ChatSummary, Encryption, FormattedText, MediaFile, MessageContent, PresenceStatus,
-    TypingEvent,
+    ChatInfo, ChatKind, ChatMessage, ChatSummary, Encryption, FormattedText, MediaFile, MessageContent, MessageStatus,
+    PresenceStatus, TypingEvent,
 };
 use zumby_core::zumbido::es_zumbido;
 
@@ -164,6 +164,8 @@ pub struct Conversacion {
     pub envio: crate::enviar::Envio,
     /// Presencia del contacto (chats individuales).
     presencia: Cell<Option<PresenceStatus>>,
+    /// Mensaje al que se está respondiendo (lo lleva el siguiente envío).
+    respuesta: RefCell<Option<String>>,
 }
 
 impl Conversacion {
@@ -261,6 +263,7 @@ impl Conversacion {
             video: Rc::default(),
             envio: Default::default(),
             presencia: Cell::new(None),
+            respuesta: RefCell::new(None),
         });
         c.poner_permisos(chat);
         c.poner_presencia(app.presencias.borrow().get(&(cuenta.to_string(), chat.id.clone())).copied());
@@ -270,7 +273,7 @@ impl Conversacion {
             Ok(pagina) => {
                 // Puede haber más en el servicio aunque la base tenga pocos (chat sin sincronizar).
                 c.ventana.set_hay_anteriores(true);
-                c.anadir_al_principio(&pagina);
+                c.anadir_al_principio(app, &pagina);
                 // Vacío, lo trae `ponerse_al_dia`; corto (o cortado por un hueco), lo de antes.
                 if !pagina.is_empty() && pagina.len() < PAGINA as usize {
                     c.pedir_al_modulo(app);
@@ -314,6 +317,7 @@ impl Conversacion {
     /// Se quita de la ventana (otra pestaña del modo lite): guarda el borrador y cierra el vídeo.
     pub fn desmontar(&self, app: &App) {
         self.envio.soltar(self);
+        self.cancelar_respuesta();
         self.guardar_borrador(app);
         self.cerrar_video();
         self.escribiendo.stop();
@@ -467,11 +471,20 @@ impl Conversacion {
                     if texto.is_empty() {
                         return;
                     }
-                    app.nucleo.enviar_texto(&c.cuenta, &c.chat, FormattedText::plain(texto.as_str()));
+                    let respuesta = c.tomar_respuesta();
+                    app.nucleo.enviar_texto(&c.cuenta, &c.chat, FormattedText::plain(texto.as_str()), respuesta);
                     c.ventana.set_borrador(SharedString::new());
                     c.ventana.set_dudosas(ModelRc::default());
                 })
             }
+        });
+        v.on_responder({
+            let con = con.clone();
+            move |id| con(&|c, app| c.responder(app, &id))
+        });
+        v.on_cancelar_respuesta({
+            let con = con.clone();
+            move || con(&|c, _| c.cancelar_respuesta())
         });
         v.on_adjuntar({
             let con = con.clone();
@@ -512,7 +525,7 @@ impl Conversacion {
                     if c.solo_lectura() {
                         return;
                     }
-                    app.nucleo.enviar_texto(&c.cuenta, &c.chat, FormattedText::plain("📳"));
+                    app.nucleo.enviar_texto(&c.cuenta, &c.chat, FormattedText::plain("📳"), None);
                     // Tu propia ventana también tiembla (§8).
                     app.sonar(Evento::Zumbido);
                     temblar(&c.ventana, &c.temblor, app.temblor_contenido);
@@ -600,7 +613,7 @@ impl Conversacion {
         if let Some(i) = self.filas.borrow().iter().position(|f| f.id == mensaje.id) {
             let anterior = i.checked_sub(1).and_then(|j| self.filas.borrow().get(j).cloned());
             let guardado = MensajeGuardado { mensaje: mensaje.clone(), borrado: false };
-            let (fila, _) = self.fila(&guardado, anterior.as_ref());
+            let (fila, _) = self.fila(app, &guardado, anterior.as_ref());
             self.modelo.set_row_data(i, fila);
             if en_directo && !mensaje.outgoing && es_zumbido(mensaje.content.text()) {
                 self.zumbido_recibido(app);
@@ -610,7 +623,7 @@ impl Conversacion {
         let al_final = self.ventana.invoke_esta_al_final();
         let guardado = MensajeGuardado { mensaje: mensaje.clone(), borrado: false };
         let anterior = self.filas.borrow().last().cloned();
-        let (fila, info) = self.fila(&guardado, anterior.as_ref());
+        let (fila, info) = self.fila(app, &guardado, anterior.as_ref());
         self.filas.borrow_mut().push(info);
         self.modelo.push(fila);
         if al_final || mensaje.outgoing {
@@ -649,7 +662,7 @@ impl Conversacion {
         let Ok(pagina) = app.nucleo.historial(&self.cuenta, &self.chat, siguiente.as_deref(), 1) else { return };
         let Some(guardado) = pagina.into_iter().last().filter(|g| g.mensaje.id == id) else { return };
         let anterior = i.checked_sub(1).and_then(|j| self.filas.borrow().get(j).cloned());
-        let (fila, _) = self.fila(&guardado, anterior.as_ref());
+        let (fila, _) = self.fila(app, &guardado, anterior.as_ref());
         self.modelo.set_row_data(i, fila);
     }
 
@@ -697,6 +710,77 @@ impl Conversacion {
     }
 
     /// En un chat de solo lectura no se puede escribir, enviar zumbidos ni adjuntar.
+    /// «Responder» en un mensaje: encima del cuadro de escribir sale a quién y lo siguiente que
+    /// se envíe (texto, el primer adjunto o una nota de voz) va como respuesta.
+    fn responder(&self, app: &App, id: &str) {
+        if self.solo_lectura() {
+            return;
+        }
+        let (autor, texto, _) = self.cita(app, id);
+        let v = &self.ventana;
+        v.set_respuesta_autor(if autor.is_empty() { "un mensaje".into() } else { autor.into() });
+        v.set_respuesta_texto(texto.into());
+        v.set_respondiendo(true);
+        *self.respuesta.borrow_mut() = Some(id.to_string());
+        v.invoke_enfocar_entrada();
+    }
+
+    pub fn cancelar_respuesta(&self) {
+        self.respuesta.borrow_mut().take();
+        self.ventana.set_respondiendo(false);
+    }
+
+    /// El mensaje al que va a responder lo siguiente que se envíe (y deja de responder).
+    pub fn tomar_respuesta(&self) -> Option<String> {
+        let id = self.respuesta.borrow_mut().take();
+        self.ventana.set_respondiendo(false);
+        id
+    }
+
+    /// Quién escribió el mensaje `id`, un trozo en una línea y su color, para citarlo. Si no está
+    /// guardado (es más antiguo que lo que se ha bajado), sin autor.
+    fn cita(&self, app: &App, id: &str) -> (String, String, u32) {
+        // TODO(i18n): con Fluent (§9).
+        let Ok(Some(g)) = app.nucleo.mensaje(&self.cuenta, &self.chat, id) else {
+            return (String::new(), "Mensaje anterior".into(), COLORES_AUTOR[0]);
+        };
+        let m = &g.mensaje;
+        let autor = if m.outgoing {
+            "Tú".to_string()
+        } else {
+            crate::texto::una_linea(&m.sender_name.clone().unwrap_or_else(|| self.titulo.clone()))
+        };
+        let texto = if g.borrado {
+            "Se eliminó este mensaje.".to_string()
+        } else if matches!(m.content, MessageContent::Text { .. }) && es_zumbido(m.content.text()) {
+            "📳 Zumbido".to_string()
+        } else {
+            descripcion(&m.content)
+        };
+        let texto: String = crate::texto::para_mostrar(&crate::texto::una_linea(&texto)).chars().take(150).collect();
+        (autor, texto, self.color_de(m))
+    }
+
+    /// Color del nombre de quien escribe: el propio, el de cada participante en los grupos o el
+    /// del contacto.
+    fn color_de(&self, m: &ChatMessage) -> u32 {
+        if m.outgoing {
+            COLOR_PROPIO
+        } else if self.tipo == ChatKind::Group {
+            let indice = m.sender_id.bytes().map(usize::from).sum::<usize>() % COLORES_AUTOR.len();
+            COLORES_AUTOR[indice]
+        } else {
+            COLORES_AUTOR[0]
+        }
+    }
+
+    /// Mensajes propios que han pasado a entregados o leídos.
+    pub fn confirmados(&self, ids: &[String], estado: MessageStatus) {
+        for id in ids {
+            self.cambiar_fila(id, |f| f.estado = estado.numero() as i32);
+        }
+    }
+
     pub fn solo_lectura(&self) -> bool {
         self.ventana.get_solo_lectura()
     }
@@ -713,6 +797,7 @@ impl Conversacion {
             // Sin cuadro de escribir: fuera lo preparado y el foco (si no, el teclado seguiría
             // escribiendo en el cuadro oculto).
             self.envio.soltar(self);
+            self.cancelar_respuesta();
             v.invoke_soltar_foco();
         }
         v.set_aviso_solo_lectura(aviso.into());
@@ -800,7 +885,7 @@ impl Conversacion {
         let Some(primero) = primero else { return 0 };
         match app.nucleo.historial(&self.cuenta, &self.chat, Some(&primero), PAGINA) {
             Ok(pagina) => {
-                self.anadir_al_principio(&pagina);
+                self.anadir_al_principio(app, &pagina);
                 pagina.len()
             }
             Err(e) => {
@@ -839,7 +924,7 @@ impl Conversacion {
     fn leer_ultimos(&self, app: &App) -> usize {
         match app.nucleo.historial(&self.cuenta, &self.chat, None, PAGINA) {
             Ok(pagina) => {
-                self.anadir_al_principio(&pagina);
+                self.anadir_al_principio(app, &pagina);
                 pagina.len()
             }
             Err(e) => {
@@ -850,11 +935,11 @@ impl Conversacion {
     }
 
     /// Mete una página (en orden cronológico) delante de lo que ya hay.
-    fn anadir_al_principio(&self, pagina: &[MensajeGuardado]) {
+    fn anadir_al_principio(&self, app: &App, pagina: &[MensajeGuardado]) {
         let mut nuevas = Vec::with_capacity(pagina.len());
         let mut infos = Vec::with_capacity(pagina.len());
         for g in pagina {
-            let (fila, info) = self.fila(g, infos.last());
+            let (fila, info) = self.fila(app, g, infos.last());
             nuevas.push(fila);
             infos.push(info);
         }
@@ -875,7 +960,7 @@ impl Conversacion {
     }
 
     /// Convierte un mensaje guardado en una fila de la lista.
-    fn fila(&self, g: &MensajeGuardado, anterior: Option<&InfoFila>) -> (Mensaje, InfoFila) {
+    fn fila(&self, app: &App, g: &MensajeGuardado, anterior: Option<&InfoFila>) -> (Mensaje, InfoFila) {
         let m = &g.mensaje;
         let autor = if m.outgoing {
             self.nombre_propio.clone()
@@ -938,13 +1023,10 @@ impl Conversacion {
         if g.borrado {
             info.sistema = false;
         }
-        let color = if m.outgoing {
-            COLOR_PROPIO
-        } else if self.tipo == ChatKind::Group {
-            let indice = m.sender_id.bytes().map(usize::from).sum::<usize>() % COLORES_AUTOR.len();
-            COLORES_AUTOR[indice]
-        } else {
-            COLORES_AUTOR[0]
+        let color = self.color_de(m);
+        let (respuesta_autor, respuesta_texto, respuesta_color) = match &m.reply_to {
+            Some(id) if !g.borrado && !zumbido => self.cita(app, id),
+            _ => Default::default(),
         };
         let fila = Mensaje {
             autor: autor.into(),
@@ -973,6 +1055,11 @@ impl Conversacion {
             sonando: false,
             progreso: 0.0,
             nombre_fichero: multimedia.nombre.into(),
+            respuesta: m.reply_to.is_some() && !g.borrado && !zumbido,
+            respuesta_autor: respuesta_autor.into(),
+            respuesta_texto: respuesta_texto.into(),
+            respuesta_color: Color::from_argb_encoded(0xff00_0000 | respuesta_color),
+            estado: if m.outgoing { m.status.map_or(0, |e| e.numero() as i32) } else { 0 },
         };
         (fila, info)
     }

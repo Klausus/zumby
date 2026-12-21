@@ -26,6 +26,7 @@
 //!   --espera MS           (con --captura) espera MS milisegundos antes de capturar (por defecto, 1 s)
 //!   --alto PX             (con --abrir) alto de la ventana de conversación, para capturar más
 //!   --pulsar ID           (con --abrir) pulsa el mensaje ID (reproduce la nota, abre el vídeo…)
+//!   --responder ID        (con --abrir) como «Responder» en el mensaje ID (con --enviar, lo envía)
 //!   --maximizar           (con --abrir) maximiza la conversación y la restaura, y dice su
 //!                         posición y tamaño en cada paso
 //!   --rueda N             (con --abrir) mueve la rueda del ratón N veces hacia arriba sobre la
@@ -101,6 +102,7 @@ struct Opciones {
     abrir: Option<String>,
     alto: Option<f32>,
     pulsar: Option<String>,
+    responder: Option<String>,
     rueda: Option<u32>,
     maximizar: bool,
     captura: Option<PathBuf>,
@@ -128,6 +130,7 @@ fn opciones() -> Opciones {
         abrir: None,
         alto: None,
         pulsar: None,
+        responder: None,
         rueda: None,
         maximizar: false,
         captura: None,
@@ -156,6 +159,7 @@ fn opciones() -> Opciones {
             "--simular-grabacion" => o.simular_grabacion = true,
             "--alto" => o.alto = args.next().and_then(|a| a.parse().ok()),
             "--pulsar" => o.pulsar = args.next(),
+            "--responder" => o.responder = args.next(),
             "--rueda" => o.rueda = args.next().and_then(|n| n.parse().ok()),
             "--maximizar" => o.maximizar = true,
             "--captura" => o.captura = args.next().map(PathBuf::from),
@@ -512,7 +516,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let debil = Rc::downgrade(&app);
         let (captura, subir, enviar, espera) = (op.captura.clone(), op.subir, op.enviar.clone(), op.espera);
         let (alto, pulsar, adjuntar, simular) = (op.alto, op.pulsar.clone(), op.adjuntar.clone(), op.simular_grabacion);
-        let (rueda, maximizar) = (op.rueda, op.maximizar);
+        let (rueda, maximizar, responder) = (op.rueda, op.maximizar, op.responder.clone());
         let t = Timer::default();
         t.start(slint::TimerMode::SingleShot, Duration::from_millis(1500), move || {
             let Some(app) = debil.upgrade() else { return };
@@ -529,6 +533,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                 c.ventana.set_grabando(true);
                 c.ventana.set_tiempo_grabacion("0:07".into());
                 c.ventana.set_nivel_grabacion(0.35);
+            }
+            if let Some(id) = &responder {
+                c.ventana.invoke_responder(id.as_str().into());
             }
             if let Some(texto) = &enviar {
                 c.ventana.invoke_enviar(texto.as_str().into());
@@ -719,6 +726,12 @@ impl App {
                             c.poner_permisos(chat);
                         }
                     }
+                }
+            }
+            Aviso::Confirmados { cuenta, chat, ids, estado } => {
+                let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
+                if let Some(c) = abierta {
+                    c.confirmados(&ids, estado);
                 }
             }
             Aviso::Presencia { cuenta, evento } => {

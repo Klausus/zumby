@@ -59,6 +59,7 @@ fn main() {
             edit_date: None,
             reply_to: None,
             forwarded: false,
+            status: None,
             content: MessageContent::Text { text: FormattedText { text: texto, entities: vec![] } },
         })
         .unwrap();
@@ -78,6 +79,7 @@ fn main() {
             edit_date: None,
             reply_to: None,
             forwarded: false,
+            status: None,
             content: MessageContent::Text {
                 text: FormattedText { text: FRASES[i % FRASES.len()].into(), entities: vec![] },
             },

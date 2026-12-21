@@ -28,6 +28,7 @@ pub fn mensaje(
             _ => None,
         },
         forwarded: m.forward_info.is_some(),
+        status: None,
         content: contenido(&m.content),
     }
 }

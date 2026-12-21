@@ -32,8 +32,8 @@ use serde_json::{Value, json};
 use zumby_protocol::{
     self as proto, Capabilities, ChatMessage, CheckCodeParams, CheckPasswordParams, CodeNeededEvent,
     DownloadFileParams, DownloadFileResult, FormattedText, GetHistoryParams, HelloParams, HelloResult, LoginParams,
-    Message, MessageContent, Notification, PROTOCOL_VERSION, PresenceEvent, PresenceStatus, Response, RpcError,
-    SendTextParams, TypingEvent, events, methods,
+    Message, MessageContent, MessageStatus, Notification, PROTOCOL_VERSION, PresenceEvent, PresenceStatus,
+    ReceiptEvent, Response, RpcError, SendTextParams, TypingEvent, events, methods,
 };
 
 /// La salida es compartida: responden el bucle principal y los hilos que simulan al contacto.
@@ -267,17 +267,19 @@ fn atender(
         }
         methods::SEND_TEXT => {
             let p: SendTextParams = parametros(params)?;
-            let enviado = mensaje_nuevo(&p.chat_id, None, MessageContent::Text { text: p.text.clone() });
-            contestar(salida.clone(), p.chat_id, p.text.text);
+            let mut enviado = mensaje_nuevo(&p.chat_id, None, MessageContent::Text { text: p.text.clone() });
+            enviado.reply_to = p.reply_to.clone();
+            contestar(salida.clone(), p.chat_id, enviado.id.clone(), p.text.text);
             Ok(json!(enviado))
         }
         methods::SEND_MEDIA => {
             let p: zumby_protocol::SendMediaParams = parametros(params)?;
             // Como si se subiera.
             std::thread::sleep(Duration::from_millis(500));
-            let enviado = mensaje_nuevo(&p.chat_id, None, contenido_enviado(&p)?);
+            let mut enviado = mensaje_nuevo(&p.chat_id, None, contenido_enviado(&p)?);
+            enviado.reply_to = p.reply_to.clone();
             let texto = if p.caption.text.is_empty() { "(adjunto)".to_string() } else { p.caption.text.clone() };
-            contestar(salida.clone(), p.chat_id, texto);
+            contestar(salida.clone(), p.chat_id, enviado.id.clone(), texto);
             Ok(json!(enviado))
         }
         methods::GET_CHAT_INFO => {
@@ -365,17 +367,28 @@ fn mensaje_nuevo(chat: &str, autor: Option<(&str, &str)>, content: MessageConten
         edit_date: None,
         reply_to: None,
         forwarded: false,
+        status: autor.is_none().then_some(MessageStatus::Sent),
         content,
     }
 }
 
 /// El contacto escribe y contesta. A un zumbido contesta con otro (para probar el temblor).
 /// En un grupo escriben dos a la vez y contestan uno tras otro.
-fn contestar(salida: Salida, chat: String, recibido: String) {
+fn contestar(salida: Salida, chat: String, enviado: String, recibido: String) {
     for (i, (id, nombre)) in datos::quien_contesta(&chat).into_iter().enumerate() {
-        let (salida, chat, recibido) = (salida.clone(), chat.clone(), recibido.clone());
+        let (salida, chat, enviado, recibido) = (salida.clone(), chat.clone(), enviado.clone(), recibido.clone());
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(1200 + 400 * i as u64));
+            // Lo lee (✓✓) antes de ponerse a escribir.
+            if i == 0 {
+                let leido = ReceiptEvent {
+                    chat_id: chat.clone(),
+                    message_id: enviado,
+                    status: MessageStatus::Read,
+                    up_to: true,
+                };
+                salida.evento(events::RECEIPT, json!(leido));
+            }
             let escribiendo = |activo: bool| TypingEvent {
                 chat_id: chat.clone(),
                 sender_id: id.into(),

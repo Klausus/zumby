@@ -278,7 +278,47 @@ pub struct ChatMessage {
     pub reply_to: Option<String>,
     #[serde(default)]
     pub forwarded: bool,
+    /// Solo en los propios: enviado, entregado o leído (✓ y ✓✓). `None` si el servicio no lo
+    /// dice (p. ej. lo publicado en un canal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<MessageStatus>,
     pub content: MessageContent,
+}
+
+/// Estado de un mensaje propio. Van en orden: un mensaje solo avanza.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageStatus {
+    /// Aún no ha llegado al servidor.
+    Sending,
+    /// En el servidor (✓).
+    Sent,
+    /// En el dispositivo del destinatario (✓✓ gris). Telegram no lo distingue.
+    Delivered,
+    /// Leído (✓✓ azul). En los grupos de Telegram, por al menos uno.
+    Read,
+}
+
+impl MessageStatus {
+    /// Número para guardar (y comparar) en la base.
+    pub fn numero(self) -> i64 {
+        match self {
+            Self::Sending => 1,
+            Self::Sent => 2,
+            Self::Delivered => 3,
+            Self::Read => 4,
+        }
+    }
+
+    pub fn de_numero(n: i64) -> Option<Self> {
+        match n {
+            1 => Some(Self::Sending),
+            2 => Some(Self::Sent),
+            3 => Some(Self::Delivered),
+            4 => Some(Self::Read),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -519,6 +559,17 @@ pub enum PresenceStatus {
     LastMonth,
     /// No se sabe (bots, cuentas borradas, servicios sin presencia).
     Unknown,
+}
+
+/// Evento `receipt`: un mensaje propio pasa a entregado o leído. Con `up_to`, también todos los
+/// propios anteriores de ese chat (Telegram solo da «leído hasta este»).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReceiptEvent {
+    pub chat_id: String,
+    pub message_id: String,
+    pub status: MessageStatus,
+    #[serde(default)]
+    pub up_to: bool,
 }
 
 /// Evento `presence`: cambia la presencia del contacto de un chat individual.

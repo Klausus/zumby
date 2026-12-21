@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use zumby_core::clave::Clave;
 use zumby_core::nucleo::{Aviso, DescripcionCuenta, Nucleo};
-use zumby_core::protocolo::FormattedText;
+use zumby_core::protocolo::{FormattedText, MessageStatus};
 use zumby_core::supervisor::EstadoCuenta;
 
 fn cuenta(args: &[&str]) -> DescripcionCuenta {
@@ -72,10 +72,18 @@ fn sincroniza_envia_y_recibe() {
     let fin = esperar(&rx, |a| matches!(a, Aviso::Anteriores { .. }));
     assert!(matches!(fin, Aviso::Anteriores { cuantos: 0, .. }), "antes del primero no hay nada");
 
-    // Enviar: llega el propio y, tras "escribiendo", la respuesta (en directo).
-    nucleo.enviar_texto("fake-1", "1", FormattedText::plain("📳"));
+    // Enviar (respondiendo al 399): llega el propio, enviado (✓), y lo leen (✓✓) antes de
+    // contestar; tras "escribiendo", la respuesta (en directo).
+    nucleo.enviar_texto("fake-1", "1", FormattedText::plain("📳"), Some("399".into()));
     let propio = esperar(&rx, |a| matches!(a, Aviso::Mensaje { mensaje, .. } if mensaje.outgoing));
-    assert!(matches!(propio, Aviso::Mensaje { nuevo: true, .. }));
+    let Aviso::Mensaje { mensaje: enviado, nuevo: true, .. } = propio else { panic!("no es nuevo") };
+    assert_eq!(enviado.reply_to.as_deref(), Some("399"));
+    assert_eq!(enviado.status, Some(MessageStatus::Sent));
+    let leido = esperar(&rx, |a| matches!(a, Aviso::Confirmados { .. }));
+    let Aviso::Confirmados { ids, estado, .. } = leido else { unreachable!() };
+    assert!(ids.contains(&enviado.id) && estado == MessageStatus::Read, "{ids:?}");
+    let guardado = nucleo.mensaje("fake-1", "1", &enviado.id).unwrap().unwrap();
+    assert_eq!(guardado.mensaje.status, Some(MessageStatus::Read));
     esperar(&rx, |a| matches!(a, Aviso::Escribiendo { evento, .. } if evento.typing));
     let respuesta = esperar(&rx, |a| matches!(a, Aviso::Mensaje { mensaje, .. } if !mensaje.outgoing));
     let Aviso::Mensaje { mensaje, en_directo, .. } = respuesta else { unreachable!() };
@@ -279,6 +287,7 @@ fn enviar_un_fichero() {
         alto: None,
         mime: None,
         miniatura: None,
+        respuesta: None,
     };
     nucleo.enviar_medio("fake-1", "1", saliente);
     let propio = esperar(&rx, |a| matches!(a, Aviso::Mensaje { mensaje, .. } if mensaje.outgoing));
@@ -317,5 +326,6 @@ fn saliente_vacio() -> zumby_core::nucleo::Saliente {
         alto: None,
         mime: None,
         miniatura: None,
+        respuesta: None,
     }
 }

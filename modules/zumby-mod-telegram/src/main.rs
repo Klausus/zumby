@@ -25,8 +25,9 @@ use zumby_protocol::{
     self as proto, Capabilities, ChatInfo, ChatKind, ChatMemberInfo, ChatSummary, CheckCodeParams, CheckPasswordParams,
     CodeNeededEvent, DownloadFileParams, DownloadFileResult, Encryption, GetChatInfoParams, GetHistoryParams,
     HelloParams, HelloResult, LoggedInEvent, LoginParams, MarkReadParams, MediaKind, Message, MessageDeletedEvent,
-    MessageEditedEvent, Notification, PROTOCOL_VERSION, PasswordNeededEvent, PresenceEvent, PresenceStatus,
-    QrCodeEvent, Response, RpcError, SendMediaParams, SendTextParams, TypingEvent, events, methods,
+    MessageEditedEvent, MessageStatus, Notification, PROTOCOL_VERSION, PasswordNeededEvent, PresenceEvent,
+    PresenceStatus, QrCodeEvent, ReceiptEvent, Response, RpcError, SendMediaParams, SendTextParams, TypingEvent,
+    events, methods,
 };
 
 /// Chats que se cargan de la lista principal (los más recientes).
@@ -77,6 +78,8 @@ struct Chat {
     permiso_basico: bool,
     /// Lo que dice tu estado en el grupo o canal (`None`: lo que digan los permisos del chat).
     puede_grupo: Option<bool>,
+    /// Tus mensajes están leídos hasta este (los ids crecen dentro de cada chat).
+    leido_salida: i64,
 }
 
 #[derive(Default)]
@@ -348,7 +351,8 @@ fn capacidades() -> Capabilities {
         presence: true,
         stable_file_ids: true,
         // 1: las animaciones llevan `animation` (17/12/2026).
-        message_format: 1,
+        // 2: los propios llevan su estado (✓ y ✓✓).
+        message_format: 2,
         ..Capabilities::default()
     }
 }
@@ -508,7 +512,7 @@ async fn historial(m: &Arc<Modulo>, p: &GetHistoryParams) -> Result<Vec<proto::C
     }
     mensajes.reverse();
     let estado = m.estado();
-    Ok(mensajes.iter().map(|msg| convertir::mensaje(msg, |r| remitente(&estado, r))).collect())
+    Ok(mensajes.iter().map(|msg| convertido(&estado, msg)).collect())
 }
 
 async fn enviar_texto(m: &Arc<Modulo>, p: &SendTextParams) -> Result<proto::ChatMessage, RpcError> {
@@ -517,7 +521,7 @@ async fn enviar_texto(m: &Arc<Modulo>, p: &SendTextParams) -> Result<proto::Chat
         link_preview_options: None,
         clear_draft: true,
     });
-    enviar(m, &p.chat_id, contenido, ESPERA_ENVIO).await
+    enviar(m, &p.chat_id, p.reply_to.as_deref(), contenido, ESPERA_ENVIO).await
 }
 
 /// Foto, documento, nota de voz… desde un fichero local (TDLib lo sube). Se espera más que con
@@ -593,19 +597,28 @@ async fn enviar_medio(m: &Arc<Modulo>, p: &SendMediaParams) -> Result<proto::Cha
             has_spoiler: false,
         }),
     };
-    enviar(m, &p.chat_id, contenido, ESPERA_SUBIDA).await
+    enviar(m, &p.chat_id, p.reply_to.as_deref(), contenido, ESPERA_SUBIDA).await
 }
 
-/// Manda el mensaje y espera a que el servidor lo confirme.
+/// Manda el mensaje (con `respuesta`, como respuesta a ese) y espera a que el servidor lo
+/// confirme.
 async fn enviar(
     m: &Arc<Modulo>,
     chat_id: &str,
+    respuesta: Option<&str>,
     contenido: enums::InputMessageContent,
     espera: Duration,
 ) -> Result<proto::ChatMessage, RpcError> {
     let chat = id_numerico(chat_id)?;
+    let responde = match respuesta {
+        Some(id) => Some(enums::InputMessageReplyTo::Message(types::InputMessageReplyToMessage {
+            message_id: id_numerico(id)?,
+            ..Default::default()
+        })),
+        None => None,
+    };
     let enums::Message::Message(temporal) =
-        functions::send_message(chat, None, None, None, contenido, m.cliente()).await.map_err(error_td)?;
+        functions::send_message(chat, None, responde, None, contenido, m.cliente()).await.map_err(error_td)?;
 
     // El mensaje queda «enviándose» con un id temporal; el definitivo llega con
     // `updateMessageSendSucceeded`. Se espera para no guardar el mismo mensaje con dos ids.
@@ -632,7 +645,7 @@ async fn enviar(
     };
     let enviado = resultado.map_err(|e| RpcError::new(1000, format!("Telegram: {e}")))?;
     let estado = m.estado();
-    Ok(convertir::mensaje(&enviado, |r| remitente(&estado, r)))
+    Ok(convertido(&estado, &enviado))
 }
 
 /// Participantes que se piden de un supergrupo.
@@ -776,6 +789,7 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
                 no_leidos: c.unread_count,
                 ultimo: c.last_message.as_ref().map(ultimo_de),
                 orden: orden_principal(&c.positions).unwrap_or(0),
+                leido_salida: c.last_read_outbox_message_id,
             };
             estado.chats.insert(c.id, chat);
         }
@@ -819,6 +833,19 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
             }
         }
         U::ChatReadInbox(r) => cambio_chat(m, r.chat_id, |c| c.no_leidos = r.unread_count),
+        // Han leído tus mensajes hasta este (✓✓).
+        U::ChatReadOutbox(r) => {
+            if let Some(c) = m.estado().chats.get_mut(&r.chat_id) {
+                c.leido_salida = c.leido_salida.max(r.last_read_outbox_message_id);
+            }
+            let evento = ReceiptEvent {
+                chat_id: r.chat_id.to_string(),
+                message_id: r.last_read_outbox_message_id.to_string(),
+                status: MessageStatus::Read,
+                up_to: true,
+            };
+            m.salida.evento(events::RECEIPT, evento);
+        }
         U::NewMessage(n) => {
             // Los propios que se están enviando llegan al confirmarse (`MessageSendSucceeded`).
             if n.message.sending_state.is_some() || !autorizado(m) {
@@ -826,7 +853,7 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
             }
             let mensaje = {
                 let estado = m.estado();
-                convertir::mensaje(&n.message, |r| remitente(&estado, r))
+                convertido(&estado, &n.message)
             };
             m.salida.evento(events::MESSAGE, mensaje);
         }
@@ -934,6 +961,32 @@ async fn pedir_miembros(m: Arc<Modulo>, supergrupos: Vec<i64>) {
 }
 
 /// Cambia un chat y, si la lista ya se ha mandado, avisa al core.
+/// Un mensaje de TDLib en el modelo común, con el estado de los propios (✓ o ✓✓).
+fn convertido(estado: &Estado, msg: &types::Message) -> proto::ChatMessage {
+    let mut mensaje = convertir::mensaje(msg, |r| remitente(estado, r));
+    mensaje.status = estado_envio(estado, msg);
+    mensaje
+}
+
+/// Telegram no distingue «entregado»: un mensaje propio está enviado (✓) o leído (✓✓), según
+/// hasta dónde ha leído el otro (en los grupos, al menos uno). En los canales no se dice.
+fn estado_envio(estado: &Estado, msg: &types::Message) -> Option<MessageStatus> {
+    if !msg.is_outgoing {
+        return None;
+    }
+    let chat = estado.chats.get(&msg.chat_id);
+    if chat.is_some_and(|c| c.tipo == ChatKind::Channel) {
+        return None;
+    }
+    match msg.sending_state {
+        Some(enums::MessageSendingState::Pending(_)) => return Some(MessageStatus::Sending),
+        Some(enums::MessageSendingState::Failed(_)) => return None,
+        None => {}
+    }
+    let leido = chat.map_or(0, |c| c.leido_salida);
+    Some(if msg.id <= leido { MessageStatus::Read } else { MessageStatus::Sent })
+}
+
 fn cambio_chat(m: &Modulo, id: i64, cambio: impl FnOnce(&mut Chat)) {
     let aviso = {
         let mut estado = m.estado();

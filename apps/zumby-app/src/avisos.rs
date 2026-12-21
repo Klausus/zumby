@@ -349,6 +349,7 @@ mod tests {
             edit_date: None,
             reply_to: None,
             forwarded: false,
+            status: None,
             content: MessageContent::Text { text: FormattedText::plain(texto) },
         }
     }

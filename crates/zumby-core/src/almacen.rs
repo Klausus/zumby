@@ -17,7 +17,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::clave::Clave;
-use zumby_protocol::{ChatKind, ChatMessage, ChatSummary, Encryption, MessageContent};
+use zumby_protocol::{ChatKind, ChatMessage, ChatSummary, Encryption, MessageContent, MessageStatus};
 
 #[derive(Debug, thiserror::Error)]
 pub enum AlmacenError {
@@ -32,6 +32,10 @@ pub enum AlmacenError {
     #[error("error al cifrar la base antigua: {0}")]
     Migracion(#[from] std::io::Error),
 }
+
+/// Columnas que lee `leer_mensaje`, en su orden.
+const COLUMNAS: &str = "id, chat, autor, nombre_autor, propio, fecha, editado, respuesta_a, reenviado, borrado,
+                        contenido, estado";
 
 /// Migraciones, en orden. La versión de la base es `PRAGMA user_version` (= cuántas se han aplicado).
 const MIGRACIONES: &[&str] = &[
@@ -105,6 +109,11 @@ const MIGRACIONES: &[&str] = &[
     -- antiguo de un tramo seguido), aunque haya otros guardados más atrás. Pasa si llegan muchos
     -- mensajes con la app cerrada: al sincronizar se baja solo lo último (§13).
     CREATE TABLE huecos (chat TEXT NOT NULL, antes TEXT NOT NULL, PRIMARY KEY (chat, antes));
+",
+    r"
+    -- Estado de los mensajes propios (`MessageStatus::numero`: 1 enviándose, 2 enviado,
+    -- 3 entregado, 4 leído); NULL si el servicio no lo dice.
+    ALTER TABLE mensajes ADD COLUMN estado INTEGER;
 ",
 ];
 
@@ -378,6 +387,40 @@ impl Almacen {
         Ok(cambiados > 0)
     }
 
+    /// Un mensaje guardado (p. ej. al que responde otro).
+    pub fn mensaje(&self, chat: &str, id: &str) -> Result<Option<MensajeGuardado>, AlmacenError> {
+        let fila = self
+            .db
+            .prepare_cached(&format!("SELECT {COLUMNAS} FROM mensajes WHERE chat = ?1 AND id = ?2"))?
+            .query_row(params![chat, id], leer_mensaje)
+            .optional()?;
+        fila.map(Fila::convertir).transpose()
+    }
+
+    /// Un mensaje propio pasa a `estado` (entregado o leído) y, con `hasta`, también los propios
+    /// anteriores. Solo avanza, y solo en los que tienen estado (el servicio lo da). Devuelve los
+    /// ids que han cambiado.
+    pub fn confirmar(
+        &self,
+        chat: &str,
+        id: &str,
+        estado: MessageStatus,
+        hasta: bool,
+    ) -> Result<Vec<String>, AlmacenError> {
+        let condicion = if hasta {
+            "(fecha, orden) <= (SELECT fecha, orden FROM mensajes WHERE chat = ?1 AND id = ?2)"
+        } else {
+            "id = ?2"
+        };
+        let mut s = self.db.prepare_cached(&format!(
+            "UPDATE mensajes SET estado = ?3
+             WHERE chat = ?1 AND propio AND estado IS NOT NULL AND estado < ?3 AND {condicion}
+             RETURNING id"
+        ))?;
+        let ids = s.query_map(params![chat, id, estado.numero()], |f| f.get(0))?.collect::<Result<_, _>>()?;
+        Ok(ids)
+    }
+
     /// Una página del historial: los `limite` mensajes anteriores a `antes` (o los últimos si es
     /// `None`), **en orden cronológico** (el más antiguo primero). Si `antes` no está guardado,
     /// la página sale vacía.
@@ -391,8 +434,6 @@ impl Almacen {
         antes: Option<&str>,
         limite: u32,
     ) -> Result<Vec<MensajeGuardado>, AlmacenError> {
-        const COLUMNAS: &str = "id, chat, autor, nombre_autor, propio, fecha, editado, respuesta_a, reenviado,
-                                borrado, contenido";
         let mut filas = match antes {
             None => {
                 let mut s = self.db.prepare_cached(&format!(
@@ -480,11 +521,13 @@ fn guardar_en(tx: &rusqlite::Transaction, m: &ChatMessage) -> Result<Guardado, A
         .is_some();
     tx.prepare_cached(
         "INSERT INTO mensajes (chat, id, autor, nombre_autor, propio, fecha, editado, respuesta_a,
-                               reenviado, contenido, texto)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                               reenviado, contenido, texto, estado)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT (chat, id) DO UPDATE SET autor = ?3, nombre_autor = ?4, propio = ?5, fecha = ?6,
              editado = ?7, respuesta_a = ?8, reenviado = ?9, contenido = ?10,
-             texto = CASE WHEN borrado THEN '' ELSE ?11 END",
+             texto = CASE WHEN borrado THEN '' ELSE ?11 END,
+             -- El estado solo avanza (un «leído» que ya llegó no vuelve a «enviado»).
+             estado = CASE WHEN ?12 IS NULL THEN estado ELSE max(coalesce(estado, 0), ?12) END",
     )?
     .execute(params![
         m.chat_id,
@@ -498,6 +541,7 @@ fn guardar_en(tx: &rusqlite::Transaction, m: &ChatMessage) -> Result<Guardado, A
         m.forwarded,
         serde_json::to_string(&m.content)?,
         m.content.text(),
+        m.status.map(MessageStatus::numero),
     ])?;
     tx.prepare_cached(
         "UPDATE chats SET ultimo_mensaje = ?2, ultima_actividad = ?3
@@ -533,6 +577,7 @@ fn leer_mensaje(f: &rusqlite::Row) -> rusqlite::Result<Fila> {
             edit_date: f.get(6)?,
             reply_to: f.get(7)?,
             forwarded: f.get(8)?,
+            status: f.get::<_, Option<i64>>(11)?.and_then(MessageStatus::de_numero),
             content: MessageContent::Unsupported { description: String::new() },
         },
         borrado: f.get(9)?,
@@ -623,6 +668,7 @@ mod tests {
             edit_date: None,
             reply_to: None,
             forwarded: false,
+            status: None,
             content: MessageContent::Text { text: FormattedText { text: t.into(), entities: vec![] } },
         }
     }
@@ -711,6 +757,41 @@ mod tests {
         assert!(a.historial("1", Some("1"), 4).unwrap().is_empty());
         assert!(a.historial("1", Some("no-existe"), 4).unwrap().is_empty());
         assert!(a.historial("otro", None, 4).unwrap().is_empty());
+    }
+
+    #[test]
+    fn estados_de_los_mensajes_propios() {
+        let mut a = Almacen::en_memoria().unwrap();
+        let propio = |id: &str, fecha: i64, estado: Option<MessageStatus>| ChatMessage {
+            outgoing: true,
+            status: estado,
+            ..texto("1", id, fecha, "hola")
+        };
+        a.guardar_mensajes(&[
+            propio("1", 10, Some(MessageStatus::Read)),
+            propio("2", 20, Some(MessageStatus::Sent)),
+            texto("1", "3", 30, "de Ana"),
+            propio("4", 40, Some(MessageStatus::Sent)),
+            propio("5", 50, None),
+            propio("6", 60, Some(MessageStatus::Sent)),
+        ])
+        .unwrap();
+        let estado = |a: &Almacen, id: &str| a.mensaje("1", id).unwrap().unwrap().mensaje.status;
+
+        // Leído hasta el 5: cambian el 2 y el 4 (el 1 ya lo estaba; el 3 es de Ana; el 5 no
+        // tiene estado), no el 6.
+        let mut cambiados = a.confirmar("1", "5", MessageStatus::Read, true).unwrap();
+        cambiados.sort();
+        assert_eq!(cambiados, ["2", "4"]);
+        assert_eq!(estado(&a, "6"), Some(MessageStatus::Sent));
+        assert_eq!(estado(&a, "3"), None);
+
+        // Solo avanza: ni un «entregado» tardío ni volver a guardarlo como enviado lo cambian.
+        assert!(a.confirmar("1", "4", MessageStatus::Delivered, false).unwrap().is_empty());
+        a.guardar_mensaje(&propio("4", 40, Some(MessageStatus::Sent))).unwrap();
+        assert_eq!(estado(&a, "4"), Some(MessageStatus::Read));
+        assert_eq!(a.confirmar("1", "6", MessageStatus::Delivered, false).unwrap(), ["6"]);
+        assert!(a.mensaje("1", "99").unwrap().is_none());
     }
 
     #[test]

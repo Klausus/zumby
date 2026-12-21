@@ -22,8 +22,9 @@ use tokio::sync::mpsc;
 use zumby_protocol::{
     Capabilities, ChatInfo, ChatMessage, ChatSummary, CheckCodeParams, CheckPasswordParams, CodeNeededEvent,
     DownloadFileParams, DownloadFileResult, FormattedText, GetChatInfoParams, GetHistoryParams, LoggedInEvent,
-    LoginParams, MarkReadParams, MediaKind, MessageDeletedEvent, MessageEditedEvent, Notification, PasswordNeededEvent,
-    PresenceEvent, QrCodeEvent, SendMediaParams, SendTextParams, TypingEvent, events, methods,
+    LoginParams, MarkReadParams, MediaKind, MessageDeletedEvent, MessageEditedEvent, MessageStatus, Notification,
+    PasswordNeededEvent, PresenceEvent, QrCodeEvent, ReceiptEvent, SendMediaParams, SendTextParams, TypingEvent,
+    events, methods,
 };
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
@@ -103,6 +104,13 @@ pub enum Aviso {
         cuenta: String,
         evento: TypingEvent,
     },
+    /// Mensajes propios que pasan a entregados o leídos (ya guardado).
+    Confirmados {
+        cuenta: String,
+        chat: String,
+        ids: Vec<String>,
+        estado: MessageStatus,
+    },
     /// Cambia la presencia del contacto de un chat individual (no se guarda en la base).
     Presencia {
         cuenta: String,
@@ -171,6 +179,8 @@ pub struct Saliente {
     pub mime: Option<String>,
     /// Miniatura (de un vídeo). Se copia como el fichero.
     pub miniatura: Option<PathBuf>,
+    /// Id del mensaje al que responde.
+    pub respuesta: Option<String>,
 }
 
 /// En qué punto está la vinculación de una cuenta.
@@ -383,6 +393,11 @@ impl Nucleo {
         Ok(self.interno.cuenta(cuenta)?.almacen().chat(chat)?)
     }
 
+    /// Un mensaje guardado (p. ej. al que responde otro).
+    pub fn mensaje(&self, cuenta: &str, chat: &str, id: &str) -> Result<Option<MensajeGuardado>, NucleoError> {
+        Ok(self.interno.cuenta(cuenta)?.almacen().mensaje(chat, id)?)
+    }
+
     /// Una página del historial, en orden cronológico (ver [`Almacen::historial`]).
     pub fn historial(
         &self,
@@ -408,9 +423,10 @@ impl Nucleo {
         Ok(self.interno.cuenta(cuenta)?.almacen().guardar_borrador(chat, texto)?)
     }
 
-    /// Envía un texto. El mensaje aparece (como `Aviso::Mensaje`) cuando el módulo lo confirma.
-    pub fn enviar_texto(&self, cuenta: &str, chat: &str, texto: FormattedText) {
-        let params = SendTextParams { chat_id: chat.into(), text: texto, reply_to: None };
+    /// Envía un texto (con `respuesta`, en respuesta a ese mensaje). El mensaje aparece (como
+    /// `Aviso::Mensaje`) cuando el módulo lo confirma.
+    pub fn enviar_texto(&self, cuenta: &str, chat: &str, texto: FormattedText, respuesta: Option<String>) {
+        let params = SendTextParams { chat_id: chat.into(), text: texto, reply_to: respuesta };
         let interno = self.interno.clone();
         let id = cuenta.to_string();
         self.en_segundo_plano(cuenta, async move {
@@ -448,7 +464,7 @@ impl Nucleo {
                     height: saliente.alto,
                     mime: saliente.mime,
                     file_name: saliente.origen.file_name().map(|n| n.to_string_lossy().into_owned()),
-                    reply_to: None,
+                    reply_to: saliente.respuesta,
                 };
                 let viva = interno.cuenta(&id)?;
                 let valor = viva.cuenta.llamar(methods::SEND_MEDIA, json!(params)).await?;
@@ -705,6 +721,13 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
         events::TYPING => {
             let evento: TypingEvent = serde_json::from_value(params).map_err(json)?;
             (interno.avisar)(Aviso::Escribiendo { cuenta: cuenta.into(), evento });
+        }
+        events::RECEIPT => {
+            let e: ReceiptEvent = serde_json::from_value(params).map_err(json)?;
+            let ids = viva.almacen().confirmar(&e.chat_id, &e.message_id, e.status, e.up_to)?;
+            if !ids.is_empty() {
+                (interno.avisar)(Aviso::Confirmados { cuenta: cuenta.into(), chat: e.chat_id, ids, estado: e.status });
+            }
         }
         events::PRESENCE => {
             let evento: PresenceEvent = serde_json::from_value(params).map_err(json)?;

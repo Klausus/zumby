@@ -9,8 +9,8 @@ use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use zumby_protocol::{
-    ChatKind, ChatMessage, ChatSummary, EntityKind, FormattedText, MediaFile, MessageContent, PresenceEvent,
-    PresenceStatus, TextEntity,
+    ChatKind, ChatMessage, ChatSummary, EntityKind, FormattedText, MediaFile, MessageContent, MessageStatus,
+    PresenceEvent, PresenceStatus, TextEntity,
 };
 
 pub const NOMBRE_PROPIO: &str = "Joan";
@@ -443,8 +443,10 @@ fn mensaje(chat: &str, n: u32) -> ChatMessage {
         outgoing: propio,
         date: base() - (todo - separacion) - desfase(chat),
         edit_date: None,
-        reply_to: None,
+        // De vez en cuando, una respuesta a un mensaje de un poco antes.
+        reply_to: (n % 9 == 4 && n > 3).then(|| (n - 3).to_string()),
         forwarded: false,
+        status: propio.then_some(MessageStatus::Read),
         content: (if chat == "1" { multimedia(n) } else { None }).unwrap_or(MessageContent::Text { text: texto }),
     }
 }

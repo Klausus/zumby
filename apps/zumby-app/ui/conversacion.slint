@@ -50,6 +50,13 @@ export struct Mensaje {
     sonando: bool,
     progreso: float,
     nombre-fichero: string,
+    // Responde a otro mensaje: encima va la cita (quién y un trozo).
+    respuesta: bool,
+    respuesta-autor: string,
+    respuesta-texto: string,
+    respuesta-color: color,
+    // Los propios: 0 sin dato, 1 enviándose, 2 enviado (✓), 3 entregado (✓✓), 4 leído (✓✓ azul).
+    estado: int,
 }
 
 // Participante de un grupo (columna derecha y lista completa).
@@ -107,7 +114,9 @@ component CuerpoTexto inherits Rectangle {
     in property <bool> propio;
     in property <bool> grande;
     in property <bool> editado;
+    in property <bool> puede-responder;
     callback enlace(string);
+    callback responder();
 
     VerticalLayout {
         padding-left: 12px;
@@ -131,6 +140,13 @@ component CuerpoTexto inherits Rectangle {
 
     ContextMenuArea {
         Menu {
+            if root.puede-responder: MenuItem {
+                title: "Responder";
+                activated => {
+                    root.responder();
+                }
+            }
+
             MenuItem {
                 title: "Copiar mensaje";
                 activated => {
@@ -158,8 +174,17 @@ export global Recursos {
 
 // Clic derecho sobre un vídeo: abrirlo de otra forma que la elegida en ajustes (§5).
 component MenuAbrir inherits ContextMenuArea {
+    in property <bool> puede-responder;
     callback abrir(string);
+    callback responder();
     Menu {
+        if root.puede-responder: MenuItem {
+            title: "Responder";
+            activated => {
+                root.responder();
+            }
+        }
+
         MenuItem {
             title: "Abrir dentro del chat";
             activated => {
@@ -211,6 +236,8 @@ component BotonPlay inherits Rectangle {
 // Foto, sticker, animación (GIF) o miniatura de vídeo en su hueco.
 component MedioImagen inherits Rectangle {
     in property <Mensaje> mensaje;
+    in property <bool> puede-responder;
+    callback responder();
     callback abrir();
     callback abrir-como(string);
     callback encima();
@@ -281,8 +308,12 @@ component MedioImagen inherits Rectangle {
     }
 
     if root.mensaje.tipo == TipoMensaje.video || root.animacion: MenuAbrir {
+        puede-responder: root.puede-responder;
         abrir(modo) => {
             root.abrir-como(modo);
+        }
+        responder => {
+            root.responder();
         }
     }
 }
@@ -500,10 +531,86 @@ component Documento inherits Rectangle {
     }
 }
 
-component FilaMensaje inherits VerticalLayout {
+// ✓ (enviado), ✓✓ gris (entregado) o ✓✓ azul (leído); un reloj mientras se envía.
+component Marcas inherits Rectangle {
+    in property <int> estado;
+    property <color> tinta: root.estado >= 4 ? Estilo.acento : #8a97a8;
+    width: 16px;
+    height: 11px;
+    if root.estado == 1: Path {
+        width: 11px;
+        height: 11px;
+        x: 5px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: "M 11 6 A 5 5 0 1 1 1 6 A 5 5 0 1 1 11 6 M 6 3 L 6 6 L 8 7.5";
+        stroke: root.tinta;
+        stroke-width: 1.1px;
+        fill: transparent;
+    }
+    if root.estado >= 2: Path {
+        width: 16px;
+        height: 11px;
+        viewbox-width: 16;
+        viewbox-height: 11;
+        // Con dos marcas, la segunda (la de la derecha) se apoya en la primera.
+        commands: root.estado >= 3 ? "M 0.8 5.8 L 3.8 8.8 L 10 1.6 M 7 8 L 7.8 8.8 L 15 1.6" : "M 4.8 5.8 L 7.8 8.8 L 14 1.6";
+        stroke: root.tinta;
+        stroke-width: 1.4px;
+        fill: transparent;
+    }
+}
+
+// Cita del mensaje al que responde otro: barra de color, quién y un trozo.
+component Cita inherits HorizontalLayout {
+    in property <string> autor;
+    in property <string> texto;
+    in property <color> color;
+    padding-left: 12px;
+    padding-top: 1px;
+    padding-bottom: 1px;
+    alignment: start;
+    Rectangle {
+        max-width: 420px;
+        background: #eef3f9;
+        border-radius: 4px;
+        clip: true;
+        HorizontalLayout {
+            Rectangle {
+                width: 3px;
+                background: root.color;
+            }
+
+            VerticalLayout {
+                padding-left: 7px;
+                padding-right: 9px;
+                padding-top: 3px;
+                padding-bottom: 3px;
+                if root.autor != "": Text {
+                    text: root.autor;
+                    color: root.color;
+                    font-size: 11px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.texto;
+                    color: Estilo.secundario;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}
+
+component FilaMensaje inherits Rectangle {
     in property <Mensaje> mensaje;
     in property <bool> grupo;
+    // Se puede responder (no en los chats de solo lectura).
+    in property <bool> puede-responder;
     callback enlace(string);
+    callback responder(string);
     callback necesita-medio(string);
     callback abrir-medio(string);
     callback abrir-como(string, string);
@@ -517,164 +624,207 @@ component FilaMensaje inherits VerticalLayout {
         }
     }
 
-    padding-left: 10px;
-    padding-right: 10px;
-    padding-top: root.mensaje.cabecera ? 9px : 1px;
-    padding-bottom: 1px;
-    spacing: 2px;
-
-    // Separador de día.
-    if root.mensaje.dia != "": HorizontalLayout {
-        padding-top: 6px;
-        padding-bottom: 2px;
-        spacing: 10px;
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 1;
-            Rectangle {
-                height: 1px;
-                background: #e1e9f3;
+    // Clic derecho en cualquier parte del mensaje: «Responder». El texto y los vídeos tienen su
+    // propio menú (con «Responder» también), que manda sobre este.
+    ContextMenuArea {
+        enabled: root.puede-responder;
+        Menu {
+            MenuItem {
+                title: "Responder";
+                activated => {
+                    root.responder(root.mensaje.id);
+                }
             }
-        }
-
-        Text {
-            text: root.mensaje.dia;
-            color: Estilo.secundario-2;
-            font-size: 11px;
         }
 
         VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 1;
-            Rectangle {
-                height: 1px;
-                background: #e1e9f3;
+            padding-left: 10px;
+            // Los propios dejan sitio a la derecha para ✓ y ✓✓.
+            padding-right: root.mensaje.propio ? 38px : 10px;
+            padding-top: root.mensaje.cabecera ? 9px : 1px;
+            padding-bottom: 1px;
+            spacing: 2px;
+
+            // Separador de día.
+            if root.mensaje.dia != "": HorizontalLayout {
+                padding-top: 6px;
+                padding-bottom: 2px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Rectangle {
+                        height: 1px;
+                        background: #e1e9f3;
+                    }
+                }
+
+                Text {
+                    text: root.mensaje.dia;
+                    color: Estilo.secundario-2;
+                    font-size: 11px;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Rectangle {
+                        height: 1px;
+                        background: #e1e9f3;
+                    }
+                }
             }
-        }
-    }
 
-    // "Ana García dice: (12:41)". En los grupos, el nombre en negrita y con el color de cada uno.
-    if root.mensaje.cabecera: HorizontalLayout {
-        spacing: 0;
-        alignment: start;
-        Text {
-            text: root.mensaje.autor;
-            color: root.grupo ? root.mensaje.color-autor : Estilo.secundario-2;
-            font-weight: root.grupo ? 600 : 400;
-            font-size: 12px;
-        }
+            // "Ana García dice: (12:41)". En los grupos, el nombre en negrita y con el color de cada uno.
+            if root.mensaje.cabecera: HorizontalLayout {
+                spacing: 0;
+                alignment: start;
+                Text {
+                    text: root.mensaje.autor;
+                    color: root.grupo ? root.mensaje.color-autor : Estilo.secundario-2;
+                    font-weight: root.grupo ? 600 : 400;
+                    font-size: 12px;
+                }
 
-        Text {
-            text: " dice: ";
-            color: Estilo.secundario-2;
-            font-size: 12px;
-        }
+                Text {
+                    text: " dice: ";
+                    color: Estilo.secundario-2;
+                    font-size: 12px;
+                }
 
-        Text {
-            text: "(" + root.mensaje.hora + ")";
-            color: #7a8797;
-            font-size: 12px;
-        }
-    }
-
-    if root.mensaje.tipo == TipoMensaje.texto: CuerpoTexto {
-        texto: root.mensaje.cuerpo;
-        propio: root.mensaje.propio;
-        grande: root.mensaje.solo-emojis;
-        editado: root.mensaje.editado;
-        enlace(e) => {
-            root.enlace(e);
-        }
-    }
-
-    if root.mensaje.tipo == TipoMensaje.foto || root.mensaje.tipo == TipoMensaje.sticker || root.mensaje.tipo == TipoMensaje.animacion || root.mensaje.tipo == TipoMensaje.video: HorizontalLayout {
-        padding-left: 12px;
-        padding-top: 2px;
-        alignment: start;
-        MedioImagen {
-            mensaje: root.mensaje;
-            abrir => {
-                root.abrir-medio(root.mensaje.id);
+                Text {
+                    text: "(" + root.mensaje.hora + ")";
+                    color: #7a8797;
+                    font-size: 12px;
+                }
             }
-            abrir-como(modo) => {
-                root.abrir-como(root.mensaje.id, modo);
+
+            if root.mensaje.respuesta: Cita {
+                autor: root.mensaje.respuesta-autor;
+                texto: root.mensaje.respuesta-texto;
+                color: root.mensaje.respuesta-color;
             }
-            encima => {
-                if (root.mensaje.tipo == TipoMensaje.sticker || root.mensaje.tipo == TipoMensaje.animacion) {
-                    root.sticker-encima(root.mensaje.id);
+
+            if root.mensaje.tipo == TipoMensaje.texto: CuerpoTexto {
+                texto: root.mensaje.cuerpo;
+                propio: root.mensaje.propio;
+                grande: root.mensaje.solo-emojis;
+                editado: root.mensaje.editado;
+                puede-responder: root.puede-responder;
+                enlace(e) => {
+                    root.enlace(e);
+                }
+                responder => {
+                    root.responder(root.mensaje.id);
+                }
+            }
+
+            if root.mensaje.tipo == TipoMensaje.foto || root.mensaje.tipo == TipoMensaje.sticker || root.mensaje.tipo == TipoMensaje.animacion || root.mensaje.tipo == TipoMensaje.video: HorizontalLayout {
+                padding-left: 12px;
+                padding-top: 2px;
+                alignment: start;
+                MedioImagen {
+                    mensaje: root.mensaje;
+                    puede-responder: root.puede-responder;
+                    responder => {
+                        root.responder(root.mensaje.id);
+                    }
+                    abrir => {
+                        root.abrir-medio(root.mensaje.id);
+                    }
+                    abrir-como(modo) => {
+                        root.abrir-como(root.mensaje.id, modo);
+                    }
+                    encima => {
+                        if (root.mensaje.tipo == TipoMensaje.sticker || root.mensaje.tipo == TipoMensaje.animacion) {
+                            root.sticker-encima(root.mensaje.id);
+                        }
+                    }
+                }
+            }
+
+            if root.mensaje.tipo == TipoMensaje.voz: HorizontalLayout {
+                padding-left: 12px;
+                padding-top: 2px;
+                alignment: start;
+                NotaVoz {
+                    mensaje: root.mensaje;
+                    clicked => {
+                        root.reproducir(root.mensaje.id);
+                    }
+                }
+            }
+
+            if root.mensaje.tipo == TipoMensaje.audio: HorizontalLayout {
+                padding-left: 12px;
+                padding-top: 2px;
+                alignment: start;
+                TarjetaAudio {
+                    mensaje: root.mensaje;
+                    reproducir => {
+                        root.reproducir(root.mensaje.id);
+                    }
+                    abrir => {
+                        root.abrir-como(root.mensaje.id, "sistema");
+                    }
+                }
+            }
+
+            if root.mensaje.tipo == TipoMensaje.documento: HorizontalLayout {
+                padding-left: 12px;
+                padding-top: 2px;
+                alignment: start;
+                Documento {
+                    mensaje: root.mensaje;
+                    clicked => {
+                        root.abrir-medio(root.mensaje.id);
+                    }
+                }
+            }
+
+            if root.mensaje.hay-pie: CuerpoTexto {
+                texto: root.mensaje.pie;
+                propio: root.mensaje.propio;
+                grande: false;
+                editado: false;
+                puede-responder: root.puede-responder;
+                enlace(e) => {
+                    root.enlace(e);
+                }
+                responder => {
+                    root.responder(root.mensaje.id);
+                }
+            }
+
+            if root.mensaje.tipo == TipoMensaje.aviso: HorizontalLayout {
+                padding-left: 12px;
+                alignment: start;
+                StyledText {
+                    text: root.mensaje.cuerpo;
+                    default-color: #7a8797;
+                    default-font-size: 12px;
+                }
+            }
+
+            if root.mensaje.tipo == TipoMensaje.sistema: HorizontalLayout {
+                padding-top: 4px;
+                padding-bottom: 4px;
+                alignment: start;
+                StyledText {
+                    text: root.mensaje.cuerpo;
+                    default-color: #b26a00;
+                    default-font-size: 12px;
                 }
             }
         }
     }
 
-    if root.mensaje.tipo == TipoMensaje.voz: HorizontalLayout {
-        padding-left: 12px;
-        padding-top: 2px;
-        alignment: start;
-        NotaVoz {
-            mensaje: root.mensaje;
-            clicked => {
-                root.reproducir(root.mensaje.id);
-            }
-        }
-    }
-
-    if root.mensaje.tipo == TipoMensaje.audio: HorizontalLayout {
-        padding-left: 12px;
-        padding-top: 2px;
-        alignment: start;
-        TarjetaAudio {
-            mensaje: root.mensaje;
-            reproducir => {
-                root.reproducir(root.mensaje.id);
-            }
-            abrir => {
-                root.abrir-como(root.mensaje.id, "sistema");
-            }
-        }
-    }
-
-    if root.mensaje.tipo == TipoMensaje.documento: HorizontalLayout {
-        padding-left: 12px;
-        padding-top: 2px;
-        alignment: start;
-        Documento {
-            mensaje: root.mensaje;
-            clicked => {
-                root.abrir-medio(root.mensaje.id);
-            }
-        }
-    }
-
-    if root.mensaje.hay-pie: CuerpoTexto {
-        texto: root.mensaje.pie;
-        propio: root.mensaje.propio;
-        grande: false;
-        editado: false;
-        enlace(e) => {
-            root.enlace(e);
-        }
-    }
-
-    if root.mensaje.tipo == TipoMensaje.aviso: HorizontalLayout {
-        padding-left: 12px;
-        alignment: start;
-        StyledText {
-            text: root.mensaje.cuerpo;
-            default-color: #7a8797;
-            default-font-size: 12px;
-        }
-    }
-
-    if root.mensaje.tipo == TipoMensaje.sistema: HorizontalLayout {
-        padding-top: 4px;
-        padding-bottom: 4px;
-        alignment: start;
-        StyledText {
-            text: root.mensaje.cuerpo;
-            default-color: #b26a00;
-            default-font-size: 12px;
-        }
+    // ✓ / ✓✓ abajo a la derecha, a la altura de la última línea.
+    if root.mensaje.propio && root.mensaje.estado > 0: Marcas {
+        // Sin pisar la barra de desplazamiento de la lista.
+        x: root.width - self.width - 18px;
+        y: root.height - self.height - 4px;
+        estado: root.mensaje.estado;
     }
 }
 
@@ -847,6 +997,13 @@ export component VentanaConversacion inherits Window {
     // escribir, zumbidos ni adjuntos; en su lugar, `aviso-solo-lectura`.
     in property <bool> solo-lectura;
     in property <string> aviso-solo-lectura;
+    // Respondiendo a un mensaje: encima del cuadro de escribir, a quién y un trozo; Esc o × lo
+    // quitan.
+    in property <bool> respondiendo;
+    in property <string> respuesta-autor;
+    in property <string> respuesta-texto;
+    callback responder(string);
+    callback cancelar-respuesta();
     callback adjuntar();
     callback quitar-adjunto(int);
     callback grabar();
@@ -1163,6 +1320,10 @@ export component VentanaConversacion inherits Window {
                         for m in root.mensajes: FilaMensaje {
                             mensaje: m;
                             grupo: root.grupo;
+                            puede-responder: !root.solo-lectura;
+                            responder(id) => {
+                                root.responder(id);
+                            }
                             enlace(e) => {
                                 root.enlace(e);
                             }
@@ -1280,6 +1441,74 @@ export component VentanaConversacion inherits Window {
                                                 font-size: 11px;
                                                 vertical-alignment: center;
                                                 overflow: elide;
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            y: parent.height - 1px;
+                                            height: 1px;
+                                            background: #e1e9f3;
+                                        }
+                                    }
+
+                                    // Respondiendo a un mensaje.
+                                    if root.respondiendo: Rectangle {
+                                        background: #f6f9fd;
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            padding-top: 6px;
+                                            padding-bottom: 6px;
+                                            spacing: 8px;
+                                            Rectangle {
+                                                width: 3px;
+                                                border-radius: 1px;
+                                                background: Estilo.acento;
+                                            }
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                alignment: center;
+                                                Text {
+                                                    text: "Respondiendo a " + root.respuesta-autor;
+                                                    color: Estilo.acento;
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    overflow: elide;
+                                                }
+
+                                                Text {
+                                                    text: root.respuesta-texto;
+                                                    color: Estilo.secundario;
+                                                    font-size: 12px;
+                                                    overflow: elide;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Rectangle {
+                                                    width: 18px;
+                                                    height: 18px;
+                                                    border-radius: 3px;
+                                                    background: zona-no-responder.has-hover ? #00000014 : transparent;
+                                                    Path {
+                                                        width: 8px;
+                                                        height: 8px;
+                                                        viewbox-width: 8;
+                                                        viewbox-height: 8;
+                                                        commands: "M 1 1 L 7 7 M 7 1 L 1 7";
+                                                        stroke: Estilo.secundario;
+                                                        stroke-width: 1.3px;
+                                                    }
+
+                                                    zona-no-responder := TouchArea {
+                                                        mouse-cursor: pointer;
+                                                        clicked => {
+                                                            root.cancelar-respuesta();
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
 
@@ -1458,6 +1687,10 @@ export component VentanaConversacion inherits Window {
                                                 root.texto-cambiado(texto);
                                             }
                                             key-pressed(evento) => {
+                                                if (evento.text == Key.Escape && root.respondiendo) {
+                                                    root.cancelar-respuesta();
+                                                    return accept;
+                                                }
                                                 // Intro envía; Mayús+Intro hace un salto de línea.
                                                 if (evento.text == Key.Return && !evento.modifiers.shift) {
                                                     root.enviar(root.borrador);

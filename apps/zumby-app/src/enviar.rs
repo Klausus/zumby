@@ -172,6 +172,8 @@ impl Envio {
         let adjuntos = std::mem::take(&mut *self.adjuntos.borrow_mut());
         let total = adjuntos.len();
         let carpeta = app.datos.join("cuentas").join(&c.cuenta).join("enviados");
+        // Si se está respondiendo, responde el primero (el que lleva el texto).
+        let mut respuesta = c.tomar_respuesta();
         for (i, a) in adjuntos.into_iter().enumerate() {
             let pie = if i == 0 { FormattedText::plain(texto) } else { FormattedText::default() };
             // La miniatura del vídeo (~25 ms), directamente en la carpeta de la cuenta. Sin ella
@@ -187,6 +189,7 @@ impl Envio {
                 alto: a.alto,
                 mime: a.mime,
                 miniatura,
+                respuesta: respuesta.take(),
             };
             app.nucleo.enviar_medio(&c.cuenta, &c.chat, saliente);
             self.empieza(c, if total == 1 { Some(&a.nombre) } else { None });
@@ -356,6 +359,7 @@ fn nota_lista(cuenta: &str, chat: &str, nota: Result<grabar::Nota, String>) {
                 alto: None,
                 mime: Some("audio/ogg".into()),
                 miniatura: None,
+                respuesta: c.as_ref().and_then(|c| c.tomar_respuesta()),
             };
             app.nucleo.enviar_medio(cuenta, chat, saliente);
             if let Some(c) = c {
