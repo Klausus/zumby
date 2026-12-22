@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/zumby-protocol",
     "crates/zumby-core",
+    "crates/zumby-previas",
     "apps/zumby-app",
     "apps/zumby-web",
     "modules/zumby-mod-fake",

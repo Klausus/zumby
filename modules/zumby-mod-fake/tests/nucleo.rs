@@ -36,6 +36,43 @@ fn esperar(rx: &mpsc::Receiver<Aviso>, condicion: impl Fn(&Aviso) -> bool) -> Av
     }
 }
 
+/// Una web mínima en este ordenador: `/a` redirige a la página, con su portada (la cabecera de un
+/// PNG de 1200×630) en una dirección relativa.
+fn servidor_web() -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let servidor = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let direccion = format!("http://{}", servidor.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for conexion in servidor.incoming() {
+            let Ok(mut c) = conexion else { return };
+            let mut lineas = BufReader::new(c.try_clone().unwrap()).lines().map_while(Result::ok);
+            let peticion = lineas.next().unwrap_or_default();
+            lineas.take_while(|l| !l.is_empty()).for_each(drop);
+            let (cabeceras, cuerpo): (&str, Vec<u8>) = match peticion.split(' ').nth(1) {
+                Some("/a") => ("302 Found\r\nLocation: /pagina", Vec::new()),
+                Some("/pagina") => (
+                    "200 OK\r\nContent-Type: text/html; charset=utf-8",
+                    br#"<title>No</title><meta property="og:title" content="Mi web">
+                        <meta property="og:description" content="Hecha &amp; probada">
+                        <meta property="og:image" content="portada.png">"#
+                        .to_vec(),
+                ),
+                Some("/portada.png") => {
+                    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+                    png.extend(1200u32.to_be_bytes());
+                    png.extend(630u32.to_be_bytes());
+                    png.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
+                    ("200 OK\r\nContent-Type: image/png", png)
+                }
+                _ => ("404 Not Found", Vec::new()),
+            };
+            let _ = write!(c, "HTTP/1.1 {cabeceras}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", cuerpo.len());
+            let _ = c.write_all(&cuerpo);
+        }
+    });
+    direccion
+}
+
 #[test]
 fn sincroniza_envia_y_recibe() {
     let datos = carpeta("nucleo");
@@ -335,7 +372,7 @@ fn editar_y_borrar() {
     let datos = carpeta("editar");
     let clave = Clave::generar().unwrap();
     let (tx, rx) = mpsc::channel();
-    let nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&[])], move |a| {
+    let nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&["--previas-locales"])], move |a| {
         let _ = tx.send(a);
     })
     .unwrap();
@@ -360,13 +397,18 @@ fn editar_y_borrar() {
     let guardado = nucleo.mensaje("fake-1", "2", &mensaje.id).unwrap().unwrap();
     assert_eq!(guardado.mensaje.content.text(), "Hola, Marc");
 
-    // Un enlace: la vista previa llega después y no cuenta como edición.
-    nucleo.enviar_texto("fake-1", "2", FormattedText::plain("Mira https://ejemplo.dev/a"), None);
+    // Un enlace: se lee la web, y la vista previa llega después y no cuenta como edición.
+    let web = servidor_web();
+    nucleo.enviar_texto("fake-1", "2", FormattedText::plain(format!("Mira {web}/a")), None);
     let Aviso::Editado { evento, .. } = esperar(&rx, |a| matches!(a, Aviso::Editado { .. })) else { unreachable!() };
     let m = nucleo.mensaje("fake-1", "2", &evento.message_id).unwrap().unwrap().mensaje;
     assert_eq!(m.edit_date, None);
     let zumby_protocol::MessageContent::Text { preview: Some(p), .. } = m.content else { panic!("sin vista previa") };
-    assert_eq!(p.url, "https://ejemplo.dev/a");
+    assert_eq!(p.url, format!("{web}/a"));
+    assert_eq!((p.title.as_deref(), p.description.as_deref()), (Some("Mi web"), Some("Hecha & probada")));
+    let imagen = p.image.expect("sin imagen");
+    assert_eq!((imagen.width, imagen.height, p.large), (Some(1200), Some(630), true));
+    assert!(std::path::Path::new(imagen.path.as_deref().unwrap()).exists());
 
     // Para todos: se queda como borrado. Solo para mí (uno de Marc): fuera de la base.
     nucleo.borrar("fake-1", "2", vec![mensaje.id.clone()], true);

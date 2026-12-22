@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -37,7 +37,7 @@ use zumby_protocol::{
     ReceiptEvent, Response, RpcError, SendTextParams, TypingEvent, events, methods,
 };
 use zumby_protocol::{ChatKind, DeleteParams, EditParams, MessageActions, MessageDeletedEvent, MessageRef};
-use zumby_protocol::{MessageEditedEvent, MessageReactionsEvent, ReactParams, Reaction};
+use zumby_protocol::{EntityKind, MessageEditedEvent, MessageReactionsEvent, ReactParams, Reaction, TextEntity};
 
 /// La salida es compartida: responden el bucle principal y los hilos que simulan al contacto.
 #[derive(Clone)]
@@ -79,6 +79,58 @@ fn buscar_mensaje(chat: &str, id: &str) -> Result<ChatMessage, RpcError> {
         .and_then(|n| n.get(&(chat.to_string(), id.to_string())).cloned())
         .or_else(|| datos::del_historial(chat, id))
         .ok_or_else(|| RpcError::new(1000, format!("no existe el mensaje {id}")))
+}
+
+/// Carpeta de datos de la cuenta (llega en el saludo).
+static CARPETA: OnceLock<PathBuf> = OnceLock::new();
+
+/// Marca el primer enlace del texto como enlace (Telegram también lo hace) y, si ya no es el de la
+/// vista previa que tenía (se ha editado), la quita.
+fn enlazar(m: &mut ChatMessage) {
+    let MessageContent::Text { text, preview } = &mut m.content else { return };
+    let enlace = zumby_previas::primer_enlace(&text.text);
+    if preview.as_ref().map(|p| &p.url) != enlace.as_ref().map(|(_, url)| url) {
+        *preview = None;
+    }
+    let Some((rango, url)) = enlace else { return };
+    if text.entities.iter().any(|e| matches!(e.kind, EntityKind::TextUrl { .. })) {
+        return;
+    }
+    let utf16 = |t: &str| t.encode_utf16().count() as u32;
+    text.entities.push(TextEntity {
+        offset: utf16(&text.text[..rango.start]),
+        length: utf16(&text.text[rango]),
+        kind: EntityKind::TextUrl { url },
+    });
+}
+
+/// La vista previa de verdad del primer enlace de un mensaje propio: se lee la web (como hará
+/// WhatsApp, donde la prepara quien envía) y, como en Telegram, llega un poco después.
+fn previa_despues(salida: &Salida, m: &ChatMessage) {
+    let MessageContent::Text { text, preview: None } = &m.content else { return };
+    let (Some((_, url)), Some(carpeta)) = (zumby_previas::primer_enlace(&text.text), CARPETA.get()) else { return };
+    let opciones = zumby_previas::Opciones {
+        carpeta: carpeta.join("previas"),
+        // Solo en los tests, que usan un servidor local.
+        red_local: std::env::args().any(|a| a == "--previas-locales"),
+    };
+    let (salida, text, mut m) = (salida.clone(), text.clone(), m.clone());
+    std::thread::spawn(move || {
+        let previa = match zumby_previas::generar(&url, &opciones) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("[mod-fake] enlace sin vista previa: {e}");
+                return;
+            }
+        };
+        // El núcleo tiene que haber guardado antes el mensaje enviado.
+        std::thread::sleep(Duration::from_millis(200));
+        m.content = MessageContent::Text { text, preview: Some(Box::new(previa)) };
+        recordar(&m);
+        let evento =
+            MessageEditedEvent { chat_id: m.chat_id, message_id: m.id, content: Some(m.content), edit_date: None };
+        salida.evento(events::MESSAGE_EDITED, json!(evento));
+    });
 }
 
 /// En qué punto de la vinculación está la cuenta.
@@ -265,6 +317,7 @@ fn atender(
         }
         methods::HELLO => {
             let hola: HelloParams = parametros(params.clone())?;
+            let _ = CARPETA.set(PathBuf::from(&hola.data_dir));
             atender_login(metodo, params, despues)?;
             eprintln!("[mod-fake] hola, cuenta {} (protocolo v{})", hola.account_id, hola.protocol_version);
             Ok(json!(HelloResult {
@@ -328,7 +381,9 @@ fn atender(
                 _ => return Err(RpcError::new(1000, "este mensaje no se puede editar")),
             }
             m.edit_date = Some(ahora());
+            enlazar(&mut m);
             recordar(&m);
+            previa_despues(salida, &m);
             Ok(json!(m))
         }
         // Como Telegram, después llega `message_deleted` (también si es solo para ti).
@@ -353,21 +408,9 @@ fn atender(
             let p: SendTextParams = parametros(params)?;
             let mut enviado = mensaje_nuevo(&p.chat_id, None, MessageContent::plain_text(p.text.clone()));
             enviado.reply_to = p.reply_to.clone();
-            // Como en Telegram, la vista previa de un enlace llega un poco después.
-            if let content @ MessageContent::Text { preview: Some(_), .. } = datos::con_vista_previa(p.text.clone()) {
-                recordar(&ChatMessage { content: content.clone(), ..enviado.clone() });
-                let evento = MessageEditedEvent {
-                    chat_id: p.chat_id.clone(),
-                    message_id: enviado.id.clone(),
-                    content: Some(content),
-                    edit_date: None,
-                };
-                let salida = salida.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(400));
-                    salida.evento(events::MESSAGE_EDITED, json!(evento));
-                });
-            }
+            enlazar(&mut enviado);
+            recordar(&enviado);
+            previa_despues(salida, &enviado);
             contestar(salida.clone(), p.chat_id, enviado.id.clone(), p.text.text);
             Ok(json!(enviado))
         }

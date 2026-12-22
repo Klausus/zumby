@@ -480,14 +480,14 @@ fn plantilla(n: usize) -> (bool, FormattedText) {
     (*propio, texto.clone())
 }
 
-/// El texto con la vista previa de su primer enlace, si lleva alguno. La imagen, solo con
-/// `--medios`.
-pub fn con_vista_previa(texto: FormattedText) -> MessageContent {
+/// Un texto del historial **inventado**, con una vista previa de ejemplo si lleva un enlace (esas
+/// webs no existen). La de los mensajes que se envían es de verdad (`zumby-previas`). La imagen,
+/// solo con `--medios`.
+fn con_previa_de_ejemplo(texto: FormattedText) -> MessageContent {
     let url = texto.entities.iter().find_map(|e| match &e.kind {
         EntityKind::TextUrl { url } => Some(url.clone()),
         _ => None,
     });
-    let url = url.or_else(|| texto.text.split_whitespace().find(|p| p.starts_with("http")).map(String::from));
     let preview = url.map(|url| {
         Box::new(LinkPreview {
             url,
@@ -538,7 +538,7 @@ fn mensaje(chat: &str, n: u32) -> ChatMessage {
         forwarded: false,
         status: propio.then_some(MessageStatus::Read),
         reactions: reacciones_de(chat, n),
-        content: (if chat == "1" { multimedia(n) } else { None }).unwrap_or_else(|| con_vista_previa(texto)),
+        content: (if chat == "1" { multimedia(n) } else { None }).unwrap_or_else(|| con_previa_de_ejemplo(texto)),
     }
 }
 
