@@ -29,7 +29,7 @@ use zumby_protocol::{
     PresenceStatus, QrCodeEvent, ReceiptEvent, Response, RpcError, SendMediaParams, SendTextParams, TypingEvent,
     events, methods,
 };
-use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageRef};
+use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 
 /// Chats que se cargan de la lista principal (los más recientes).
 const MAX_CHATS: usize = 200;
@@ -311,7 +311,20 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
                 can_edit: x.can_be_edited,
                 can_delete_for_me: x.can_be_deleted_only_for_self,
                 can_delete_for_all: x.can_be_deleted_for_all_users,
+                reactions: reacciones_posibles(m, chat, id).await,
             }))
+        }
+        methods::REACT => {
+            let p: ReactParams = parametros(params)?;
+            let (chat, id) = (id_numerico(&p.chat_id)?, id_numerico(&p.message_id)?);
+            let tipo = enums::ReactionType::Emoji(types::ReactionTypeEmoji { emoji: p.emoji });
+            if p.add {
+                functions::add_message_reaction(chat, id, tipo, false, true, m.cliente()).await
+            } else {
+                functions::remove_message_reaction(chat, id, tipo, m.cliente()).await
+            }
+            .map_err(error_td)?;
+            Ok(json!({}))
         }
         methods::EDIT => {
             let p: EditParams = parametros(params)?;
@@ -375,10 +388,12 @@ fn capacidades() -> Capabilities {
         edit: true,
         delete: true,
         receipts: true,
+        reactions: true,
         stable_file_ids: true,
         // 1: las animaciones llevan `animation` (17/12/2026).
         // 2: los propios llevan su estado (✓ y ✓✓).
-        message_format: 2,
+        // 3: los mensajes llevan sus reacciones.
+        message_format: 3,
         ..Capabilities::default()
     }
 }
@@ -624,6 +639,26 @@ async fn enviar_medio(m: &Arc<Modulo>, p: &SendMediaParams) -> Result<proto::Cha
         }),
     };
     enviar(m, &p.chat_id, p.reply_to.as_deref(), contenido, ESPERA_SUBIDA).await
+}
+
+/// Las reacciones que se pueden poner a un mensaje: las de arriba del todo y las populares, sin
+/// las que piden Premium ni las de emojis personalizados. Como mucho 12.
+async fn reacciones_posibles(m: &Modulo, chat: i64, id: i64) -> Vec<String> {
+    let Ok(enums::AvailableReactions::AvailableReactions(r)) =
+        functions::get_message_available_reactions(chat, id, 8, m.cliente()).await
+    else {
+        return Vec::new();
+    };
+    let mut emojis: Vec<String> = Vec::new();
+    for x in r.top_reactions.iter().chain(&r.popular_reactions).chain(&r.recent_reactions) {
+        if let (false, enums::ReactionType::Emoji(e)) = (x.needs_premium, &x.r#type)
+            && !emojis.contains(&e.emoji)
+        {
+            emojis.push(e.emoji.clone());
+        }
+    }
+    emojis.truncate(12);
+    emojis
 }
 
 /// Cambia el texto de un mensaje propio o, si lleva multimedia, su pie.
@@ -906,6 +941,16 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
         }
         U::MessageSendSucceeded(s) => confirmar_envio(m, s.old_message_id, Ok(s.message)),
         U::MessageSendFailed(f) => confirmar_envio(m, f.old_message_id, Err(f.error.message)),
+        // Reacciones (y vistas, reenvíos…): solo interesan las reacciones; el núcleo descarta lo
+        // que no cambia.
+        U::MessageInteractionInfo(u) => {
+            let evento = MessageReactionsEvent {
+                chat_id: u.chat_id.to_string(),
+                message_id: u.message_id.to_string(),
+                reactions: convertir::reacciones(u.interaction_info.as_ref()),
+            };
+            m.salida.evento(events::MESSAGE_REACTIONS, evento);
+        }
         U::MessageContent(c) => {
             let evento = MessageEditedEvent {
                 chat_id: c.chat_id.to_string(),

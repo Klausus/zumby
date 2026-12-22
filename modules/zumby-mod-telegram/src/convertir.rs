@@ -29,8 +29,25 @@ pub fn mensaje(
         },
         forwarded: m.forward_info.is_some(),
         status: None,
+        reactions: reacciones(m.interaction_info.as_ref()),
         content: contenido(&m.content),
     }
+}
+
+/// Las reacciones con emoji (las de emojis personalizados y las de pago no se pasan).
+pub fn reacciones(info: Option<&types::MessageInteractionInfo>) -> Vec<zumby_protocol::Reaction> {
+    let Some(r) = info.and_then(|i| i.reactions.as_ref()) else { return Vec::new() };
+    r.reactions
+        .iter()
+        .filter_map(|x| match &x.r#type {
+            enums::ReactionType::Emoji(e) => Some(zumby_protocol::Reaction {
+                emoji: e.emoji.clone(),
+                count: x.total_count.max(0) as u32,
+                chosen: x.is_chosen,
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 pub fn contenido(c: &enums::MessageContent) -> MessageContent {

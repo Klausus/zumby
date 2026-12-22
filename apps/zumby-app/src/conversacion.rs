@@ -35,7 +35,7 @@ use crate::animacion;
 use crate::markdown::a_markdown;
 use crate::medios::{Decodificada, Peticion};
 use crate::video::{self, ModoVideo};
-use crate::{App, Dudosa, InfoParticipante, Mensaje, Recursos, TipoMensaje, VentanaConversacion, corrector};
+use crate::{App, Dudosa, InfoParticipante, Mensaje, Reaccion, Recursos, TipoMensaje, VentanaConversacion, corrector};
 
 /// Mensajes por página de historial.
 const PAGINA: u32 = 50;
@@ -172,6 +172,8 @@ pub struct Conversacion {
     pendiente: RefCell<Option<(String, Accion)>>,
     /// Mensaje cuyo borrado se está confirmando.
     borrando: RefCell<Option<String>>,
+    /// Mensaje al que se está eligiendo una reacción.
+    reaccionando: RefCell<Option<String>>,
 }
 
 struct Edicion {
@@ -184,6 +186,7 @@ struct Edicion {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Accion {
+    Reaccionar,
     Editar,
     Eliminar,
 }
@@ -287,6 +290,7 @@ impl Conversacion {
             edicion: RefCell::new(None),
             pendiente: RefCell::new(None),
             borrando: RefCell::new(None),
+            reaccionando: RefCell::new(None),
         });
         c.poner_permisos(chat);
         c.poner_presencia(app.presencias.borrow().get(&(cuenta.to_string(), chat.id.clone())).copied());
@@ -342,6 +346,7 @@ impl Conversacion {
         self.envio.soltar(self);
         self.cancelar_respuesta();
         self.cerrar_borrado();
+        self.cerrar_reacciones();
         self.guardar_borrador(app);
         self.cerrar_video();
         self.escribiendo.stop();
@@ -511,11 +516,31 @@ impl Conversacion {
             move |id, accion| {
                 con(&|c, app| match accion.as_str() {
                     "responder" => c.responder(app, &id),
+                    "reaccionar" => c.pedir_acciones(app, &id, Accion::Reaccionar),
                     "editar" => c.pedir_acciones(app, &id, Accion::Editar),
                     "eliminar" => c.pedir_acciones(app, &id, Accion::Eliminar),
                     _ => {}
                 })
             }
+        });
+        v.on_reaccion({
+            let con = con.clone();
+            move |id, emoji, poner| con(&|c, app| app.nucleo.reaccionar(&c.cuenta, &c.chat, &id, &emoji, poner))
+        });
+        v.on_elegir_reaccion({
+            let con = con.clone();
+            move |emoji, poner| {
+                con(&|c, app| {
+                    if let Some(id) = c.reaccionando.borrow_mut().take() {
+                        app.nucleo.reaccionar(&c.cuenta, &c.chat, &id, &emoji, poner);
+                    }
+                    c.ventana.set_reaccionando(false);
+                })
+            }
+        });
+        v.on_cerrar_reacciones({
+            let con = con.clone();
+            move || con(&|c, _| c.cerrar_reacciones())
         });
         v.on_borrar({
             let con = con.clone();
@@ -805,10 +830,40 @@ impl Conversacion {
             eprintln!("[zumby] qué se puede hacer con el mensaje {pedido}: {e}");
             let propio =
                 app.nucleo.mensaje(&self.cuenta, &self.chat, id).ok().flatten().is_some_and(|g| g.mensaje.outgoing);
-            MessageActions { can_edit: propio, can_delete_for_me: true, can_delete_for_all: propio }
+            MessageActions {
+                can_edit: propio,
+                can_delete_for_me: true,
+                can_delete_for_all: propio,
+                reactions: Vec::new(),
+            }
         });
         // TODO(i18n): con Fluent (§9).
         match accion {
+            Accion::Reaccionar => {
+                // Las que ya has puesto, marcadas (y delante, si el servicio no las da).
+                let puestas: Vec<String> = app
+                    .nucleo
+                    .mensaje(&self.cuenta, &self.chat, id)
+                    .ok()
+                    .flatten()
+                    .map(|g| g.mensaje.reactions.into_iter().filter(|r| r.chosen).map(|r| r.emoji).collect())
+                    .unwrap_or_default();
+                let mut emojis: Vec<String> =
+                    puestas.iter().filter(|e| !acciones.reactions.contains(e)).cloned().collect();
+                emojis.extend(acciones.reactions.iter().cloned());
+                let posibles: Vec<Reaccion> = emojis
+                    .into_iter()
+                    .map(|e| Reaccion {
+                        ver: crate::texto::emoji(&e).into(),
+                        mia: puestas.contains(&e),
+                        cuenta: 0,
+                        emoji: e.into(),
+                    })
+                    .collect();
+                self.ventana.set_reacciones_posibles(ModelRc::new(VecModel::from(posibles)));
+                self.ventana.set_reaccionando(true);
+                *self.reaccionando.borrow_mut() = Some(id.to_string());
+            }
             Accion::Editar if acciones.can_edit => self.empezar_edicion(app, id),
             Accion::Editar => self.envio.avisar(self, "Este mensaje ya no se puede editar.".into(), true),
             Accion::Eliminar => {
@@ -839,6 +894,11 @@ impl Conversacion {
             app.nucleo.borrar(&self.cuenta, &self.chat, vec![id], para_todos);
         }
         self.ventana.set_borrando(false);
+    }
+
+    pub fn cerrar_reacciones(&self) {
+        self.reaccionando.borrow_mut().take();
+        self.ventana.set_reaccionando(false);
     }
 
     pub fn cerrar_borrado(&self) {
@@ -1233,6 +1293,18 @@ impl Conversacion {
             respuesta_color: Color::from_argb_encoded(0xff00_0000 | respuesta_color),
             estado: if m.outgoing && !g.borrado { m.status.map_or(0, |e| e.numero() as i32) } else { 0 },
             borrado: g.borrado,
+            reacciones: ModelRc::new(VecModel::from(
+                m.reactions
+                    .iter()
+                    .filter(|_| !g.borrado)
+                    .map(|r| Reaccion {
+                        emoji: r.emoji.as_str().into(),
+                        ver: crate::texto::emoji(&r.emoji).into(),
+                        cuenta: r.count.min(i32::MAX as u32) as i32,
+                        mia: r.chosen,
+                    })
+                    .collect::<Vec<_>>(),
+            )),
         };
         (fila, info)
     }

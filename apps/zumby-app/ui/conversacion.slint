@@ -15,6 +15,16 @@ export { FilaLite, PestanaLite }
 // (mensaje borrado, contenido que aún no se puede mostrar). El resto, multimedia.
 export enum TipoMensaje { texto, sistema, aviso, foto, sticker, animacion, video, voz, audio, documento }
 
+// Una reacción de un mensaje (o de las que se pueden poner, en el selector).
+export struct Reaccion {
+    // Como lo da el servicio (es lo que se le devuelve) y como se dibuja (con U+FE0F).
+    emoji: string,
+    ver: string,
+    cuenta: int,
+    // La has puesto tú.
+    mia: bool,
+}
+
 export struct Mensaje {
     autor: string,
     color-autor: color,
@@ -59,6 +69,7 @@ export struct Mensaje {
     estado: int,
     // Borrado («Se eliminó este mensaje»): sin menú de responder, editar ni borrar.
     borrado: bool,
+    reacciones: [Reaccion],
 }
 
 // Participante de un grupo (columna derecha y lista completa).
@@ -152,6 +163,13 @@ component CuerpoTexto inherits Rectangle {
                 }
             }
 
+            if root.puede-eliminar: MenuItem {
+                title: "Reaccionar…";
+                activated => {
+                    root.accion("reaccionar");
+                }
+            }
+
             if root.puede-editar: MenuItem {
                 title: "Editar";
                 activated => {
@@ -203,6 +221,13 @@ component MenuAbrir inherits ContextMenuArea {
             title: "Responder";
             activated => {
                 root.accion("responder");
+            }
+        }
+
+        if root.puede-eliminar: MenuItem {
+            title: "Reaccionar…";
+            activated => {
+                root.accion("reaccionar");
             }
         }
 
@@ -570,6 +595,43 @@ component Documento inherits Rectangle {
     }
 }
 
+// Una reacción debajo de un mensaje: el emoji y cuántos; la tuya, resaltada.
+component FichaReaccion inherits Rectangle {
+    in property <Reaccion> reaccion;
+    callback clicked();
+    height: 22px;
+    width: fila.preferred-width;
+    border-radius: 11px;
+    background: root.reaccion.mia ? #dceafb : (zona.has-hover ? #e9eff7 : #f1f5fa);
+    border-width: 1px;
+    border-color: root.reaccion.mia ? Estilo.acento : #d5e0ec;
+    fila := HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 8px;
+        spacing: 4px;
+        Text {
+            text: root.reaccion.ver;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.reaccion.cuenta;
+            color: root.reaccion.mia ? Estilo.acento : Estilo.secundario;
+            font-size: 11px;
+            font-weight: root.reaccion.mia ? 600 : 400;
+            vertical-alignment: center;
+        }
+    }
+
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 // ✓ (enviado), ✓✓ gris (entregado) o ✓✓ azul (leído); un reloj mientras se envía.
 component Marcas inherits Rectangle {
     in property <int> estado;
@@ -656,8 +718,10 @@ component FilaMensaje inherits Rectangle {
             || root.mensaje.tipo == TipoMensaje.documento || root.mensaje.tipo == TipoMensaje.audio);
     property <bool> puede-eliminar: !root.mensaje.borrado;
     callback enlace(string);
-    // (id del mensaje, "responder" | "editar" | "eliminar").
+    // (id del mensaje, "responder" | "reaccionar" | "editar" | "eliminar").
     callback accion(string, string);
+    // Pulsar una reacción de debajo: (id, emoji, ponerla o quitarla).
+    callback reaccion(string, string, bool);
     callback necesita-medio(string);
     callback abrir-medio(string);
     callback abrir-como(string, string);
@@ -680,6 +744,13 @@ component FilaMensaje inherits Rectangle {
                 title: "Responder";
                 activated => {
                     root.accion(root.mensaje.id, "responder");
+                }
+            }
+
+            if root.puede-eliminar: MenuItem {
+                title: "Reaccionar…";
+                activated => {
+                    root.accion(root.mensaje.id, "reaccionar");
                 }
             }
 
@@ -883,6 +954,21 @@ component FilaMensaje inherits Rectangle {
                     default-font-size: 12px;
                 }
             }
+
+            // Reacciones: pulsar una la pone o la quita.
+            if root.mensaje.reacciones.length > 0: HorizontalLayout {
+                padding-left: 12px;
+                padding-top: 2px;
+                padding-bottom: 1px;
+                spacing: 4px;
+                alignment: start;
+                for r in root.mensaje.reacciones: FichaReaccion {
+                    reaccion: r;
+                    clicked => {
+                        root.reaccion(root.mensaje.id, r.emoji, !r.mia);
+                    }
+                }
+            }
         }
     }
 
@@ -1072,8 +1158,15 @@ export component VentanaConversacion inherits Window {
     // Editando un mensaje propio: el cuadro tiene su texto y «Enviar» pasa a «Guardar».
     in property <bool> editando;
     in property <string> edicion-aviso;
-    // Clic derecho en un mensaje: (id, "responder" | "editar" | "eliminar").
+    // Clic derecho en un mensaje: (id, "responder" | "reaccionar" | "editar" | "eliminar").
     callback accion-mensaje(string, string);
+    // Pulsar una reacción de debajo de un mensaje: (id, emoji, ponerla o quitarla).
+    callback reaccion(string, string, bool);
+    // «Reaccionar…»: las que se pueden poner (`mia`: ya la has puesto).
+    in property <bool> reaccionando;
+    in property <[Reaccion]> reacciones-posibles;
+    callback elegir-reaccion(string, bool);
+    callback cerrar-reacciones();
     // Quita la respuesta o la edición en marcha.
     callback cancelar-respuesta();
     // Confirmar el borrado: el trozo del mensaje y qué deja hacer el servicio.
@@ -1403,6 +1496,9 @@ export component VentanaConversacion inherits Window {
                             puede-escribir: !root.solo-lectura;
                             accion(id, a) => {
                                 root.accion-mensaje(id, a);
+                            }
+                            reaccion(id, emoji, poner) => {
+                                root.reaccion(id, emoji, poner);
                             }
                             enlace(e) => {
                                 root.enlace(e);
@@ -1978,6 +2074,76 @@ export component VentanaConversacion inherits Window {
                     text: "Suelta aquí para adjuntarlo";
                     font-size: 16px;
                     color: Estilo.acento;
+                }
+            }
+
+            // «Reaccionar…»: las reacciones que deja poner el servicio.
+            if root.reaccionando: Rectangle {
+                background: #1b263326;
+                TouchArea {
+                    clicked => {
+                        root.cerrar-reacciones();
+                    }
+                }
+
+                Rectangle {
+                    width: min(parent.width - 40px, selector.preferred-width);
+                    height: selector.preferred-height;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    background: #ffffff;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Estilo.borde-ventana;
+                    drop-shadow-blur: 14px;
+                    drop-shadow-offset-y: 3px;
+                    drop-shadow-color: #00000040;
+                    // Para que los clics dentro no cierren.
+                    TouchArea { }
+
+                    selector := VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Text {
+                            text: root.reacciones-posibles.length > 0 ? "Reaccionar" : "No se puede reaccionar a este mensaje";
+                            color: Estilo.titulo;
+                            font-size: 13px;
+                            font-weight: 600;
+                        }
+
+                        if root.reacciones-posibles.length > 0: HorizontalLayout {
+                            spacing: 4px;
+                            for r in root.reacciones-posibles: Rectangle {
+                                width: 38px;
+                                height: 38px;
+                                border-radius: 6px;
+                                background: r.mia ? #dceafb : zona-reaccion.has-hover ? #eef3f9 : transparent;
+                                border-width: r.mia ? 1px : 0;
+                                border-color: Estilo.acento;
+                                Text {
+                                    text: r.ver;
+                                    font-size: 22px;
+                                }
+
+                                zona-reaccion := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.elegir-reaccion(r.emoji, !r.mia);
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.reacciones-posibles.length == 0: HorizontalLayout {
+                            alignment: end;
+                            BotonSecundario {
+                                texto: "Cerrar";
+                                clicked => {
+                                    root.cerrar-reacciones();
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

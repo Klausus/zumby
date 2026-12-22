@@ -26,7 +26,7 @@ use zumby_protocol::{
     PasswordNeededEvent, PresenceEvent, QrCodeEvent, ReceiptEvent, SendMediaParams, SendTextParams, TypingEvent,
     events, methods,
 };
-use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageRef};
+use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
 use crate::clave::Clave;
@@ -100,6 +100,12 @@ pub enum Aviso {
     Borrado {
         cuenta: String,
         evento: MessageDeletedEvent,
+    },
+    /// Han cambiado las reacciones de un mensaje (ya guardadas).
+    Reacciones {
+        cuenta: String,
+        chat: String,
+        id: String,
     },
     /// Mensajes borrados solo para ti: ya no están en la base (se quitan de la lista).
     Quitados {
@@ -716,6 +722,26 @@ impl Nucleo {
         });
     }
 
+    /// Pone o quita una reacción tuya. El cambio llega del servicio (`Aviso::Reacciones`); si
+    /// falla, `Aviso::Fallo`.
+    pub fn reaccionar(&self, cuenta: &str, chat: &str, id: &str, emoji: &str, poner: bool) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let (cuenta, chat) = (cuenta.to_string(), chat.to_string());
+        let params = ReactParams { chat_id: chat.clone(), message_id: id.into(), emoji: emoji.into(), add: poner };
+        runtime.spawn(async move {
+            let reaccionar = async {
+                let viva = interno.cuenta(&cuenta)?;
+                viva.cuenta.llamar(methods::REACT, json!(params)).await?;
+                Ok::<_, NucleoError>(())
+            };
+            if let Err(e) = reaccionar.await {
+                // TODO(i18n): con Fluent (§9).
+                (interno.avisar)(Aviso::Fallo { cuenta, chat, error: format!("No se pudo reaccionar: {e}") });
+            }
+        });
+    }
+
     /// Borra mensajes para todos (se quedan como «Se eliminó este mensaje»: `Aviso::Borrado`)
     /// o solo para ti (se quitan de la base: `Aviso::Quitados`). Si falla, `Aviso::Fallo`.
     pub fn borrar(&self, cuenta: &str, chat: &str, ids: Vec<String>, para_todos: bool) {
@@ -828,6 +854,12 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
         events::TYPING => {
             let evento: TypingEvent = serde_json::from_value(params).map_err(json)?;
             (interno.avisar)(Aviso::Escribiendo { cuenta: cuenta.into(), evento });
+        }
+        events::MESSAGE_REACTIONS => {
+            let e: MessageReactionsEvent = serde_json::from_value(params).map_err(json)?;
+            if viva.almacen().poner_reacciones(&e.chat_id, &e.message_id, &e.reactions)? {
+                (interno.avisar)(Aviso::Reacciones { cuenta: cuenta.into(), chat: e.chat_id, id: e.message_id });
+            }
         }
         events::RECEIPT => {
             let e: ReceiptEvent = serde_json::from_value(params).map_err(json)?;

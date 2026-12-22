@@ -37,6 +37,7 @@ use zumby_protocol::{
     ReceiptEvent, Response, RpcError, SendTextParams, TypingEvent, events, methods,
 };
 use zumby_protocol::{ChatKind, DeleteParams, EditParams, MessageActions, MessageDeletedEvent, MessageRef};
+use zumby_protocol::{MessageReactionsEvent, ReactParams, Reaction};
 
 /// La salida es compartida: responden el bucle principal y los hilos que simulan al contacto.
 #[derive(Clone)]
@@ -286,7 +287,31 @@ fn atender(
                     && !matches!(m.content, MessageContent::Sticker { .. } | MessageContent::Voice { .. }),
                 can_delete_for_me: !canal,
                 can_delete_for_all: !canal && (m.outgoing || tipo == Some(ChatKind::Direct)),
+                reactions: ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "🎉"].map(String::from).to_vec(),
             }))
+        }
+        // Como Telegram sin Premium: una reacción por persona (poner otra quita la anterior).
+        methods::REACT => {
+            let p: ReactParams = parametros(params)?;
+            let mut m = buscar_mensaje(&p.chat_id, &p.message_id)?;
+            for r in m.reactions.iter_mut().filter(|r| r.chosen) {
+                r.chosen = false;
+                r.count = r.count.saturating_sub(1);
+            }
+            if p.add {
+                match m.reactions.iter_mut().find(|r| r.emoji == p.emoji) {
+                    Some(r) => {
+                        r.chosen = true;
+                        r.count += 1;
+                    }
+                    None => m.reactions.push(Reaction { emoji: p.emoji, count: 1, chosen: true }),
+                }
+            }
+            m.reactions.retain(|r| r.count > 0);
+            recordar(&m);
+            let evento = MessageReactionsEvent { chat_id: m.chat_id, message_id: m.id, reactions: m.reactions };
+            despues.push((events::MESSAGE_REACTIONS, json!(evento)));
+            Ok(json!({}))
         }
         methods::EDIT => {
             let p: EditParams = parametros(params)?;
@@ -427,6 +452,7 @@ fn mensaje_nuevo(chat: &str, autor: Option<(&str, &str)>, content: MessageConten
         reply_to: None,
         forwarded: false,
         status: autor.is_none().then_some(MessageStatus::Sent),
+        reactions: Vec::new(),
         content,
     };
     recordar(&m);

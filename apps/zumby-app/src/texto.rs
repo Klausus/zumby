@@ -33,6 +33,23 @@ pub fn para_mostrar(texto: &str) -> String {
     salida
 }
 
+/// Un emoji suelto (una reacción) listo para dibujar: además de lo de `para_mostrar`, los
+/// símbolos del plano básico sin U+FE0F (Telegram manda «❤», no «❤️») lo llevan, para que salgan
+/// con la fuente de emojis y no en blanco y negro.
+pub fn emoji(texto: &str) -> String {
+    let mut salida = String::with_capacity(texto.len() + 3);
+    let mostrado = para_mostrar(texto);
+    let mut caracteres = mostrado.chars().peekable();
+    while let Some(c) = caracteres.next() {
+        salida.push(c);
+        let simbolo = matches!(c, '\u{203C}' | '\u{2049}' | '\u{2100}'..='\u{33FF}');
+        if simbolo && caracteres.peek() != Some(&'\u{FE0F}') {
+            salida.push('\u{FE0F}');
+        }
+    }
+    salida
+}
+
 /// En una sola línea (vistas previas de la lista de chats): los saltos de línea y los espacios
 /// seguidos pasan a ser un espacio.
 pub fn una_linea(texto: &str) -> String {
@@ -86,6 +103,14 @@ fn pide_seleccion_emoji(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn emojis_de_las_reacciones() {
+        assert_eq!(emoji("❤"), "❤\u{FE0F}");
+        assert_eq!(emoji("❤\u{FE0F}"), "❤\u{FE0F}");
+        assert_eq!(emoji("❤\u{200D}🔥"), "❤\u{FE0F}\u{200D}🔥");
+        assert_eq!(emoji("👍"), "👍");
+    }
     use super::*;
 
     #[test]

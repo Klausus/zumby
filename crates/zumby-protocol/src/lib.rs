@@ -26,6 +26,7 @@ pub mod methods {
     pub const SEND_MEDIA: &str = "send_media";
     pub const MARK_READ: &str = "mark_read";
     pub const SET_TYPING: &str = "set_typing";
+    /// Pone o quita una reacción tuya (`ReactParams`). Los cambios llegan con `message_reactions`.
     pub const REACT: &str = "react";
     /// Cambia el texto (o el pie) de un mensaje propio (`EditParams`). Contesta con el
     /// `ChatMessage` ya editado.
@@ -60,6 +61,8 @@ pub mod events {
     pub const MESSAGE: &str = "message";
     pub const MESSAGE_EDITED: &str = "message_edited";
     pub const MESSAGE_DELETED: &str = "message_deleted";
+    /// Cambian las reacciones de un mensaje (`MessageReactionsEvent`).
+    pub const MESSAGE_REACTIONS: &str = "message_reactions";
     pub const RECEIPT: &str = "receipt";
     pub const TYPING: &str = "typing";
     pub const PRESENCE: &str = "presence";
@@ -287,7 +290,21 @@ pub struct ChatMessage {
     /// dice (p. ej. lo publicado en un canal).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<MessageStatus>,
+    /// Reacciones (cada emoji con cuántos lo han puesto), en el orden del servicio.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<Reaction>,
     pub content: MessageContent,
+}
+
+/// Una reacción de un mensaje.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reaction {
+    /// El emoji, en Unicode (las reacciones con emojis personalizados no se pasan).
+    pub emoji: String,
+    pub count: u32,
+    /// La has puesto tú.
+    #[serde(default)]
+    pub chosen: bool,
 }
 
 /// Estado de un mensaje propio. Van en orden: un mensaje solo avanza.
@@ -543,7 +560,7 @@ pub struct MessageRef {
 }
 
 /// Lo que el servicio deja hacer con un mensaje (lo que no se sabe, `false`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageActions {
     #[serde(default)]
     pub can_edit: bool,
@@ -553,6 +570,28 @@ pub struct MessageActions {
     /// Borrarlo para todos los del chat.
     #[serde(default)]
     pub can_delete_for_all: bool,
+    /// Las reacciones que se le pueden poner (vacío: ninguna).
+    #[serde(default)]
+    pub reactions: Vec<String>,
+}
+
+/// Parámetros de `react`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReactParams {
+    pub chat_id: String,
+    pub message_id: String,
+    pub emoji: String,
+    /// Ponerla; si no, quitarla.
+    pub add: bool,
+}
+
+/// Evento `message_reactions`: las reacciones de un mensaje, todas (las que tenía se sustituyen).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageReactionsEvent {
+    pub chat_id: String,
+    pub message_id: String,
+    #[serde(default)]
+    pub reactions: Vec<Reaction>,
 }
 
 /// Parámetros de `edit`: el texto nuevo (en un mensaje con multimedia, el pie).

@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use zumby_protocol::{
     ChatKind, ChatMessage, ChatSummary, EntityKind, FormattedText, MediaFile, MessageContent, MessageStatus,
-    PresenceEvent, PresenceStatus, TextEntity,
+    PresenceEvent, PresenceStatus, Reaction, TextEntity,
 };
 
 pub const NOMBRE_PROPIO: &str = "Joan";
@@ -67,6 +67,18 @@ fn todos() -> impl Iterator<Item = &'static Chat> {
 
 fn buscar(chat: &str) -> Option<&'static Chat> {
     todos().find(|c| c.0 == chat)
+}
+
+/// Reacciones de algunos mensajes del historial (en los grupos, de más gente).
+fn reacciones_de(chat: &str, n: u32) -> Vec<Reaction> {
+    let grupo = matches!(tipo(chat), Some(ChatKind::Group | ChatKind::Channel));
+    let r = |emoji: &str, count: u32, chosen: bool| Reaction { emoji: emoji.into(), count, chosen };
+    match n % 13 {
+        3 => vec![r("👍", if grupo { 4 } else { 1 }, false)],
+        8 => vec![r("❤️", 2, true), r("😂", if grupo { 3 } else { 1 }, false)],
+        11 if grupo => vec![r("🔥", 12, false), r("🎉", 5, false), r("👍", 2, true)],
+        _ => Vec::new(),
+    }
 }
 
 /// Tipo de un chat.
@@ -458,6 +470,7 @@ fn mensaje(chat: &str, n: u32) -> ChatMessage {
         reply_to: (n % 9 == 4 && n > 3).then(|| (n - 3).to_string()),
         forwarded: false,
         status: propio.then_some(MessageStatus::Read),
+        reactions: reacciones_de(chat, n),
         content: (if chat == "1" { multimedia(n) } else { None }).unwrap_or(MessageContent::Text { text: texto }),
     }
 }

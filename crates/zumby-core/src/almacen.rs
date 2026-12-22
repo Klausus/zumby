@@ -17,7 +17,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::clave::Clave;
-use zumby_protocol::{ChatKind, ChatMessage, ChatSummary, Encryption, MessageContent, MessageStatus};
+use zumby_protocol::{ChatKind, ChatMessage, ChatSummary, Encryption, MessageContent, MessageStatus, Reaction};
 
 #[derive(Debug, thiserror::Error)]
 pub enum AlmacenError {
@@ -35,7 +35,7 @@ pub enum AlmacenError {
 
 /// Columnas que lee `leer_mensaje`, en su orden.
 const COLUMNAS: &str = "id, chat, autor, nombre_autor, propio, fecha, editado, respuesta_a, reenviado, borrado,
-                        contenido, estado";
+                        contenido, estado, reacciones";
 
 /// Migraciones, en orden. La versión de la base es `PRAGMA user_version` (= cuántas se han aplicado).
 const MIGRACIONES: &[&str] = &[
@@ -114,6 +114,10 @@ const MIGRACIONES: &[&str] = &[
     -- Estado de los mensajes propios (`MessageStatus::numero`: 1 enviándose, 2 enviado,
     -- 3 entregado, 4 leído); NULL si el servicio no lo dice.
     ALTER TABLE mensajes ADD COLUMN estado INTEGER;
+",
+    r"
+    -- Reacciones del mensaje (JSON, `Vec<Reaction>`); NULL si no tiene.
+    ALTER TABLE mensajes ADD COLUMN reacciones TEXT;
 ",
 ];
 
@@ -437,6 +441,15 @@ impl Almacen {
         fila.map(Fila::convertir).transpose()
     }
 
+    /// Cambia las reacciones de un mensaje. Devuelve `false` si no estaba o ya eran esas.
+    pub fn poner_reacciones(&self, chat: &str, id: &str, reacciones: &[Reaction]) -> Result<bool, AlmacenError> {
+        let cambiados = self.db.execute(
+            "UPDATE mensajes SET reacciones = ?3 WHERE chat = ?1 AND id = ?2 AND reacciones IS NOT ?3",
+            params![chat, id, reacciones_json(reacciones)?],
+        )?;
+        Ok(cambiados > 0)
+    }
+
     /// Un mensaje propio pasa a `estado` (entregado o leído) y, con `hasta`, también los propios
     /// anteriores. Solo avanza, y solo en los que tienen estado (el servicio lo da). Devuelve los
     /// ids que han cambiado.
@@ -561,13 +574,14 @@ fn guardar_en(tx: &rusqlite::Transaction, m: &ChatMessage) -> Result<Guardado, A
         .is_some();
     tx.prepare_cached(
         "INSERT INTO mensajes (chat, id, autor, nombre_autor, propio, fecha, editado, respuesta_a,
-                               reenviado, contenido, texto, estado)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                               reenviado, contenido, texto, estado, reacciones)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT (chat, id) DO UPDATE SET autor = ?3, nombre_autor = ?4, propio = ?5, fecha = ?6,
              editado = ?7, respuesta_a = ?8, reenviado = ?9, contenido = ?10,
              texto = CASE WHEN borrado THEN '' ELSE ?11 END,
              -- El estado solo avanza (un «leído» que ya llegó no vuelve a «enviado»).
-             estado = CASE WHEN ?12 IS NULL THEN estado ELSE max(coalesce(estado, 0), ?12) END",
+             estado = CASE WHEN ?12 IS NULL THEN estado ELSE max(coalesce(estado, 0), ?12) END,
+             reacciones = ?13",
     )?
     .execute(params![
         m.chat_id,
@@ -582,6 +596,7 @@ fn guardar_en(tx: &rusqlite::Transaction, m: &ChatMessage) -> Result<Guardado, A
         serde_json::to_string(&m.content)?,
         m.content.text(),
         m.status.map(MessageStatus::numero),
+        reacciones_json(&m.reactions)?,
     ])?;
     tx.prepare_cached(
         "UPDATE chats SET ultimo_mensaje = ?2, ultima_actividad = ?3
@@ -589,6 +604,10 @@ fn guardar_en(tx: &rusqlite::Transaction, m: &ChatMessage) -> Result<Guardado, A
     )?
     .execute(params![m.chat_id, vista_previa(&m.content), m.date])?;
     Ok(if existia { Guardado::Actualizado } else { Guardado::Nuevo })
+}
+
+fn reacciones_json(reacciones: &[Reaction]) -> Result<Option<String>, AlmacenError> {
+    Ok(if reacciones.is_empty() { None } else { Some(serde_json::to_string(reacciones)?) })
 }
 
 /// Fila leída de la base, antes de convertir el JSON (que puede fallar con otro tipo de error).
@@ -618,6 +637,8 @@ fn leer_mensaje(f: &rusqlite::Row) -> rusqlite::Result<Fila> {
             reply_to: f.get(7)?,
             forwarded: f.get(8)?,
             status: f.get::<_, Option<i64>>(11)?.and_then(MessageStatus::de_numero),
+            // Si no se entiende, sin reacciones (no es motivo para perder el mensaje).
+            reactions: f.get::<_, Option<String>>(12)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             content: MessageContent::Unsupported { description: String::new() },
         },
         borrado: f.get(9)?,
@@ -709,6 +730,7 @@ mod tests {
             reply_to: None,
             forwarded: false,
             status: None,
+            reactions: Vec::new(),
             content: MessageContent::Text { text: FormattedText { text: t.into(), entities: vec![] } },
         }
     }
@@ -797,6 +819,22 @@ mod tests {
         assert!(a.historial("1", Some("1"), 4).unwrap().is_empty());
         assert!(a.historial("1", Some("no-existe"), 4).unwrap().is_empty());
         assert!(a.historial("otro", None, 4).unwrap().is_empty());
+    }
+
+    #[test]
+    fn reacciones_de_un_mensaje() {
+        let mut a = Almacen::en_memoria().unwrap();
+        let r = |emoji: &str, count: u32, chosen: bool| Reaction { emoji: emoji.into(), count, chosen };
+        let con = ChatMessage { reactions: vec![r("👍", 2, false)], ..texto("1", "1", 10, "hola") };
+        a.guardar_mensaje(&con).unwrap();
+        assert_eq!(a.mensaje("1", "1").unwrap().unwrap().mensaje.reactions, [r("👍", 2, false)]);
+        // Solo dice que ha cambiado si cambia.
+        assert!(!a.poner_reacciones("1", "1", &[r("👍", 2, false)]).unwrap());
+        assert!(a.poner_reacciones("1", "1", &[r("👍", 3, true), r("🔥", 1, false)]).unwrap());
+        assert_eq!(a.mensaje("1", "1").unwrap().unwrap().mensaje.reactions.len(), 2);
+        assert!(a.poner_reacciones("1", "1", &[]).unwrap());
+        assert!(a.mensaje("1", "1").unwrap().unwrap().mensaje.reactions.is_empty());
+        assert!(!a.poner_reacciones("1", "99", &[]).unwrap());
     }
 
     #[test]

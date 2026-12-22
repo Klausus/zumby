@@ -370,6 +370,26 @@ fn editar_y_borrar() {
     assert!(matches!(quitados, Aviso::Quitados { ids, .. } if ids == ["60"]));
     assert!(nucleo.mensaje("fake-1", "2", "60").unwrap().is_none());
 
+    // Reaccionar: llega el cambio (ya guardado) y otra reacción sustituye a la tuya.
+    nucleo.acciones("fake-1", "2", "59");
+    let Aviso::Acciones { acciones, .. } = esperar(&rx, |a| matches!(a, Aviso::Acciones { .. })) else {
+        unreachable!()
+    };
+    assert!(acciones.unwrap().reactions.contains(&"🔥".to_string()));
+    nucleo.reaccionar("fake-1", "2", "59", "🔥", true);
+    esperar(&rx, |a| matches!(a, Aviso::Reacciones { id, .. } if id == "59"));
+    let mias = |n: &Nucleo| -> Vec<String> {
+        let g = n.mensaje("fake-1", "2", "59").unwrap().unwrap();
+        g.mensaje.reactions.into_iter().filter(|r| r.chosen).map(|r| r.emoji).collect()
+    };
+    assert_eq!(mias(&nucleo), ["🔥"]);
+    nucleo.reaccionar("fake-1", "2", "59", "👍", true);
+    esperar(&rx, |a| matches!(a, Aviso::Reacciones { id, .. } if id == "59"));
+    assert_eq!(mias(&nucleo), ["👍"]);
+    nucleo.reaccionar("fake-1", "2", "59", "👍", false);
+    esperar(&rx, |a| matches!(a, Aviso::Reacciones { id, .. } if id == "59"));
+    assert!(mias(&nucleo).is_empty());
+
     // Lo de otro no se edita: el módulo lo rechaza y llega el fallo.
     nucleo.editar("fake-1", "2", "58", FormattedText::plain("no"));
     let fallo = esperar(&rx, |a| matches!(a, Aviso::Fallo { .. }));

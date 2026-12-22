@@ -28,7 +28,8 @@
 //!   --pulsar ID           (con --abrir) pulsa el mensaje ID (reproduce la nota, abre el vídeo…)
 //!   --responder ID        (con --abrir) como «Responder» en el mensaje ID (con --enviar, lo envía)
 //!   --accion ID:QUE       (con --abrir) «editar» o «eliminar» en el mensaje ID; con --enviar, guarda
-//!                         la edición; con --borrar todos|mi, confirma el borrado
+//!                         la edición; con --borrar todos|mi, confirma el borrado; con
+//!                         --reaccion EMOJI (y «reaccionar»), elige esa reacción
 //!   --maximizar           (con --abrir) maximiza la conversación y la restaura, y dice su
 //!                         posición y tamaño en cada paso
 //!   --rueda N             (con --abrir) mueve la rueda del ratón N veces hacia arriba sobre la
@@ -107,6 +108,7 @@ struct Opciones {
     responder: Option<String>,
     accion: Option<String>,
     borrar: Option<String>,
+    reaccion: Option<String>,
     rueda: Option<u32>,
     maximizar: bool,
     captura: Option<PathBuf>,
@@ -137,6 +139,7 @@ fn opciones() -> Opciones {
         responder: None,
         accion: None,
         borrar: None,
+        reaccion: None,
         rueda: None,
         maximizar: false,
         captura: None,
@@ -168,6 +171,7 @@ fn opciones() -> Opciones {
             "--responder" => o.responder = args.next(),
             "--accion" => o.accion = args.next(),
             "--borrar" => o.borrar = args.next(),
+            "--reaccion" => o.reaccion = args.next(),
             "--rueda" => o.rueda = args.next().and_then(|n| n.parse().ok()),
             "--maximizar" => o.maximizar = true,
             "--captura" => o.captura = args.next().map(PathBuf::from),
@@ -525,7 +529,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let (captura, subir, enviar, espera) = (op.captura.clone(), op.subir, op.enviar.clone(), op.espera);
         let (alto, pulsar, adjuntar, simular) = (op.alto, op.pulsar.clone(), op.adjuntar.clone(), op.simular_grabacion);
         let (rueda, maximizar, responder) = (op.rueda, op.maximizar, op.responder.clone());
-        let (accion, borrar) = (op.accion.clone(), op.borrar.clone());
+        let (accion, borrar, reaccion) = (op.accion.clone(), op.borrar.clone(), op.reaccion.clone());
         let t = Timer::default();
         t.start(slint::TimerMode::SingleShot, Duration::from_millis(1500), move || {
             let Some(app) = debil.upgrade() else { return };
@@ -549,7 +553,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             if let Some((id, que)) = accion.as_deref().and_then(|a| a.split_once(':')) {
                 c.ventana.invoke_accion_mensaje(id.into(), que.into());
                 // Lo que sigue, cuando ha contestado el módulo.
-                let (v, enviar, borrar) = (c.ventana.as_weak(), enviar.clone(), borrar.clone());
+                let (v, enviar, borrar, reaccion) =
+                    (c.ventana.as_weak(), enviar.clone(), borrar.clone(), reaccion.clone());
                 Timer::single_shot(Duration::from_millis(700), move || {
                     let Some(v) = v.upgrade() else { return };
                     if let Some(texto) = &enviar {
@@ -557,6 +562,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                     }
                     if let Some(b) = &borrar {
                         v.invoke_borrar(b == "todos");
+                    }
+                    if let Some(r) = &reaccion {
+                        v.invoke_elegir_reaccion(r.as_str().into(), true);
                     }
                 });
             } else if let Some(texto) = &enviar {
@@ -748,6 +756,12 @@ impl App {
                             c.poner_permisos(chat);
                         }
                     }
+                }
+            }
+            Aviso::Reacciones { cuenta, chat, id } => {
+                let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
+                if let Some(c) = abierta {
+                    c.recargar(self, &id);
                 }
             }
             Aviso::Quitados { cuenta, chat, ids } => {
