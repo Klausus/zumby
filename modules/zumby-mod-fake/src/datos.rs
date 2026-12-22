@@ -9,8 +9,8 @@ use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use zumby_protocol::{
-    ChatKind, ChatMessage, ChatSummary, EntityKind, FormattedText, MediaFile, MessageContent, MessageStatus,
-    PresenceEvent, PresenceStatus, Reaction, TextEntity,
+    ChatKind, ChatMessage, ChatSummary, EntityKind, FormattedText, LinkPreview, MediaFile, MessageContent,
+    MessageStatus, PresenceEvent, PresenceStatus, Reaction, TextEntity,
 };
 
 pub const NOMBRE_PROPIO: &str = "Joan";
@@ -138,6 +138,43 @@ fn multimedia(n: u32) -> Option<MessageContent> {
         ..MediaFile::default()
     };
     Some(match 400 - n {
+        // Enlaces con la imagen en grande: YouTube (se ve en Zumby), TikTok (vertical) y una web.
+        13 => MessageContent::Text {
+            text: FormattedText::plain("Jajaja pues esto te va a gustar: https://youtu.be/M7lc1UVf-VE?t=30"),
+            preview: Some(Box::new(LinkPreview {
+                url: "https://youtu.be/M7lc1UVf-VE?t=30".into(),
+                site_name: Some("YouTube".into()),
+                title: Some("Así eran los messengers de 2005".into()),
+                description: Some("Un repaso a la mensajería de hace veinte años.".into()),
+                image: Some(imagen("video-miniatura.png", 1280, 720)),
+                large: true,
+                video: true,
+                duration: 728,
+            })),
+        },
+        12 => MessageContent::Text {
+            text: FormattedText::plain("https://www.tiktok.com/@zumby/video/1"),
+            preview: Some(Box::new(LinkPreview {
+                url: "https://www.tiktok.com/@zumby/video/1".into(),
+                site_name: Some("TikTok".into()),
+                title: Some("Zumbidos en la oficina".into()),
+                image: Some(imagen("foto.png", 576, 1024)),
+                large: true,
+                video: true,
+                ..LinkPreview::default()
+            })),
+        },
+        11 => MessageContent::Text {
+            text: FormattedText::plain("https://ejemplo.dev/noticia"),
+            preview: Some(Box::new(LinkPreview {
+                url: "https://ejemplo.dev/noticia".into(),
+                title: Some("Una noticia con un título bastante largo que no cabe en una sola línea de la tarjeta".into()),
+                description: Some("La descripción también es larga, para comprobar que se corta con puntos suspensivos y que la tarjeta no crece sin límite cuando la web manda un párrafo entero en sus metadatos, como hacen muchos periódicos.".into()),
+                image: Some(imagen("foto.png", 960, 540)),
+                large: true,
+                ..LinkPreview::default()
+            })),
+        },
         // Un sticker de vídeo (VP9 con transparencia), sin miniatura.
         10 => MessageContent::Sticker {
             file: f("sticker.webm", "video/webm", Some(512), Some(512)),
@@ -443,6 +480,36 @@ fn plantilla(n: usize) -> (bool, FormattedText) {
     (*propio, texto.clone())
 }
 
+/// El texto con la vista previa de su primer enlace, si lleva alguno. La imagen, solo con
+/// `--medios`.
+pub fn con_vista_previa(texto: FormattedText) -> MessageContent {
+    let url = texto.entities.iter().find_map(|e| match &e.kind {
+        EntityKind::TextUrl { url } => Some(url.clone()),
+        _ => None,
+    });
+    let url = url.or_else(|| texto.text.split_whitespace().find(|p| p.starts_with("http")).map(String::from));
+    let preview = url.map(|url| {
+        Box::new(LinkPreview {
+            url,
+            title: Some("Cómo construir un cliente de mensajería ligero".into()),
+            description: Some("Arquitectura por procesos, webviews y cómo mantener la memoria a raya.".into()),
+            image: MEDIOS.get().map(|_| imagen("foto.png", 960, 540)),
+            ..LinkPreview::default()
+        })
+    });
+    MessageContent::Text { text: texto, preview }
+}
+
+fn imagen(id: &str, ancho: u32, alto: u32) -> MediaFile {
+    MediaFile {
+        id: id.into(),
+        mime: Some("image/png".into()),
+        width: Some(ancho),
+        height: Some(alto),
+        ..MediaFile::default()
+    }
+}
+
 /// El mensaje número `n` (de 1 a total) del chat.
 fn mensaje(chat: &str, n: u32) -> ChatMessage {
     let &(_, _, tipo, _, participantes, total) = buscar(chat).expect("chat conocido");
@@ -471,7 +538,7 @@ fn mensaje(chat: &str, n: u32) -> ChatMessage {
         forwarded: false,
         status: propio.then_some(MessageStatus::Read),
         reactions: reacciones_de(chat, n),
-        content: (if chat == "1" { multimedia(n) } else { None }).unwrap_or(MessageContent::Text { text: texto }),
+        content: (if chat == "1" { multimedia(n) } else { None }).unwrap_or_else(|| con_vista_previa(texto)),
     }
 }
 

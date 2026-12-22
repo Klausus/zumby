@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tdlib_rs::{enums, functions, types};
@@ -393,7 +393,8 @@ fn capacidades() -> Capabilities {
         // 1: las animaciones llevan `animation` (17/12/2026).
         // 2: los propios llevan su estado (✓ y ✓✓).
         // 3: los mensajes llevan sus reacciones.
-        message_format: 3,
+        // 4: los mensajes de texto llevan la vista previa de su enlace.
+        message_format: 4,
         ..Capabilities::default()
     }
 }
@@ -951,12 +952,23 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
             };
             m.salida.evento(events::MESSAGE_REACTIONS, evento);
         }
+        // Cambia el contenido: una edición, pero también la vista previa de un enlace, que llega
+        // después de enviarlo. Que sea una edición lo dice `updateMessageEdited`.
         U::MessageContent(c) => {
             let evento = MessageEditedEvent {
                 chat_id: c.chat_id.to_string(),
                 message_id: c.message_id.to_string(),
-                content: convertir::contenido(&c.new_content),
-                edit_date: ahora(),
+                content: Some(convertir::contenido(&c.new_content)),
+                edit_date: None,
+            };
+            m.salida.evento(events::MESSAGE_EDITED, evento);
+        }
+        U::MessageEdited(e) if e.edit_date > 0 => {
+            let evento = MessageEditedEvent {
+                chat_id: e.chat_id.to_string(),
+                message_id: e.message_id.to_string(),
+                content: None,
+                edit_date: Some(i64::from(e.edit_date)),
             };
             m.salida.evento(events::MESSAGE_EDITED, evento);
         }
@@ -1282,10 +1294,6 @@ fn base64(bytes: &[u8]) -> String {
         }
     }
     texto
-}
-
-fn ahora() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@
 //!   descargada (nunca bytes, §3).
 
 use tdlib_rs::{enums, types};
-use zumby_protocol::{ChatMessage, EntityKind, FormattedText, MediaFile, MessageContent, TextEntity};
+use zumby_protocol::{ChatMessage, EntityKind, FormattedText, LinkPreview, MediaFile, MessageContent, TextEntity};
 
 /// Un mensaje de TDLib en el modelo común. `remitente` da el id y el nombre de quien lo envía.
 pub fn mensaje(
@@ -53,18 +53,14 @@ pub fn reacciones(info: Option<&types::MessageInteractionInfo>) -> Vec<zumby_pro
 pub fn contenido(c: &enums::MessageContent) -> MessageContent {
     use enums::MessageContent as C;
     match c {
-        C::MessageText(t) => MessageContent::Text { text: texto(&t.text) },
-        C::MessageAnimatedEmoji(e) => MessageContent::Text { text: FormattedText::plain(e.emoji.clone()) },
+        C::MessageText(t) => MessageContent::Text {
+            text: texto(&t.text),
+            preview: t.link_preview.as_ref().and_then(vista_previa_enlace).map(Box::new),
+        },
+        C::MessageAnimatedEmoji(e) => MessageContent::plain_text(FormattedText::plain(e.emoji.clone())),
         C::MessagePhoto(p) => {
             // Para el chat basta un tamaño de hasta 1280 px (los tamaños van de menor a mayor).
-            let tamano =
-                p.photo.sizes.iter().rev().find(|t| t.width.max(t.height) <= 1280).or_else(|| p.photo.sizes.first());
-            let file = tamano.map_or_else(MediaFile::default, |t| MediaFile {
-                width: positivo(t.width),
-                height: positivo(t.height),
-                mime: Some("image/jpeg".into()),
-                ..archivo(&t.photo)
-            });
+            let file = foto(&p.photo.sizes, 1280).unwrap_or_default();
             MessageContent::Photo { file, caption: texto(&p.caption) }
         }
         C::MessageVideo(v) => MessageContent::Video {
@@ -160,6 +156,77 @@ pub fn contenido(c: &enums::MessageContent) -> MessageContent {
     }
 }
 
+/// Una foto en el mayor de sus tamaños que no pase de `lado` píxeles (o el menor que haya).
+fn foto(tamanos: &[types::PhotoSize], lado: i32) -> Option<MediaFile> {
+    let t = tamanos.iter().rev().find(|t| t.width.max(t.height) <= lado).or_else(|| tamanos.first())?;
+    Some(MediaFile {
+        width: positivo(t.width),
+        height: positivo(t.height),
+        mime: Some("image/jpeg".into()),
+        ..archivo(&t.photo)
+    })
+}
+
+/// La imagen de una miniatura de vídeo o animación, con sus medidas.
+fn foto_de_miniatura(t: Option<&types::Thumbnail>) -> Option<MediaFile> {
+    let id = miniatura(t)?;
+    t.map(|t| MediaFile { id, width: positivo(t.width), height: positivo(t.height), ..archivo(&t.file) })
+}
+
+/// La vista previa de un enlace (la prepara el servidor de Telegram). `None` si no trae nada que
+/// enseñar además de la dirección, que ya está en el texto.
+fn vista_previa_enlace(p: &types::LinkPreview) -> Option<LinkPreview> {
+    use enums::LinkPreviewType as L;
+    // En grande ocupa hasta 320 px (el doble en pantallas de alta densidad).
+    let lado = if p.show_large_media { 800 } else { 320 };
+    let imagen = |f: &Option<types::Photo>| f.as_ref().and_then(|f| foto(&f.sizes, lado));
+    let perfil = |f: &Option<types::ChatPhoto>| f.as_ref().and_then(|f| foto(&f.sizes, 320));
+    let (image, video, segundos) = match &p.r#type {
+        L::Album(a) => match a.media.first() {
+            Some(enums::LinkPreviewAlbumMedia::Photo(f)) => (foto(&f.photo.sizes, lado), false, 0),
+            Some(enums::LinkPreviewAlbumMedia::Video(v)) => {
+                (foto_de_miniatura(v.video.thumbnail.as_ref()), true, v.video.duration)
+            }
+            None => (None, false, 0),
+        },
+        L::Animation(a) => (foto_de_miniatura(a.animation.thumbnail.as_ref()), false, 0),
+        L::App(a) => (foto(&a.photo.sizes, lado), false, 0),
+        L::Article(a) => (imagen(&a.photo), false, 0),
+        L::Photo(f) => (foto(&f.photo.sizes, lado), false, 0),
+        L::WebApp(w) => (imagen(&w.photo), false, 0),
+        L::StoryAlbum(a) => (imagen(&a.photo_icon), false, 0),
+        L::ChannelBoost(c) => (perfil(&c.photo), false, 0),
+        L::Chat(c) => (perfil(&c.photo), false, 0),
+        L::DirectMessagesChat(c) => (perfil(&c.photo), false, 0),
+        L::SupergroupBoost(c) => (perfil(&c.photo), false, 0),
+        L::User(u) => (perfil(&u.photo), false, 0),
+        L::VideoChat(c) => (perfil(&c.photo), false, 0),
+        L::EmbeddedAudioPlayer(e) => (imagen(&e.thumbnail), false, e.duration),
+        L::EmbeddedAnimationPlayer(e) => (imagen(&e.thumbnail), true, e.duration),
+        L::EmbeddedVideoPlayer(e) => (imagen(&e.thumbnail), true, e.duration),
+        L::ExternalVideo(e) => (None, true, e.duration),
+        L::Video(v) => {
+            (imagen(&v.cover).or_else(|| foto_de_miniatura(v.video.thumbnail.as_ref())), true, v.video.duration)
+        }
+        L::VideoNote(v) => (foto_de_miniatura(v.video_note.thumbnail.as_ref()), true, v.video_note.duration),
+        _ => (None, false, 0),
+    };
+    let (title, description) = (no_vacio(&p.title), no_vacio(&p.description.text));
+    if title.is_none() && description.is_none() && image.is_none() {
+        return None;
+    }
+    Some(LinkPreview {
+        url: p.url.clone(),
+        site_name: no_vacio(&p.site_name),
+        title,
+        description,
+        large: image.is_some() && (p.show_large_media || video),
+        image,
+        video,
+        duration: segundos.max(0) as u32,
+    })
+}
+
 /// Texto para lo que todavía no se dibuja (mensajes de servicio, encuestas…).
 fn descripcion(c: &enums::MessageContent) -> String {
     use enums::MessageContent as C;
@@ -189,7 +256,7 @@ pub fn vista_previa(c: &MessageContent) -> String {
         if texto.text.is_empty() { icono.to_string() } else { format!("{icono} {}", texto.text) }
     };
     match c {
-        MessageContent::Text { text } => text.text.clone(),
+        MessageContent::Text { text, .. } => text.text.clone(),
         MessageContent::Photo { caption, .. } => con("📷 Foto", caption),
         MessageContent::Video { caption, animation: true, .. } => con("GIF", caption),
         MessageContent::Video { caption, .. } => con("🎬 Vídeo", caption),
@@ -411,7 +478,7 @@ mod tests {
             "emoji": "📳",
             "animated_emoji": { "sticker_width": 0, "sticker_height": 0, "fitzpatrick_type": 0 }
         }));
-        assert_eq!(contenido(&c), MessageContent::Text { text: FormattedText::plain("📳") });
+        assert_eq!(contenido(&c), MessageContent::plain_text(FormattedText::plain("📳")));
     }
 
     #[test]

@@ -48,28 +48,60 @@ pub fn modo_por_defecto() -> ModoVideo {
     }
 }
 
-pub fn titulo(ruta: &Path) -> String {
-    zumby_web::Contenido::Video(ruta.to_path_buf()).titulo()
+/// Lo que se abre: un fichero descargado o un vídeo de YouTube.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Video {
+    Fichero(PathBuf),
+    YouTube { id: String, titulo: String },
+}
+
+impl Video {
+    pub fn titulo(&self) -> String {
+        match self {
+            Self::YouTube { titulo, .. } if !titulo.is_empty() => format!("YouTube · {titulo}"),
+            _ => self.contenido().titulo(),
+        }
+    }
+
+    fn contenido(&self) -> zumby_web::Contenido {
+        match self {
+            Self::Fichero(ruta) => zumby_web::Contenido::Video(ruta.clone()),
+            // Directa: dentro de un iframe da el error 153 (§5).
+            Self::YouTube { id, .. } => zumby_web::Contenido::YouTube { id: id.clone(), directa: true },
+        }
+    }
+}
+
+/// La página de un vídeo de YouTube, empezando en `desde`.
+fn url_youtube(id: &str, desde: f64) -> String {
+    let desde = desde.max(0.0) as u64;
+    let tiempo = if desde > 0 { format!("&t={desde}s") } else { String::new() };
+    format!("https://www.youtube.com/watch?v={id}{tiempo}")
 }
 
 /// Opción 2: ventana aparte (`zumby-web video <ruta> --desde S`). Si no está el visor, con la
 /// aplicación del sistema.
-pub fn abrir_ventana(ruta: &Path, desde: f64) {
+pub fn abrir_ventana(video: &Video, desde: f64) {
     let visor = crate::carpeta_binarios().join(if cfg!(windows) { "zumby-web.exe" } else { "zumby-web" });
     let resultado = if visor.exists() {
-        Command::new(&visor)
-            .arg("video")
-            .arg(ruta)
-            .args(["--desde", &format!("{desde:.1}")])
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        let mut orden = Command::new(&visor);
+        match video {
+            Video::Fichero(ruta) => orden.arg("video").arg(ruta),
+            Video::YouTube { id, .. } => orden.args(["youtube", id, "directa"]),
+        };
+        orden.args(["--desde", &format!("{desde:.1}")]).spawn().map(|_| ()).map_err(|e| e.to_string())
     } else {
         eprintln!("[zumby] no está {}: se abre con el sistema", visor.display());
-        crate::abrir_con_sistema(ruta)
+        match video {
+            Video::Fichero(ruta) => crate::abrir_con_sistema(ruta),
+            Video::YouTube { id, .. } => {
+                crate::abrir_enlace(&url_youtube(id, desde));
+                Ok(())
+            }
+        }
     };
     if let Err(e) = resultado {
-        eprintln!("[zumby] no se pudo abrir el vídeo {}: {e}", ruta.display());
+        eprintln!("[zumby] no se pudo abrir el vídeo {video:?}: {e}");
     }
 }
 
@@ -77,20 +109,26 @@ pub fn abrir_ventana(ruta: &Path, desde: f64) {
 #[derive(Default)]
 pub struct Integrado {
     webview: RefCell<Option<wry::WebView>>,
-    ruta: RefCell<Option<PathBuf>>,
+    video: RefCell<Option<Video>>,
     arranque: slint::Timer,
 }
 
 impl Integrado {
     /// Crea el webview como vista hija de la ventana, en el rectángulo `hueco` (lógico).
-    pub fn abrir(self: &Rc<Self>, ventana: &slint::Window, ruta: &Path, hueco: wry::Rect) -> Result<(), String> {
+    pub fn abrir(
+        self: &Rc<Self>,
+        ventana: &slint::Window,
+        video: &Video,
+        desde: f64,
+        hueco: wry::Rect,
+    ) -> Result<(), String> {
         self.cerrar();
-        let webview = zumby_web::preparar(&zumby_web::Contenido::Video(ruta.to_path_buf()), 0.0)
+        let webview = zumby_web::preparar(&video.contenido(), desde)
             .with_bounds(hueco)
             .build_as_child(&ventana.window_handle())
             .map_err(|e| e.to_string())?;
         *self.webview.borrow_mut() = Some(webview);
-        *self.ruta.borrow_mut() = Some(ruta.to_path_buf());
+        *self.video.borrow_mut() = Some(video.clone());
 
         // WebKit rechaza el play() de la propia página; el de la app sí vale (§5).
         let sonando = Arc::new(AtomicBool::new(false));
@@ -114,8 +152,8 @@ impl Integrado {
         Ok(())
     }
 
-    pub fn ruta(&self) -> Option<PathBuf> {
-        self.ruta.borrow().clone()
+    pub fn video(&self) -> Option<Video> {
+        self.video.borrow().clone()
     }
 
     /// Pregunta al vídeo por qué segundo va. La respuesta llega más tarde (quizá en otro hilo).
@@ -147,7 +185,7 @@ impl Integrado {
     pub fn cerrar(&self) {
         self.arranque.stop();
         self.webview.borrow_mut().take();
-        self.ruta.borrow_mut().take();
+        self.video.borrow_mut().take();
     }
 }
 
@@ -172,23 +210,31 @@ pub fn vlc() -> Option<PathBuf> {
 }
 
 /// Opción 3: VLC, empezando en el segundo `desde`.
-pub fn abrir_vlc(ruta: &Path, desde: f64) -> Result<(), String> {
+pub fn abrir_vlc(video: &Video, desde: f64) -> Result<(), String> {
     let vlc = vlc().ok_or("VLC no está instalado")?;
     // En macOS se lanza el ejecutable de dentro del .app: con `open -a` los argumentos
     // (como --start-time) se pierden si VLC ya estaba abierto.
     let ejecutable = if cfg!(target_os = "macos") { vlc.join("Contents/MacOS/VLC") } else { vlc };
-    Command::new(ejecutable)
-        .arg(format!("--start-time={desde:.1}"))
-        .arg(ruta)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    let mut orden = Command::new(ejecutable);
+    orden.arg(format!("--start-time={desde:.1}"));
+    match video {
+        Video::Fichero(ruta) => orden.arg(ruta),
+        // Depende del extractor de VLC, que a veces falla (§5).
+        Video::YouTube { id, .. } => orden.arg(url_youtube(id, 0.0)),
+    };
+    orden.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Opción 4: el navegador por defecto (no la aplicación asociada a .mp4, que sería un
 /// reproductor).
-pub fn abrir_navegador(ruta: &Path) -> Result<(), String> {
-    abrir_fichero_en_navegador(ruta).map(|_| ()).map_err(|e| e.to_string())
+pub fn abrir_navegador(video: &Video, desde: f64) -> Result<(), String> {
+    match video {
+        Video::Fichero(ruta) => abrir_fichero_en_navegador(ruta).map(|_| ()).map_err(|e| e.to_string()),
+        Video::YouTube { id, .. } => {
+            crate::abrir_enlace(&url_youtube(id, desde));
+            Ok(())
+        }
+    }
 }
 
 fn abrir_fichero_en_navegador(ruta: &Path) -> std::io::Result<Child> {

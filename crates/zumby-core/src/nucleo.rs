@@ -703,12 +703,12 @@ impl Nucleo {
                 let valor = viva.cuenta.llamar(methods::EDIT, json!(params)).await?;
                 let m: ChatMessage = serde_json::from_value(valor).map_err(ModuloError::from)?;
                 let fecha = m.edit_date.unwrap_or_else(ahora);
-                viva.almacen().editar_mensaje(&chat, &id, &m.content, fecha)?;
+                viva.almacen().editar_mensaje(&chat, &id, Some(&m.content), Some(fecha))?;
                 Ok::<_, NucleoError>(MessageEditedEvent {
                     chat_id: chat.clone(),
                     message_id: id.clone(),
-                    content: m.content,
-                    edit_date: fecha,
+                    content: Some(m.content),
+                    edit_date: Some(fecha),
                 })
             };
             match editar.await {
@@ -836,7 +836,12 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
         }
         events::MESSAGE_EDITED => {
             let evento: MessageEditedEvent = serde_json::from_value(params).map_err(json)?;
-            viva.almacen().editar_mensaje(&evento.chat_id, &evento.message_id, &evento.content, evento.edit_date)?;
+            viva.almacen().editar_mensaje(
+                &evento.chat_id,
+                &evento.message_id,
+                evento.content.as_ref(),
+                evento.edit_date,
+            )?;
             (interno.avisar)(Aviso::Editado { cuenta: cuenta.into(), evento });
         }
         events::MESSAGE_DELETED => {

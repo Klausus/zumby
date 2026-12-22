@@ -369,13 +369,20 @@ impl Almacen {
         &self,
         chat: &str,
         id: &str,
-        contenido: &MessageContent,
-        fecha_edicion: i64,
+        contenido: Option<&MessageContent>,
+        fecha_edicion: Option<i64>,
     ) -> Result<bool, AlmacenError> {
         let cambiados = self.db.execute(
-            "UPDATE mensajes SET contenido = ?3, texto = ?4, editado = ?5
+            "UPDATE mensajes SET contenido = coalesce(?3, contenido), texto = coalesce(?4, texto),
+                                 editado = coalesce(?5, editado)
              WHERE chat = ?1 AND id = ?2 AND NOT borrado",
-            params![chat, id, serde_json::to_string(contenido)?, contenido.text(), fecha_edicion],
+            params![
+                chat,
+                id,
+                contenido.map(serde_json::to_string).transpose()?,
+                contenido.map(MessageContent::text),
+                fecha_edicion
+            ],
         )?;
         Ok(cambiados > 0)
     }
@@ -731,7 +738,7 @@ mod tests {
             forwarded: false,
             status: None,
             reactions: Vec::new(),
-            content: MessageContent::Text { text: FormattedText { text: t.into(), entities: vec![] } },
+            content: MessageContent::plain_text(FormattedText { text: t.into(), entities: vec![] }),
         }
     }
 
@@ -956,8 +963,12 @@ mod tests {
     fn editar_y_borrar() {
         let mut a = Almacen::en_memoria().unwrap();
         a.guardar_mensaje(&texto("1", "x", 10, "con una errata")).unwrap();
-        let nuevo = MessageContent::Text { text: FormattedText { text: "sin errata".into(), entities: vec![] } };
-        assert!(a.editar_mensaje("1", "x", &nuevo, 20).unwrap());
+        let nuevo = MessageContent::plain_text(FormattedText { text: "sin errata".into(), entities: vec![] });
+        // Sin fecha (llega una vista previa) no queda como editado; con solo la fecha, el
+        // contenido no cambia.
+        assert!(a.editar_mensaje("1", "x", Some(&nuevo), None).unwrap());
+        assert_eq!(a.mensaje("1", "x").unwrap().unwrap().mensaje.edit_date, None);
+        assert!(a.editar_mensaje("1", "x", None, Some(20)).unwrap());
         let m = &a.historial("1", None, 1).unwrap()[0];
         assert_eq!((m.mensaje.content.text(), m.mensaje.edit_date), ("sin errata", Some(20)));
         assert_eq!(a.buscar("errata", 10).unwrap().len(), 1);
@@ -970,7 +981,7 @@ mod tests {
         // Ni aunque el módulo lo vuelva a mandar al sincronizar.
         a.guardar_mensaje(&texto("1", "x", 10, "sin errata")).unwrap();
         assert!(a.buscar("errata", 10).unwrap().is_empty());
-        assert!(!a.editar_mensaje("1", "no-existe", &nuevo, 20).unwrap());
+        assert!(!a.editar_mensaje("1", "no-existe", Some(&nuevo), Some(20)).unwrap());
     }
 
     #[test]

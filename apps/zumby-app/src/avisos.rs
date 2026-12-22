@@ -351,7 +351,7 @@ mod tests {
             forwarded: false,
             status: None,
             reactions: Vec::new(),
-            content: MessageContent::Text { text: FormattedText::plain(texto) },
+            content: MessageContent::plain_text(FormattedText::plain(texto)),
         }
     }
 

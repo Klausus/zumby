@@ -61,7 +61,7 @@ fn main() {
             forwarded: false,
             status: None,
             reactions: Vec::new(),
-            content: MessageContent::Text { text: FormattedText { text: texto, entities: vec![] } },
+            content: MessageContent::plain_text(FormattedText { text: texto, entities: vec![] }),
         })
         .unwrap();
     }
@@ -82,9 +82,7 @@ fn main() {
             forwarded: false,
             status: None,
             reactions: Vec::new(),
-            content: MessageContent::Text {
-                text: FormattedText { text: FRASES[i % FRASES.len()].into(), entities: vec![] },
-            },
+            content: MessageContent::plain_text(FormattedText::plain(FRASES[i % FRASES.len()])),
         })
         .collect();
     let inicio = Instant::now();

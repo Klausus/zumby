@@ -37,7 +37,7 @@ use zumby_protocol::{
     ReceiptEvent, Response, RpcError, SendTextParams, TypingEvent, events, methods,
 };
 use zumby_protocol::{ChatKind, DeleteParams, EditParams, MessageActions, MessageDeletedEvent, MessageRef};
-use zumby_protocol::{MessageReactionsEvent, ReactParams, Reaction};
+use zumby_protocol::{MessageEditedEvent, MessageReactionsEvent, ReactParams, Reaction};
 
 /// La salida es compartida: responden el bucle principal y los hilos que simulan al contacto.
 #[derive(Clone)]
@@ -320,7 +320,7 @@ fn atender(
                 return Err(RpcError::new(1000, "solo se editan los propios"));
             }
             match &mut m.content {
-                MessageContent::Text { text } => *text = p.text,
+                MessageContent::Text { text, .. } => *text = p.text,
                 MessageContent::Photo { caption, .. }
                 | MessageContent::Video { caption, .. }
                 | MessageContent::Document { caption, .. }
@@ -351,8 +351,23 @@ fn atender(
         }
         methods::SEND_TEXT => {
             let p: SendTextParams = parametros(params)?;
-            let mut enviado = mensaje_nuevo(&p.chat_id, None, MessageContent::Text { text: p.text.clone() });
+            let mut enviado = mensaje_nuevo(&p.chat_id, None, MessageContent::plain_text(p.text.clone()));
             enviado.reply_to = p.reply_to.clone();
+            // Como en Telegram, la vista previa de un enlace llega un poco después.
+            if let content @ MessageContent::Text { preview: Some(_), .. } = datos::con_vista_previa(p.text.clone()) {
+                recordar(&ChatMessage { content: content.clone(), ..enviado.clone() });
+                let evento = MessageEditedEvent {
+                    chat_id: p.chat_id.clone(),
+                    message_id: enviado.id.clone(),
+                    content: Some(content),
+                    edit_date: None,
+                };
+                let salida = salida.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(400));
+                    salida.evento(events::MESSAGE_EDITED, json!(evento));
+                });
+            }
             contestar(salida.clone(), p.chat_id, enviado.id.clone(), p.text.text);
             Ok(json!(enviado))
         }
@@ -486,7 +501,7 @@ fn contestar(salida: Salida, chat: String, enviado: String, recibido: String) {
             std::thread::sleep(Duration::from_millis(2500 + 1500 * i as u64));
             salida.evento(events::TYPING, json!(escribiendo(false)));
             let texto = datos::respuesta(&recibido);
-            let mensaje = mensaje_nuevo(&chat, Some((id, nombre)), MessageContent::Text { text: texto });
+            let mensaje = mensaje_nuevo(&chat, Some((id, nombre)), MessageContent::plain_text(texto));
             salida.evento(events::MESSAGE, json!(mensaje));
         });
     }
@@ -506,8 +521,7 @@ fn mensajes_espontaneos(salida: &Salida, cada: Duration) {
             let estado = PresenceStatus::Online { expires: Some(ahora() + 300) };
             salida.evento(events::PRESENCE, json!(PresenceEvent { chat_id: chat.into(), status: estado }));
         }
-        let mensaje =
-            mensaje_nuevo(chat, Some((id, nombre)), MessageContent::Text { text: FormattedText::plain(texto) });
+        let mensaje = mensaje_nuevo(chat, Some((id, nombre)), MessageContent::plain_text(FormattedText::plain(texto)));
         salida.evento(events::MESSAGE, json!(mensaje));
         if n % 3 == 2 && chat != "2" {
             let estado = if n.is_multiple_of(2) {

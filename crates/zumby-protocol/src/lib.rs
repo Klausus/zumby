@@ -348,6 +348,10 @@ impl MessageStatus {
 pub enum MessageContent {
     Text {
         text: FormattedText,
+        /// Vista previa de un enlace del texto. La hace quien envía o el servicio: Zumby no
+        /// visita la web.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview: Option<Box<LinkPreview>>,
     },
     Photo {
         file: MediaFile,
@@ -394,9 +398,7 @@ pub enum MessageContent {
         emoji: Option<String>,
     },
     /// Algo que el módulo no sabe convertir. `description` es un texto para mostrar.
-    Unsupported {
-        description: String,
-    },
+    Unsupported { description: String },
 }
 
 impl FormattedText {
@@ -406,11 +408,33 @@ impl FormattedText {
     }
 }
 
+/// Vista previa de un enlace: la tarjeta de debajo del texto.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LinkPreview {
+    pub url: String,
+    /// "YouTube", "GitHub"… (puede faltar).
+    pub site_name: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub image: Option<MediaFile>,
+    /// La imagen va en grande, encima del texto; si no, pequeña a un lado.
+    pub large: bool,
+    /// El enlace es un vídeo (`duration`, en segundos; 0 si no se sabe).
+    pub video: bool,
+    pub duration: u32,
+}
+
 impl MessageContent {
+    /// Un mensaje de texto sin vista previa.
+    pub fn plain_text(text: FormattedText) -> Self {
+        Self::Text { text, preview: None }
+    }
+
     /// El texto del mensaje o el pie de la multimedia (lo que se busca y se previsualiza).
     pub fn text(&self) -> &str {
         match self {
-            Self::Text { text } => &text.text,
+            Self::Text { text, .. } => &text.text,
             Self::Photo { caption, .. } | Self::Video { caption, .. } | Self::Document { caption, .. } => &caption.text,
             Self::Sticker { emoji, .. } => emoji.as_deref().unwrap_or(""),
             Self::Audio { title, caption, .. } => {
@@ -671,13 +695,16 @@ pub struct TypingEvent {
     pub typing: bool,
 }
 
-/// Evento `message_edited`.
+/// Evento `message_edited`: lo que falte no cambia. Sin `edit_date` no es una edición: ha
+/// cambiado el contenido por otra cosa (p. ej. ha llegado la vista previa de un enlace).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessageEditedEvent {
     pub chat_id: String,
     pub message_id: String,
-    pub content: MessageContent,
-    pub edit_date: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<MessageContent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_date: Option<i64>,
 }
 
 /// Evento `message_deleted`.

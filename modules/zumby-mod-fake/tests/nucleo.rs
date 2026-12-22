@@ -356,9 +356,17 @@ fn editar_y_borrar() {
 
     nucleo.editar("fake-1", "2", &mensaje.id, FormattedText::plain("Hola, Marc"));
     let Aviso::Editado { evento, .. } = esperar(&rx, |a| matches!(a, Aviso::Editado { .. })) else { unreachable!() };
-    assert_eq!(evento.content.text(), "Hola, Marc");
+    assert_eq!(evento.content.unwrap().text(), "Hola, Marc");
     let guardado = nucleo.mensaje("fake-1", "2", &mensaje.id).unwrap().unwrap();
     assert_eq!(guardado.mensaje.content.text(), "Hola, Marc");
+
+    // Un enlace: la vista previa llega después y no cuenta como edición.
+    nucleo.enviar_texto("fake-1", "2", FormattedText::plain("Mira https://ejemplo.dev/a"), None);
+    let Aviso::Editado { evento, .. } = esperar(&rx, |a| matches!(a, Aviso::Editado { .. })) else { unreachable!() };
+    let m = nucleo.mensaje("fake-1", "2", &evento.message_id).unwrap().unwrap().mensaje;
+    assert_eq!(m.edit_date, None);
+    let zumby_protocol::MessageContent::Text { preview: Some(p), .. } = m.content else { panic!("sin vista previa") };
+    assert_eq!(p.url, "https://ejemplo.dev/a");
 
     // Para todos: se queda como borrado. Solo para mí (uno de Marc): fuera de la base.
     nucleo.borrar("fake-1", "2", vec![mensaje.id.clone()], true);

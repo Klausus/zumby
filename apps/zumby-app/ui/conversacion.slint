@@ -25,6 +25,20 @@ export struct Reaccion {
     mia: bool,
 }
 
+// La tarjeta con la vista previa de un enlace. Su imagen va en los campos de la multimedia.
+export struct Previa {
+    hay: bool,
+    sitio: string,
+    titulo: string,
+    texto: string,
+    con-imagen: bool,
+    // La imagen, en grande encima del texto; si no, de 64×64 a la izquierda.
+    grande: bool,
+    video: bool,
+    // Se ve en Zumby (§5); lo demás se abre en el navegador.
+    youtube: bool,
+}
+
 export struct Mensaje {
     autor: string,
     color-autor: color,
@@ -69,6 +83,7 @@ export struct Mensaje {
     estado: int,
     // Borrado («Se eliminó este mensaje»): sin menú de responder, editar ni borrar.
     borrado: bool,
+    previa: Previa,
     reacciones: [Reaccion],
 }
 
@@ -211,6 +226,8 @@ export global Recursos {
 
 // Clic derecho sobre un vídeo: abrirlo de otra forma que la elegida en ajustes (§5).
 component MenuAbrir inherits ContextMenuArea {
+    // El mensaje es un texto (la tarjeta de un enlace): no hay pie que editar.
+    in property <bool> es-texto;
     in property <bool> puede-responder;
     in property <bool> puede-editar;
     in property <bool> puede-eliminar;
@@ -232,7 +249,7 @@ component MenuAbrir inherits ContextMenuArea {
         }
 
         if root.puede-editar: MenuItem {
-            title: "Editar el pie";
+            title: root.es-texto ? "Editar" : "Editar el pie";
             activated => {
                 root.accion("editar");
             }
@@ -595,6 +612,132 @@ component Documento inherits Rectangle {
     }
 }
 
+// Vista previa de un enlace, debajo del texto (docs/mockup/EnlacesStickers.dc.html).
+component TarjetaEnlace inherits Rectangle {
+    in property <Mensaje> mensaje;
+    in property <bool> puede-responder;
+    in property <bool> puede-editar;
+    in property <bool> puede-eliminar;
+    callback accion(string);
+    callback abrir();
+    callback abrir-como(string);
+    property <Previa> previa: root.mensaje.previa;
+    // En grande, el ancho de la imagen (las verticales dejan sitio para el texto).
+    width: root.previa.grande ? max(root.mensaje.ancho-medio, 240px) : 380px;
+    height: contenido.preferred-height;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: zona.has-hover ? #a9c4e6 : #d5e1ef;
+    background: zona.has-hover ? #eef5fd : #f6f9fd;
+    clip: true;
+
+    contenido := VerticalLayout {
+        if root.previa.grande: Rectangle {
+            height: root.mensaje.alto-medio;
+            background: root.previa.video ? #1b2633 : #e9eef5;
+            clip: true;
+            if root.mensaje.hay-imagen: Image {
+                width: root.mensaje.ancho-medio;
+                height: root.mensaje.alto-medio;
+                source: root.mensaje.imagen;
+                image-fit: cover;
+            }
+            if root.previa.video: BotonPlay {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                encima: zona.has-hover;
+            }
+            if root.mensaje.duracion != "": Rectangle {
+                x: parent.width - self.width - 6px;
+                y: parent.height - self.height - 6px;
+                width: tiempo.preferred-width + 10px;
+                height: 18px;
+                border-radius: 4px;
+                background: #000000b0;
+                tiempo := Text {
+                    text: root.mensaje.duracion;
+                    color: #ffffff;
+                    font-size: 11px;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            padding: 8px;
+            spacing: 10px;
+            if root.previa.con-imagen && !root.previa.grande: VerticalLayout {
+                alignment: start;
+                Rectangle {
+                    width: 64px;
+                    height: 64px;
+                    border-radius: 4px;
+                    clip: true;
+                    background: #e1e9f3;
+                    if root.mensaje.hay-imagen: Image {
+                        width: 64px;
+                        height: 64px;
+                        source: root.mensaje.imagen;
+                        image-fit: cover;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: start;
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.previa.sitio;
+                    color: Estilo.secundario-2;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+
+                if root.previa.titulo != "": Text {
+                    text: root.previa.titulo;
+                    color: Estilo.titulo;
+                    font-size: 12px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    // Dos líneas como mucho.
+                    max-height: 32px;
+                }
+
+                if root.previa.texto != "": Text {
+                    text: root.previa.texto;
+                    color: Estilo.secundario;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    // Tres líneas como mucho.
+                    max-height: 44px;
+                }
+            }
+        }
+    }
+
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.abrir();
+        }
+    }
+
+    if root.previa.youtube: MenuAbrir {
+        es-texto: true;
+        puede-responder: root.puede-responder;
+        puede-editar: root.puede-editar;
+        puede-eliminar: root.puede-eliminar;
+        abrir(modo) => {
+            root.abrir-como(modo);
+        }
+        accion(a) => {
+            root.accion(a);
+        }
+    }
+}
+
 // Una reacción debajo de un mensaje: el emoji y cuántos; la tuya, resaltada.
 component FichaReaccion inherits Rectangle {
     in property <Reaccion> reaccion;
@@ -755,7 +898,7 @@ component FilaMensaje inherits Rectangle {
             }
 
             if root.puede-editar: MenuItem {
-                title: "Editar el pie";
+                title: root.mensaje.tipo == TipoMensaje.texto ? "Editar" : "Editar el pie";
                 activated => {
                     root.accion(root.mensaje.id, "editar");
                 }
@@ -850,6 +993,28 @@ component FilaMensaje inherits Rectangle {
                 }
                 accion(a) => {
                     root.accion(root.mensaje.id, a);
+                }
+            }
+
+            if root.mensaje.previa.hay: HorizontalLayout {
+                padding-left: 12px;
+                padding-top: 3px;
+                padding-bottom: 1px;
+                alignment: start;
+                TarjetaEnlace {
+                    mensaje: root.mensaje;
+                    puede-responder: root.puede-responder;
+                    puede-editar: root.puede-editar;
+                    puede-eliminar: root.puede-eliminar;
+                    accion(a) => {
+                        root.accion(root.mensaje.id, a);
+                    }
+                    abrir => {
+                        root.abrir-medio(root.mensaje.id);
+                    }
+                    abrir-como(modo) => {
+                        root.abrir-como(root.mensaje.id, modo);
+                    }
                 }
             }
 

@@ -37,6 +37,7 @@ pub const ARRANQUE: Duration = Duration::from_secs(10);
 /// Máximo que se devuelve en una respuesta parcial (Range) del vídeo.
 const TROZO_MAXIMO: u64 = 4 * 1024 * 1024;
 
+#[derive(Clone, Debug)]
 pub enum Contenido {
     Video(PathBuf),
     YouTube { id: String, directa: bool },

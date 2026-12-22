@@ -24,18 +24,21 @@ use slint::{
 };
 use zumby_core::almacen::MensajeGuardado;
 use zumby_core::protocolo::{
-    ChatInfo, ChatKind, ChatMessage, ChatSummary, Encryption, EntityKind, FormattedText, MediaFile, MessageActions,
-    MessageContent, MessageStatus, PresenceStatus, TypingEvent,
+    ChatInfo, ChatKind, ChatMessage, ChatSummary, Encryption, EntityKind, FormattedText, LinkPreview, MediaFile,
+    MessageActions, MessageContent, MessageStatus, PresenceStatus, TypingEvent,
 };
 use zumby_core::zumbido::es_zumbido;
 
 use crate::sonidos::Evento;
 
 use crate::animacion;
+use crate::enlaces;
 use crate::markdown::a_markdown;
 use crate::medios::{Decodificada, Peticion};
-use crate::video::{self, ModoVideo};
-use crate::{App, Dudosa, InfoParticipante, Mensaje, Reaccion, Recursos, TipoMensaje, VentanaConversacion, corrector};
+use crate::video::{self, ModoVideo, Video};
+use crate::{
+    App, Dudosa, InfoParticipante, Mensaje, Previa, Reaccion, Recursos, TipoMensaje, VentanaConversacion, corrector,
+};
 
 /// Mensajes por página de historial.
 const PAGINA: u32 = 50;
@@ -82,6 +85,8 @@ struct InfoFila {
     /// Línea de sistema (zumbido): la fila siguiente lleva cabecera.
     sistema: bool,
     medio: Option<Medio>,
+    /// La vista previa de un enlace: su dirección y su título.
+    enlace: Option<(String, String)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -93,6 +98,8 @@ enum TipoMedio {
     Video,
     Voz,
     Documento,
+    /// La imagen de la vista previa de un enlace.
+    Enlace,
 }
 
 /// Un fichero del servicio: su id y, si ya está en disco, la ruta.
@@ -460,17 +467,17 @@ impl Conversacion {
             let con = con.clone();
             move |modo, segundo| {
                 con(&|c, _| {
-                    let Some(ruta) = c.video.ruta() else { return };
+                    let Some(video) = c.video.video() else { return };
                     c.cerrar_video();
                     let segundo = f64::from(segundo);
                     if modo == "vlc"
-                        && let Err(e) = video::abrir_vlc(&ruta, segundo)
+                        && let Err(e) = video::abrir_vlc(&video, segundo)
                     {
                         eprintln!("[zumby] no se pudo abrir con VLC ({e}); se abre en ventana aparte");
                     } else if modo == "vlc" {
                         return;
                     }
-                    video::abrir_ventana(&ruta, segundo);
+                    video::abrir_ventana(&video, segundo);
                 })
             }
         });
@@ -740,9 +747,31 @@ impl Conversacion {
             }
             return;
         };
-        let (fila, info) = self.fila(app, &guardado, anterior.as_ref());
+        // Una vista previa nueva (llega después de enviar el enlace) o con otra imagen: la fila ya
+        // está creada, así que la imagen se pide aquí.
+        let imagen_de = |f: &InfoFila| {
+            f.medio
+                .as_ref()
+                .filter(|m| m.tipo == TipoMedio::Enlace)
+                .and_then(|m| m.imagen.as_ref())
+                .map(|i| i.id.clone())
+        };
+        let (mut fila, info) = self.fila(app, &guardado, anterior.as_ref());
+        let nueva = imagen_de(&info);
+        let cambia = nueva.is_some() && nueva != self.filas.borrow().get(i).and_then(imagen_de);
+        if cambia {
+            self.imagenes.borrow_mut().remove(id);
+            self.pedidas.borrow_mut().remove(id);
+            self.memoria_imagenes.borrow_mut().retain(|(i, _)| i != id);
+            fila.imagen = Image::default();
+            fila.hay_imagen = false;
+            fila.necesita_medio = true;
+        }
         self.modelo.set_row_data(i, fila);
         self.filas.borrow_mut()[i] = info;
+        if cambia {
+            self.necesita_medio(app, id);
+        }
     }
 
     /// La ventana está activa (no hace falta avisar de sus mensajes).
@@ -917,7 +946,7 @@ impl Conversacion {
         let borrador = v.get_borrador().to_string();
         // El cuadro de escribir no tiene formato: al guardar, el texto va sin él.
         let con_formato = match &g.mensaje.content {
-            MessageContent::Text { text } => text.entities.iter().any(|e| !matches!(e.kind, EntityKind::Mention)),
+            MessageContent::Text { text, .. } => text.entities.iter().any(|e| !matches!(e.kind, EntityKind::Mention)),
             _ => false,
         };
         // TODO(i18n): con Fluent (§9).
@@ -1209,8 +1238,10 @@ impl Conversacion {
             fecha: m.date,
             sistema: zumbido,
             medio: None,
+            enlace: None,
         };
         let mut multimedia = Multimedia::default();
+        let mut previa = Previa::default();
 
         // TODO(i18n): las líneas se traducirán con Fluent (§9).
         let (tipo, cuerpo, solo_emojis) = if g.borrado {
@@ -1225,7 +1256,11 @@ impl Conversacion {
             (TipoMensaje::Sistema, StyledText::from_plain_text(&linea), false)
         } else {
             match &m.content {
-                MessageContent::Text { text } => {
+                MessageContent::Text { text, preview } => {
+                    if let Some(p) = preview {
+                        (previa, info.medio, multimedia) = vista_previa(p);
+                        info.enlace = Some((p.url.clone(), previa.titulo.to_string()));
+                    }
                     // Los arreglos de texto van tras el markdown: no deben mover los desplazamientos
                     // de las entidades.
                     let md = crate::texto::para_mostrar(&a_markdown(text));
@@ -1293,6 +1328,7 @@ impl Conversacion {
             respuesta_color: Color::from_argb_encoded(0xff00_0000 | respuesta_color),
             estado: if m.outgoing && !g.borrado { m.status.map_or(0, |e| e.numero() as i32) } else { 0 },
             borrado: g.borrado,
+            previa,
             reacciones: ModelRc::new(VecModel::from(
                 m.reactions
                     .iter()
@@ -1570,6 +1606,19 @@ impl Conversacion {
 
     /// Abre el fichero del mensaje; si es un vídeo, de la forma `modo` (o la de los ajustes).
     fn abrir_medio_como(&self, app: &App, id: &str, modo: Option<ModoVideo>) {
+        // La tarjeta de un enlace: YouTube se ve en Zumby; lo demás, en el navegador.
+        let enlace = self.filas.borrow().iter().find(|f| f.id == id).and_then(|f| f.enlace.clone());
+        if let Some((url, titulo)) = enlace {
+            match enlaces::youtube(&url) {
+                Some(yt) => self.abrir_video(
+                    &Video::YouTube { id: yt.id, titulo },
+                    f64::from(yt.desde),
+                    modo.unwrap_or_else(video::modo_por_defecto),
+                ),
+                None => crate::abrir_enlace(&url),
+            }
+            return;
+        }
         let Some(medio) = self.medio(id) else { return };
         match medio.tipo {
             // Pulsar un sticker o una animación la vuelve a animar (§5); con el menú del clic
@@ -1633,47 +1682,47 @@ impl Conversacion {
             m.tipo == TipoMedio::Video || (m.tipo == TipoMedio::Animacion && crate::fotograma::es_video(ruta))
         });
         if video {
-            self.abrir_video(ruta, modo.unwrap_or_else(video::modo_por_defecto));
+            self.abrir_video(&Video::Fichero(ruta.to_path_buf()), 0.0, modo.unwrap_or_else(video::modo_por_defecto));
         } else if let Err(e) = crate::abrir_con_sistema(ruta) {
             eprintln!("[zumby] no se pudo abrir {}: {e}", ruta.display());
         }
     }
 
-    fn abrir_video(&self, ruta: &Path, modo: ModoVideo) {
+    fn abrir_video(&self, video: &Video, desde: f64, modo: ModoVideo) {
         let modo = if cfg!(target_os = "linux") && modo == ModoVideo::Integrado { ModoVideo::Ventana } else { modo };
         let error = match modo {
             // Linux: las vistas hijas de WebKitGTK solo van en X11 y necesitan el bucle de GTK.
             ModoVideo::Ventana => {
-                video::abrir_ventana(ruta, 0.0);
+                video::abrir_ventana(video, desde);
                 None
             }
             ModoVideo::Integrado => {
                 let v = &self.ventana;
-                v.set_titulo_video(video::titulo(ruta).into());
+                v.set_titulo_video(crate::texto::una_linea(&video.titulo()).into());
                 if !v.get_video_integrado() {
                     v.set_video_integrado(true);
                     ensanchar(v, ANCHO_PANEL_VIDEO);
                 }
                 // Se crea cuando Slint ya ha dispuesto el panel (su hueco tiene medidas).
-                let (debil, integrado, ruta) = (v.as_weak(), self.video.clone(), ruta.to_path_buf());
+                let (debil, integrado, video) = (v.as_weak(), self.video.clone(), video.clone());
                 Timer::single_shot(Duration::from_millis(50), move || {
                     let Some(v) = debil.upgrade() else { return };
-                    if let Err(e) = integrado.abrir(v.window(), &ruta, hueco_video(&v)) {
+                    if let Err(e) = integrado.abrir(v.window(), &video, desde, hueco_video(&v)) {
                         eprintln!("[zumby] no se pudo meter el vídeo en el chat ({e}); se abre en ventana aparte");
                         integrado.cerrar();
                         v.set_video_integrado(false);
                         ensanchar(&v, -ANCHO_PANEL_VIDEO);
-                        video::abrir_ventana(&ruta, 0.0);
+                        video::abrir_ventana(&video, desde);
                     }
                 });
                 None
             }
-            ModoVideo::Vlc => video::abrir_vlc(ruta, 0.0).err(),
-            ModoVideo::Navegador => video::abrir_navegador(ruta).err(),
+            ModoVideo::Vlc => video::abrir_vlc(video, desde).err(),
+            ModoVideo::Navegador => video::abrir_navegador(video, desde).err(),
         };
         if let Some(e) = error {
             eprintln!("[zumby] no se pudo abrir el vídeo con {modo:?} ({e}); se abre en ventana aparte");
-            video::abrir_ventana(ruta, 0.0);
+            video::abrir_ventana(video, desde);
         }
     }
 
@@ -2150,6 +2199,62 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
     (tipo, medio, datos)
 }
 
+/// La tarjeta de un enlace, su imagen (si la hay) y el hueco para ella.
+fn vista_previa(p: &LinkPreview) -> (Previa, Option<Medio>, Multimedia) {
+    let corta = |t: &Option<String>, maximo: usize| -> String {
+        let t = crate::texto::una_linea(t.as_deref().unwrap_or(""));
+        if t.chars().count() > maximo { t.chars().take(maximo).chain(['…']).collect() } else { t }
+    };
+    let youtube = enlaces::youtube(&p.url).is_some();
+    let mut sitio = corta(&p.site_name, 60);
+    if sitio.is_empty() {
+        sitio = enlaces::dominio(&p.url).to_string();
+    }
+    // TODO(i18n): con Fluent (§9).
+    if youtube {
+        sitio.push_str(" · se carga al pulsar");
+    } else if p.video {
+        sitio.push_str(" · se abre en el navegador");
+    }
+    let mut datos = Multimedia::default();
+    if p.duration > 0 {
+        datos.duracion = duracion(p.duration);
+    }
+    let grande = p.large && p.image.is_some();
+    let medio = p.image.as_ref().map(|f| {
+        (datos.ancho, datos.alto) = if grande {
+            encajar(f, 320.0, 260.0, (320.0, 180.0))
+        } else {
+            // El hueco es de 64×64 y la imagen lo llena: 64 px es su lado corto.
+            let proporcion = match (f.width, f.height) {
+                (Some(a), Some(b)) if a > 0 && b > 0 => (a as f32 / b as f32).clamp(1.0 / 3.0, 3.0),
+                _ => 16.0 / 9.0,
+            };
+            (64.0 * proporcion.max(1.0), 64.0 / proporcion.min(1.0))
+        };
+        let fichero = Fichero { id: f.id.clone(), ruta: f.path.as_ref().map(PathBuf::from) };
+        Medio {
+            tipo: TipoMedio::Enlace,
+            imagen: Some(fichero.clone()),
+            animacion: None,
+            fichero,
+            alternativo: String::new(),
+            segundos: 0,
+        }
+    });
+    let previa = Previa {
+        hay: true,
+        sitio: sitio.into(),
+        titulo: corta(&p.title, 160).into(),
+        texto: corta(&p.description, 240).into(),
+        con_imagen: medio.is_some(),
+        grande,
+        video: p.video || youtube,
+        youtube,
+    };
+    (previa, medio, datos)
+}
+
 /// Tamaño del hueco: las medidas del fichero encajadas en `max_ancho`×`max_alto` (o `defecto`
 /// si no se conocen).
 fn encajar(f: &MediaFile, max_ancho: f32, max_alto: f32, defecto: (f32, f32)) -> (f32, f32) {
@@ -2216,7 +2321,7 @@ pub fn descripcion(contenido: &MessageContent) -> String {
         MessageContent::Document { .. } => ("📄", "Documento"),
         MessageContent::Sticker { .. } => ("🏷️", "Sticker"),
         MessageContent::Unsupported { description } => return format!("Mensaje no compatible: {description}"),
-        MessageContent::Text { text } => return text.text.clone(),
+        MessageContent::Text { text, .. } => return text.text.clone(),
     };
     let pie = contenido.text();
     if pie.is_empty() { format!("{icono} {nombre}") } else { format!("{icono} {nombre}: {pie}") }
@@ -2280,6 +2385,40 @@ mod tests {
     }
 
     #[test]
+    fn vistas_previas_de_enlaces() {
+        let imagen = |w, h| Some(MediaFile { width: Some(w), height: Some(h), ..MediaFile::default() });
+        let p = LinkPreview {
+            url: "https://www.ejemplo.dev/a".into(),
+            title: Some("Un\ntítulo".into()),
+            description: Some("x".repeat(500)),
+            image: imagen(1280, 640),
+            ..LinkPreview::default()
+        };
+        // Pequeña: el lado corto llena los 64 px.
+        let (v, medio, datos) = vista_previa(&p);
+        assert_eq!((v.sitio.as_str(), v.titulo.as_str()), ("ejemplo.dev", "Un título"));
+        assert_eq!(v.texto.chars().count(), 241);
+        assert!(!v.grande && !v.video && medio.is_some());
+        assert_eq!((datos.ancho, datos.alto), (128.0, 64.0));
+
+        let yt = LinkPreview {
+            url: "https://youtu.be/M7lc1UVf-VE".into(),
+            site_name: Some("YouTube".into()),
+            large: true,
+            duration: 728,
+            ..p.clone()
+        };
+        let (v, _, datos) = vista_previa(&yt);
+        assert!(v.youtube && v.video && v.grande);
+        assert_eq!((v.sitio.as_str(), datos.duracion.as_str()), ("YouTube · se carga al pulsar", "12:08"));
+        assert_eq!((datos.ancho, datos.alto), (320.0, 160.0));
+
+        // Sin imagen no puede ir en grande.
+        let (v, medio, _) = vista_previa(&LinkPreview { image: None, ..yt });
+        assert!(!v.grande && !v.con_imagen && medio.is_none());
+    }
+
+    #[test]
     fn dias_escritores_y_participantes() {
         let hoy = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
         let a_las =
@@ -2332,6 +2471,7 @@ mod tests {
             fecha,
             sistema: false,
             medio: None,
+            enlace: None,
         };
         assert!(lleva_cabecera(None, &fila("ana", 0)));
         assert!(!lleva_cabecera(Some(&fila("ana", 0)), &fila("ana", 60)));
