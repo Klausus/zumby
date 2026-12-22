@@ -1,0 +1,183 @@
+// Selector de emojis, encima del cuadro de escribir (`src/emojis.rs`).
+
+import { ListView, LineEdit } from "std-widgets.slint";
+import { Estilo } from "comunes.slint";
+
+export struct EmojiVisto {
+    emoji: string,
+    // Cómo se dibuja (con U+FE0F si le hace falta).
+    ver: string,
+    nombre: string,
+}
+
+export struct FilaEmojis {
+    emojis: [EmojiVisto],
+}
+
+component Pestana inherits Rectangle {
+    in property <string> texto;
+    in property <bool> activa;
+    callback clicked();
+    width: 33px;
+    height: 30px;
+    border-radius: 4px;
+    background: root.activa ? #d3e3f8 : zona.has-hover ? #eef3f9 : transparent;
+    Text {
+        text: root.texto;
+        font-size: 16px;
+    }
+
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component SelectorEmojis inherits Rectangle {
+    in property <[FilaEmojis]> filas;
+    in-out property <string> busqueda;
+    // -1: recientes.
+    in-out property <int> categoria;
+    in property <int> tono;
+    property <string> nombre;
+    callback cambia();
+    callback elegido(string);
+    callback elegir-tono(int);
+    callback cerrar();
+
+    public function enfocar() {
+        campo.focus();
+    }
+
+    width: 352px;
+    height: 316px;
+    background: #ffffff;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Estilo.borde-ventana;
+    drop-shadow-blur: 14px;
+    drop-shadow-offset-y: 3px;
+    drop-shadow-color: #00000040;
+    // Para que los clics dentro no cierren.
+    TouchArea { }
+
+    VerticalLayout {
+        padding: 8px;
+        spacing: 6px;
+        campo := LineEdit {
+            placeholder-text: "Buscar emojis: corazón, risa, España…";
+            text <=> root.busqueda;
+            edited => {
+                lista.content-y = 0;
+                root.cambia();
+            }
+            accepted => {
+                if (root.filas.length > 0) {
+                    root.elegido(root.filas[0].emojis[0].emoji);
+                }
+            }
+            key-pressed(e) => {
+                if (e.text == Key.Escape) {
+                    root.cerrar();
+                    return accept;
+                }
+                reject
+            }
+        }
+
+        HorizontalLayout {
+            alignment: space-between;
+            for p in [
+                { t: "🕘", c: -1 },
+                { t: "😀", c: 0 },
+                { t: "👋", c: 1 },
+                { t: "🐻", c: 2 },
+                { t: "🍔", c: 3 },
+                { t: "🚗", c: 4 },
+                { t: "⚽", c: 5 },
+                { t: "💡", c: 6 },
+                { t: "🔣", c: 7 },
+                { t: "🏁", c: 8 },
+            ]: Pestana {
+                texto: p.t;
+                activa: root.busqueda == "" && root.categoria == p.c;
+                clicked => {
+                    root.busqueda = "";
+                    root.categoria = p.c;
+                    lista.content-y = 0;
+                    root.cambia();
+                }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            lista := ListView {
+                for f in root.filas: HorizontalLayout {
+                    height: 36px;
+                    alignment: start;
+                    for e in f.emojis: Rectangle {
+                        width: 36px;
+                        border-radius: 5px;
+                        background: zona-emoji.has-hover ? #dbe9fb : transparent;
+                        Text {
+                            text: e.ver;
+                            font-family: Estilo.fuente-emojis;
+                            font-size: 22px;
+                        }
+
+                        zona-emoji := TouchArea {
+                            mouse-cursor: pointer;
+                            changed has-hover => {
+                                if (self.has-hover) {
+                                    root.nombre = e.nombre;
+                                }
+                            }
+                            clicked => {
+                                root.elegido(e.emoji);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.filas.length == 0: Text {
+                text: root.busqueda != "" ? "Ningún emoji con «" + root.busqueda + "»" : "Aquí saldrán los que uses";
+                color: Estilo.secundario-2;
+                font-size: 12px;
+            }
+        }
+
+        HorizontalLayout {
+            height: 22px;
+            Text {
+                text: root.nombre;
+                color: Estilo.secundario;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+
+            // Tono de piel de las manos y las personas.
+            for mano[i] in ["✋", "✋🏻", "✋🏼", "✋🏽", "✋🏾", "✋🏿"]: Rectangle {
+                width: 22px;
+                border-radius: 4px;
+                background: root.tono == i ? #d3e3f8 : zona-tono.has-hover ? #eef3f9 : transparent;
+                Text {
+                    text: mano;
+                    font-size: 13px;
+                }
+
+                zona-tono := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.elegir-tono(i);
+                    }
+                }
+            }
+        }
+    }
+}

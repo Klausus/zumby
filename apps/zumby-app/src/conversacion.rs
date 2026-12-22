@@ -527,7 +527,7 @@ impl Conversacion {
                         return;
                     }
                     let respuesta = c.tomar_respuesta();
-                    app.nucleo.enviar_texto(&c.cuenta, &c.chat, crate::formato::leer(&texto), respuesta);
+                    app.nucleo.enviar_texto(&c.cuenta, &c.chat, crate::emoticonos::enviar(&texto), respuesta);
                     c.ventana.set_borrador(SharedString::new());
                     c.ventana.set_dudosas(ModelRc::default());
                 })
@@ -560,6 +560,7 @@ impl Conversacion {
                 })
             }
         });
+        self.conectar_emojis();
         v.on_mostrar_barra_formato({
             let con = con.clone();
             move |ver| con(&|_, app| app.marcar_ajuste("barra_formato", ver))
@@ -1009,9 +1010,17 @@ impl Conversacion {
             return;
         }
         if texto != original.trim() {
-            app.nucleo.editar(&self.cuenta, &self.chat, &id, crate::formato::leer(texto));
+            app.nucleo.editar(&self.cuenta, &self.chat, &id, crate::emoticonos::enviar(texto));
         }
         self.cancelar_edicion();
+    }
+
+    /// Vuelve a crear todas las filas (ha cambiado cómo se muestran los emoticonos).
+    pub fn recargar_todo(&self, app: &App) {
+        let ids: Vec<String> = self.filas.borrow().iter().map(|f| f.id.clone()).collect();
+        for id in ids {
+            self.recargar(app, &id);
+        }
     }
 
     /// Mensajes borrados solo para ti: fuera de la lista.
@@ -1048,7 +1057,7 @@ impl Conversacion {
         } else {
             descripcion(&m.content)
         };
-        let texto: String = crate::texto::para_mostrar(&crate::texto::una_linea(&texto)).chars().take(150).collect();
+        let texto: String = crate::texto::vista_previa(&texto).chars().take(150).collect();
         (autor, texto, self.color_de(m))
     }
 
@@ -1372,6 +1381,7 @@ impl Conversacion {
                     }
                     // Los arreglos de texto van tras el markdown: no deben mover los desplazamientos
                     // de las entidades.
+                    let text = &crate::emoticonos::mostrar(text);
                     let md = crate::texto::para_mostrar(&a_markdown(text));
                     let cuerpo = StyledText::from_markdown(&md).unwrap_or_else(|e| {
                         eprintln!("[zumby] markdown no válido ({e}): {md}");
@@ -2170,6 +2180,7 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
     };
     let pie = |t: &FormattedText| {
         (!t.text.trim().is_empty()).then(|| {
+            let t = &crate::emoticonos::mostrar(t);
             let md = crate::texto::para_mostrar(&a_markdown(t));
             StyledText::from_markdown(&md).unwrap_or_else(|_| StyledText::from_plain_text(&t.text))
         })

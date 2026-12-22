@@ -33,6 +33,7 @@
 //!                         --reaccion EMOJI (y «reaccionar»), elige esa reacción
 //!   --formato TIPO        (con --abrir) escribe un texto, selecciona una palabra y pulsa ese botón
 //!                         de la barra de formato («negrita», «enlace»…)
+//!   --emojis TEXTO        (con --abrir) abre el selector de emojis y busca TEXTO («», sin buscar)
 //!   --maximizar           (con --abrir) maximiza la conversación y la restaura, y dice su
 //!                         posición y tamaño en cada paso
 //!   --rueda N             (con --abrir) mueve la rueda del ratón N veces hacia arriba sobre la
@@ -59,6 +60,8 @@ mod avisos;
 mod conversacion;
 mod corrector;
 mod cuentas;
+mod emojis;
+mod emoticonos;
 mod enlaces;
 mod enviar;
 mod formato;
@@ -113,6 +116,7 @@ struct Opciones {
     responder: Option<String>,
     accion: Option<String>,
     formato: Option<String>,
+    emojis: Option<String>,
     borrar: Option<String>,
     reaccion: Option<String>,
     rueda: Option<u32>,
@@ -145,6 +149,7 @@ fn opciones() -> Opciones {
         responder: None,
         accion: None,
         formato: None,
+        emojis: None,
         borrar: None,
         reaccion: None,
         rueda: None,
@@ -178,6 +183,7 @@ fn opciones() -> Opciones {
             "--responder" => o.responder = args.next(),
             "--accion" => o.accion = args.next(),
             "--formato" => o.formato = args.next(),
+            "--emojis" => o.emojis = args.next(),
             "--borrar" => o.borrar = args.next(),
             "--reaccion" => o.reaccion = args.next(),
             "--rueda" => o.rueda = args.next().and_then(|n| n.parse().ok()),
@@ -432,6 +438,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     eprintln!("[zumby] datos en {}", datos.display());
     let prefs = lista::Preferencias::cargar(&datos);
+    emoticonos::ajustar(&prefs);
 
     // Renderizado elegido por el usuario (§2). Se decide antes de crear ninguna ventana.
     let gpu = op.render_gpu.unwrap_or(prefs.render == "gpu");
@@ -538,7 +545,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let (alto, pulsar, adjuntar, simular) = (op.alto, op.pulsar.clone(), op.adjuntar.clone(), op.simular_grabacion);
         let (rueda, maximizar, responder) = (op.rueda, op.maximizar, op.responder.clone());
         let (accion, borrar, reaccion) = (op.accion.clone(), op.borrar.clone(), op.reaccion.clone());
-        let formato = op.formato.clone();
+        let (formato, emojis) = (op.formato.clone(), op.emojis.clone());
         let t = Timer::default();
         t.start(slint::TimerMode::SingleShot, Duration::from_millis(1500), move || {
             let Some(app) = debil.upgrade() else { return };
@@ -562,6 +569,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let (desde, palabra) = (v.get_borrador().find("camión").unwrap_or(0), "camión".len());
                 v.invoke_seleccionar_entrada(desde as i32, (desde + palabra) as i32);
                 v.invoke_dar_formato(tipo.as_str().into());
+            }
+            if let Some(busqueda) = &emojis {
+                let v = &c.ventana;
+                v.invoke_abrir_emojis();
+                v.set_busqueda_emoji(busqueda.as_str().into());
+                v.invoke_cambiar_emojis();
             }
             if let Some(id) = &responder {
                 c.ventana.invoke_accion_mensaje(id.as_str().into(), "responder".into());
@@ -1497,7 +1510,7 @@ impl App {
         }
     }
 
-    fn guardar_preferencias(&self) {
+    pub fn guardar_preferencias(&self) {
         self.prefs.borrow().guardar(&self.datos);
     }
 
@@ -1599,6 +1612,9 @@ impl App {
                 "zumbido_grupos" => &mut p.zumbido_grupos,
                 "stickers_siempre" => &mut p.stickers_siempre,
                 "barra_formato" => &mut p.barra_formato,
+                "emoticonos" => &mut p.emoticonos,
+                "emoticonos_letras" => &mut p.emoticonos_letras,
+                "emoticonos_enviar" => &mut p.emoticonos_enviar,
                 otra => {
                     eprintln!("[zumby] ajuste desconocido: {otra}");
                     return;
@@ -1607,6 +1623,15 @@ impl App {
             *campo = marcada;
         }
         self.guardar_preferencias();
+        if matches!(clave, "emoticonos" | "emoticonos_letras") {
+            emoticonos::ajustar(&self.prefs());
+            for c in self.conversaciones.borrow().values() {
+                c.recargar_todo(self);
+            }
+            self.refrescar_chats();
+        } else if clave == "emoticonos_enviar" {
+            emoticonos::ajustar(&self.prefs());
+        }
         if clave == "barra_formato" {
             for c in self.conversaciones.borrow().values() {
                 c.ventana.set_barra_formato(marcada);

@@ -81,7 +81,7 @@ pub fn texto(chat: &ChatSummary, mensaje: &ChatMessage) -> String {
     if es_zumbido(mensaje.content.text()) {
         return format!("{autor} te ha enviado un zumbido.");
     }
-    let cuerpo = crate::texto::una_linea(&crate::conversacion::descripcion(&mensaje.content));
+    let cuerpo = crate::texto::vista_previa(&crate::conversacion::descripcion(&mensaje.content));
     if chat.kind == ChatKind::Group { format!("{autor}: {cuerpo}") } else { cuerpo }
 }
 

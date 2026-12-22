@@ -595,6 +595,9 @@ export component VentanaAjustes inherits Window {
     in property <string> zumbidos-de;
     in property <bool> zumbido-abrir;
     in property <bool> zumbido-grupos;
+    in property <bool> emoticonos;
+    in property <bool> emoticonos-letras;
+    in property <bool> emoticonos-enviar;
     // Módulos y cuentas.
     in property <[ServicioAjustes]> servicios;
     in property <string> memoria-modulos;
@@ -933,7 +936,7 @@ export component VentanaAjustes inherits Window {
                                                     }
 
                                                     Text {
-                                                        text: "Próximamente: importar otros paquetes y emoticonos de texto.";
+                                                        text: "Próximamente: importar otros paquetes.";
                                                         font-size: 11px;
                                                         color: Estilo.secundario-2;
                                                         vertical-alignment: center;
@@ -943,6 +946,45 @@ export component VentanaAjustes inherits Window {
                                                 }
                                             }
                                         }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 8px;
+                                    Subtitulo {
+                                        text: "Emoticonos de texto";
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 18px;
+                                        alignment: start;
+                                        Casilla {
+                                            texto: "Ver :) ;) :D <3 como emojis";
+                                            marcada: root.emoticonos;
+                                            cambiada(m) => {
+                                                root.marcar("emoticonos", m);
+                                            }
+                                        }
+
+                                        Casilla {
+                                            texto: "También los de letras: (L) (Y) (H)";
+                                            marcada: root.emoticonos-letras;
+                                            cambiada(m) => {
+                                                root.marcar("emoticonos_letras", m);
+                                            }
+                                        }
+
+                                        Casilla {
+                                            texto: "Enviarlos como emoji";
+                                            marcada: root.emoticonos-enviar;
+                                            cambiada(m) => {
+                                                root.marcar("emoticonos_enviar", m);
+                                            }
+                                        }
+                                    }
+
+                                    Nota {
+                                        text: "Solo cambia cómo los ves tú: se envía el texto tal cual, salvo con «Enviarlos como emoji». Con los de letras, «la opción (A)» también se ve como un emoji.";
                                     }
                                 }
 

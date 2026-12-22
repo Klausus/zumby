@@ -484,7 +484,7 @@ fn filas(
                 cuenta: cuenta.to_string().into(),
                 id: c.id.as_str().into(),
                 titulo: crate::texto::una_linea(&c.title).into(),
-                preview: crate::texto::una_linea(c.last_message.as_deref().unwrap_or_default()).into(),
+                preview: crate::texto::vista_previa(c.last_message.as_deref().unwrap_or_default()).into(),
                 hora: c.last_activity.map(conversacion::hora_corta).unwrap_or_default().into(),
                 unread: c.unread.min(i32::MAX as u32) as i32,
                 etiqueta: etiqueta.into(),

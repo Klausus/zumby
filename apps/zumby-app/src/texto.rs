@@ -56,6 +56,11 @@ pub fn una_linea(texto: &str) -> String {
     para_mostrar(&texto.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
+/// Un trozo de un mensaje en una línea, con los emoticonos de texto como emojis.
+pub fn vista_previa(texto: &str) -> String {
+    una_linea(&crate::emoticonos::mostrar_texto(texto))
+}
+
 /// Pictogramas de los bloques de emojis que por defecto se presentan como texto
 /// (Emoji_Presentation=No). Lista de Unicode 15 para U+1F000–U+1FAFF.
 fn pide_seleccion_emoji(c: char) -> bool {

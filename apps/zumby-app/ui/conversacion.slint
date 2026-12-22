@@ -6,6 +6,7 @@
 
 import { ListView, Button, Palette } from "std-widgets.slint";
 import { EntradaTexto } from "entrada.slint";
+import { SelectorEmojis, FilaEmojis } from "emojis.slint";
 import { BotonVentana, Etiqueta, Avatar, BarraTitulo, MarcoVentana, Estilo, Punto, AvatarGrupo, Participante, BotonPrincipal, BotonBarra, BotonSecundario, Candado, IconoGrupo, IconoBot } from "comunes.slint";
 import { PanelLite, BarraPestanas, BarraCuentas, FilaLite, PestanaLite } from "lite.slint";
 import { EstadoModulo } from "principal.slint";
@@ -159,6 +160,7 @@ component CuerpoTexto inherits Rectangle {
             selectable: true;
             default-color: root.propio ? #23527c : #1b2633;
             default-font-size: root.grande ? 34px : 13px;
+            default-font-family: root.grande ? Estilo.fuente-emojis : "";
             link-color: #1f6fd1;
             link-clicked(enlace) => {
                 root.enlace(enlace);
@@ -757,6 +759,7 @@ component FichaReaccion inherits Rectangle {
         spacing: 4px;
         Text {
             text: root.reaccion.ver;
+            font-family: Estilo.fuente-emojis;
             font-size: 13px;
             vertical-alignment: center;
         }
@@ -1376,6 +1379,17 @@ export component VentanaConversacion inherits Window {
     // Editando un mensaje propio: el cuadro tiene su texto y «Enviar» pasa a «Guardar».
     in property <bool> editando;
     in property <string> edicion-aviso;
+    // Selector de emojis: lo buscado o la categoría (-1, los recientes) y sus filas.
+    in-out property <bool> eligiendo-emoji;
+    in property <[FilaEmojis]> filas-emojis;
+    in-out property <string> busqueda-emoji;
+    in-out property <int> categoria-emoji;
+    in property <int> tono-piel;
+    callback abrir-emojis();
+    callback cambiar-emojis();
+    callback elegir-tono(int);
+    // (emoji, ancla y cursor de la selección en bytes).
+    callback poner-emoji(string, int, int);
     // La barra de formato («Aa») y sus botones: (formato, ancla y cursor de la selección en bytes).
     in property <bool> barra-formato;
     callback mostrar-barra-formato(bool);
@@ -1772,7 +1786,7 @@ export component VentanaConversacion inherits Window {
                     // En un chat de solo lectura (canal sin ser administrador, grupo que no deja
                     // escribir) se queda a 0 de alto y sale el aviso de debajo. No va en un `if`
                     // porque `enfocar-entrada` y `soltar-foco` necesitan el cuadro.
-                    Rectangle {
+                    zona-redactar := Rectangle {
                         height: root.solo-lectura ? 0px : redactar.preferred-height;
                         visible: !root.solo-lectura;
                         clip: true;
@@ -1794,7 +1808,7 @@ export component VentanaConversacion inherits Window {
                                         HorizontalLayout {
                                             padding-left: 6px;
                                             padding-right: 8px;
-                                            spacing: 6px;
+                                            spacing: 2px;
                                             VerticalLayout {
                                                 alignment: center;
                                                 BotonBarra {
@@ -1849,6 +1863,20 @@ export component VentanaConversacion inherits Window {
                                                     marcado: root.barra-formato;
                                                     clicked => {
                                                         root.mostrar-barra-formato(!root.barra-formato);
+                                                    }
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                BotonBarra {
+                                                    height: 26px;
+                                                    marcado: root.eligiendo-emoji;
+                                                    activo: !root.grabando;
+                                                    // Carita.
+                                                    icono: "M 8 1.5 A 6.5 6.5 0 1 0 8 14.5 A 6.5 6.5 0 1 0 8 1.5 Z M 5.8 6 L 5.8 7 M 10.2 6 L 10.2 7 M 5 9.5 C 5.8 11.4 10.2 11.4 11 9.5";
+                                                    clicked => {
+                                                        root.abrir-emojis();
                                                     }
                                                 }
                                             }
@@ -2182,6 +2210,10 @@ export component VentanaConversacion inherits Window {
                                                 root.texto-cambiado(texto);
                                             }
                                             key-pressed(evento) => {
+                                                if (evento.text == Key.Escape && root.eligiendo-emoji) {
+                                                    root.eligiendo-emoji = false;
+                                                    return accept;
+                                                }
                                                 if (evento.text == Key.Escape && (root.respondiendo || root.editando)) {
                                                     root.cancelar-respuesta();
                                                     return accept;
@@ -2396,6 +2428,44 @@ export component VentanaConversacion inherits Window {
                 }
             }
 
+            // Selector de emojis, encima del cuadro de escribir. Fuera de él, un clic lo cierra (el
+            // cuadro de escribir sigue a mano).
+            if root.eligiendo-emoji && !root.solo-lectura: Rectangle {
+                property <length> izquierda: zona-redactar.absolute-position.x - parent.absolute-position.x;
+                height: zona-redactar.absolute-position.y - parent.absolute-position.y;
+                y: 0;
+                TouchArea {
+                    clicked => {
+                        root.eligiendo-emoji = false;
+                    }
+                }
+
+                emojis := SelectorEmojis {
+                    x: max(8px, min(parent.width - self.width - 8px, parent.izquierda + 12px));
+                    y: max(4px, parent.height - self.height - 6px);
+                    filas: root.filas-emojis;
+                    busqueda <=> root.busqueda-emoji;
+                    categoria <=> root.categoria-emoji;
+                    tono: root.tono-piel;
+                    init => {
+                        self.enfocar();
+                    }
+                    cambia => {
+                        root.cambiar-emojis();
+                    }
+                    elegido(e) => {
+                        root.poner-emoji(e, entrada.ancla, entrada.cursor);
+                    }
+                    elegir-tono(t) => {
+                        root.elegir-tono(t);
+                    }
+                    cerrar => {
+                        root.eligiendo-emoji = false;
+                        entrada.focus();
+                    }
+                }
+            }
+
             // «Reaccionar…»: las reacciones que deja poner el servicio.
             if root.reaccionando: Rectangle {
                 background: #1b263326;
@@ -2441,6 +2511,7 @@ export component VentanaConversacion inherits Window {
                                 border-color: Estilo.acento;
                                 Text {
                                     text: r.ver;
+                                    font-family: Estilo.fuente-emojis;
                                     font-size: 22px;
                                 }
 

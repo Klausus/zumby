@@ -175,7 +175,7 @@ impl Envio {
         // Si se está respondiendo, responde el primero (el que lleva el texto).
         let mut respuesta = c.tomar_respuesta();
         for (i, a) in adjuntos.into_iter().enumerate() {
-            let pie = if i == 0 { crate::formato::leer(texto) } else { FormattedText::default() };
+            let pie = if i == 0 { crate::emoticonos::enviar(texto) } else { FormattedText::default() };
             // La miniatura del vídeo (~25 ms), directamente en la carpeta de la cuenta. Sin ella
             // se envía igual.
             let miniatura = (a.tipo == MediaKind::Video).then(|| miniatura_video(&a.ruta, &carpeta)).flatten();

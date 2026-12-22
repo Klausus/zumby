@@ -213,6 +213,9 @@ impl Ajustes {
             v.set_avisos(p.avisos.as_str().into());
             v.set_render(p.render.as_str().into());
             v.set_stickers_siempre(p.stickers_siempre);
+            v.set_emoticonos(p.emoticonos);
+            v.set_emoticonos_letras(p.emoticonos_letras);
+            v.set_emoticonos_enviar(p.emoticonos_enviar);
             v.set_contador(p.contador.as_str().into());
         }
         self.refrescar_sonidos(app);

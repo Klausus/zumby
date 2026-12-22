@@ -646,7 +646,15 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - **Pulsar una cita** lleva a su mensaje y lo resalta en amarillo 1,8 s. Si no está en la lista, carga páginas anteriores: hasta 60 si está guardado y hasta 20 (1000 mensajes) pidiéndolas al servicio, con «Buscando el mensaje original…»; si no aparece, lo dice. Usa `ListView.ensure-row-visible`.
      - La lista también sigue abajo cuando cambia su alto visible (al salir la barra de responder o la de formato tapaba el último mensaje).
      - Pruebas: `--formato TIPO` y `--accion ID:citado` (`ultimo` vale como ID). **Sin probar con la cuenta real.**
-6. **Zumbidos y paquetes de emojis.**
+6. **Zumbidos y paquetes de emojis.** Los zumbidos están hechos; de los emojis falta importar paquetes.
+   - **Selector de emojis (22/12/2026):** la carita de la barra del cuadro de escribir (`ui/emojis.slint`, `src/emojis.rs`). Categorías, recientes (27), buscador en español por principio de palabra y sin acentos (Intro pone el primero) y tono de piel. Se queda abierto para poner varios; Esc, la carita o un clic en los mensajes lo cierran. El emoji va donde está el cursor (o en lugar de lo seleccionado). Recientes y tono, en `preferencias.json` (`emojis_recientes`, `tono_piel`).
+     - Lista en `assets/emojis/emojis-es.tsv` (1.905 emojis), generada con `herramientas/generar-emojis.py` desde los datos de Unicode y CLDR (licencia Unicode v3, incluida). Hasta Emoji 16, porque los más nuevos no se ven en muchos móviles; sin 📳, que solo es un zumbido.
+   - **Emoticonos de texto (22/12/2026):** `src/emoticonos.rs`, en Ajustes › Apariencia:
+     - «Ver :) ;) :D <3 como emojis» (sí por defecto): solo cambia cómo se muestran (mensajes, pies, citas, lista y avisos). Separados del texto y nunca en código, enlaces ni menciones. `:)))` y `xDDD` también cuentan.
+     - «También los de letras: (L) (Y) (H)» (no por defecto: «la opción (A)» saldría como un ángel).
+     - «Enviarlos como emoji» (no por defecto): se envía ya el emoji, para que lo vean los demás.
+   - **Emojis en blanco y negro (☺️ ✈️):** el motor de texto (parley, `shape/mod.rs`) prueba primero la fuente del texto y al final la de emojis, y la de macOS trae algunos en blanco y negro. Los emojis sueltos (selector, reacciones, mensajes de solo emojis) piden la fuente por su nombre (`Estilo.fuente-emojis`) y salen en color. Dentro de un texto siguen en blanco y negro: haría falta un parche de parley.
+   - Pruebas: `--emojis TEXTO`.
 7. **Canales, bots y estados.**
 8. **Módulo Signal.**
 9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.
@@ -675,7 +683,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 - ✅ El reproductor de YouTube funciona en `zumby-web` (macOS) abriéndolo directamente con Referer propio; en un iframe da el error 153.
 
 **Sigue pendiente:**
-- Por qué los emojis de presentación de texto con U+FE0F (✈️, ☺️) salen en blanco y negro (parley). Los del plano astral sin U+FE0F (🕹, 🖥) salían en blanco: la app les añade U+FE0F al mostrarlos y salen en color (`apps/zumby-app/src/texto.rs`, 15/12/2026). Ahí mismo, las «letras matemáticas» decorativas (𝙇𝙉𝙍) se muestran como letras normales (NFKC), porque ninguna fuente de la app las tiene.
+- Los emojis de presentación de texto con U+FE0F (✈️, ☺️) salen en blanco y negro dentro de un texto; se sabe por qué (§13, fase 6). Los del plano astral sin U+FE0F (🕹, 🖥) salían en blanco: la app les añade U+FE0F al mostrarlos y salen en color (`apps/zumby-app/src/texto.rs`, 15/12/2026). Ahí mismo, las «letras matemáticas» decorativas (𝙇𝙉𝙍) se muestran como letras normales (NFKC), porque ninguna fuente de la app las tiene.
 - Convertir paquetes de PNG a fuente sbix en Rust (con `write-fonts`), incluidas las secuencias (ZWJ, tonos de piel, banderas). De CBDT a sbix ya funciona (fase 0).
 - Por qué Skia en macOS no dibuja las fuentes de emojis registradas por la app (§2), y si en Windows y Linux sí.
 - Si `wry` funciona bien en una ventana propia de `tao` en Wayland, y si WebKitGTK reproduce MP4 H.264 con los plugins habituales de GStreamer (fase 0).

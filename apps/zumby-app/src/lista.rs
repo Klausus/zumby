@@ -53,6 +53,14 @@ pub struct Preferencias {
     pub stickers_siempre: bool,
     /// La barra de formato del cuadro de escribir («Aa»), a la vista.
     pub barra_formato: bool,
+    /// Emoticonos de texto (`emoticonos.rs`): ver `:)` como 🙂, también los de letras (`(L)`), y
+    /// enviarlos ya como emoji.
+    pub emoticonos: bool,
+    pub emoticonos_letras: bool,
+    pub emoticonos_enviar: bool,
+    /// Selector de emojis: los últimos usados y el tono de piel (de 1 a 5; 0, sin tono).
+    pub emojis_recientes: Vec<String>,
+    pub tono_piel: u8,
     /// Servicios desactivados en Ajustes ("telegram"…): sus cuentas no arrancan.
     pub servicios_desactivados: BTreeSet<String>,
     /// Modo de ventanas: "clasico" o "lite" (§5).
@@ -87,6 +95,11 @@ impl Default for Preferencias {
             render: "cpu".into(),
             stickers_siempre: false,
             barra_formato: false,
+            emoticonos: true,
+            emoticonos_letras: false,
+            emoticonos_enviar: false,
+            emojis_recientes: Vec::new(),
+            tono_piel: 0,
             servicios_desactivados: BTreeSet::new(),
             modo: "clasico".into(),
             visor_tamano_real: false,
@@ -267,7 +280,7 @@ pub fn filas(
                 titulo: texto::una_linea(&c.title).into(),
                 cuenta: cuenta.as_str().into(),
                 id: c.id.as_str().into(),
-                preview: texto::una_linea(c.last_message.as_deref().unwrap_or_default()).into(),
+                preview: texto::vista_previa(c.last_message.as_deref().unwrap_or_default()).into(),
                 unread: c.unread.min(i32::MAX as u32) as i32,
                 etiqueta: etiqueta.into(),
                 color_etiqueta,
