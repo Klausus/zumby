@@ -15,6 +15,8 @@ const DATOS: &str = include_str!("../../../assets/emojis/emojis-es.tsv");
 /// Emojis por fila y cuántos se recuerdan (tres filas).
 const POR_FILA: usize = 9;
 const RECIENTES: usize = 3 * POR_FILA;
+/// La pestaña de los emoticonos de los paquetes importados.
+const DE_PAQUETES: i32 = 9;
 const TONOS: [char; 5] = ['\u{1F3FB}', '\u{1F3FC}', '\u{1F3FD}', '\u{1F3FE}', '\u{1F3FF}'];
 
 pub struct Emoji {
@@ -44,6 +46,14 @@ fn todos() -> &'static [Emoji] {
             lista.push(Emoji { emoji, claro, nombre, categoria, busqueda });
         }
         lista
+    })
+}
+
+/// Los que son un solo carácter, para contar cuántos tiene una fuente.
+pub fn sencillos() -> impl Iterator<Item = char> {
+    todos().iter().filter_map(|e| {
+        let mut c = e.emoji.chars().filter(|c| *c != '\u{FE0F}');
+        c.next().filter(|_| c.next().is_none())
     })
 }
 
@@ -78,21 +88,39 @@ fn filas(busqueda: &str, categoria: i32, p: &Preferencias) -> Vec<Vec<EmojiVisto
         emoji: emoji.into(),
         nombre: nombre.into(),
     };
+    // Los de los paquetes: se escribe el código y se ve su imagen.
+    let propios = if categoria == DE_PAQUETES || categoria < 0 { crate::emoticonos::propios() } else { Vec::new() };
+    let propio = |(codigo, ver): &(String, String)| EmojiVisto {
+        ver: ver.as_str().into(),
+        emoji: codigo.as_str().into(),
+        nombre: codigo.as_str().into(),
+    };
     let elegidos: Vec<EmojiVisto> = if !busqueda.trim().is_empty() {
         buscar(busqueda).into_iter().map(|e| visto(e.con_tono(p.tono_piel), e.nombre)).collect()
+    } else if categoria == DE_PAQUETES {
+        propios.iter().map(propio).collect()
     } else if categoria < 0 {
         p.emojis_recientes
             .iter()
-            .map(|r| {
+            // Los de un paquete que ya no está, fuera.
+            .filter_map(|r| {
+                if es_codigo(r) {
+                    return propios.iter().find(|(c, _)| c == r).map(propio);
+                }
                 let sin_tono: String = r.chars().filter(|c| !TONOS.contains(c) && *c != '\u{FE0F}').collect();
                 let igual = |e: &&Emoji| e.emoji.chars().filter(|c| *c != '\u{FE0F}').eq(sin_tono.chars());
-                visto(r.clone(), todos().iter().find(igual).map_or("", |e| e.nombre))
+                Some(visto(r.clone(), todos().iter().find(igual).map_or("", |e| e.nombre)))
             })
             .collect()
     } else {
         todos().iter().filter(|e| e.categoria == categoria).map(|e| visto(e.con_tono(p.tono_piel), e.nombre)).collect()
     };
     elegidos.chunks(POR_FILA).map(<[EmojiVisto]>::to_vec).collect()
+}
+
+/// Un emoticono de texto y no un emoji.
+fn es_codigo(emoji: &str) -> bool {
+    emoji.is_ascii()
 }
 
 /// El último usado, el primero.
@@ -112,6 +140,9 @@ fn insertar(texto: &str, a: i32, b: i32, nuevo: &str) -> (String, usize) {
         i
     };
     let (a, b) = (dentro(a.min(b)), dentro(a.max(b)));
+    // Un emoticono solo se reconoce separado del texto.
+    let hueco = |c: Option<char>| if es_codigo(nuevo) && c.is_some_and(|c| !c.is_whitespace()) { " " } else { "" };
+    let nuevo = &format!("{}{nuevo}{}", hueco(texto[..a].chars().next_back()), hueco(texto[b..].chars().next()));
     (format!("{}{nuevo}{}", &texto[..a], &texto[b..]), a + nuevo.len())
 }
 
@@ -140,6 +171,7 @@ impl Conversacion {
                     v.set_busqueda_emoji("".into());
                     v.set_categoria_emoji(if app.prefs().emojis_recientes.is_empty() { 0 } else { -1 });
                     v.set_tono_piel(app.prefs().tono_piel.into());
+                    v.set_emojis_de_paquetes(!crate::emoticonos::propios().is_empty());
                     refrescar(v, app);
                     v.set_eligiendo_emoji(true);
                 })
@@ -222,6 +254,9 @@ mod tests {
     fn se_insertan_en_el_cursor() {
         assert_eq!(insertar("año ya", 4, 4, "🎉"), ("año🎉 ya".into(), 8));
         assert_eq!(insertar("hola", 4, 0, "👋"), ("👋".into(), 4));
-        assert_eq!(insertar("ñ", 1, 9, "x"), ("x".into(), 1));
+        assert_eq!(insertar("ñ", 1, 9, "😀"), ("😀".into(), 4));
+        // Los emoticonos de los paquetes, separados del texto.
+        assert_eq!(insertar("hola", 4, 4, ":)"), ("hola :)".into(), 7));
+        assert_eq!(insertar("a b", 2, 2, ":)"), ("a :) b".into(), 5));
     }
 }

@@ -66,12 +66,15 @@ mod enlaces;
 mod enviar;
 mod formato;
 mod fotograma;
+mod fuente_emojis;
 mod grabar;
+mod importar_paquete;
 mod lista;
 mod lite;
 mod lottie;
 mod markdown;
 mod medios;
+mod paquetes;
 mod presencia;
 mod procesos;
 mod sonido;
@@ -88,7 +91,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use slint::winit_030::WinitWindowAccessor;
 use slint::{Color, ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
@@ -117,6 +120,8 @@ struct Opciones {
     accion: Option<String>,
     formato: Option<String>,
     emojis: Option<String>,
+    /// Importa un paquete de emojis al arrancar, sin el diálogo.
+    importar_paquete: Option<PathBuf>,
     borrar: Option<String>,
     reaccion: Option<String>,
     rueda: Option<u32>,
@@ -149,6 +154,7 @@ fn opciones() -> Opciones {
         responder: None,
         accion: None,
         formato: None,
+        importar_paquete: None,
         emojis: None,
         borrar: None,
         reaccion: None,
@@ -184,6 +190,7 @@ fn opciones() -> Opciones {
             "--accion" => o.accion = args.next(),
             "--formato" => o.formato = args.next(),
             "--emojis" => o.emojis = args.next(),
+            "--importar-paquete" => o.importar_paquete = args.next().map(PathBuf::from),
             "--borrar" => o.borrar = args.next(),
             "--reaccion" => o.reaccion = args.next(),
             "--rueda" => o.rueda = args.next().and_then(|n| n.parse().ok()),
@@ -247,6 +254,8 @@ pub struct App {
     forma_avisos: Option<avisos::Forma>,
     /// La ventana de Ajustes, si está abierta.
     ajustes: RefCell<Option<Rc<ajustes::Ajustes>>>,
+    paquetes: RefCell<paquetes::Paquetes>,
+    importando_paquete: Cell<bool>,
     /// El renderizado con el que ha arrancado ("cpu" o "gpu"): cambiarlo pide reiniciar.
     render_actual: String,
     /// La clave de cifrado está en un fichero (al desarrollar) y no en el llavero.
@@ -452,9 +461,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let recursos = carpeta_recursos();
-    if let Err(e) = registrar_emojis(&recursos) {
-        eprintln!("[zumby] sin paquete de emojis ({e}); se usan los del sistema");
-    }
+    let paquetes = paquetes::Paquetes::cargar(&datos, &recursos);
+    paquetes.aplicar(&prefs);
     let corrector = match corrector::Corrector::cargar(&recursos) {
         Ok(c) => Some(hilo_corrector(c)),
         Err(e) => {
@@ -484,6 +492,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     })?;
 
     let principal = MainWindow::new()?;
+    paquetes::vestir(&principal);
     let app = Rc::new(App {
         nucleo,
         principal,
@@ -495,6 +504,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         estados: RefCell::default(),
         nombres: RefCell::default(),
         prefs: RefCell::new(prefs),
+        paquetes: RefCell::new(paquetes),
+        importando_paquete: Cell::new(false),
         vista: RefCell::default(),
         filas: Rc::new(VecModel::default()),
         guardar_prefs: Timer::default(),
@@ -524,6 +535,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     app.vigilar_presencia();
+    if let Some(ruta) = op.importar_paquete.clone() {
+        app.importar_paquete(ruta);
+    }
 
     conectar_principal(&app);
     app.principal.window().set_position(slint::LogicalPosition::new(40.0, 60.0));
@@ -1866,18 +1880,6 @@ fn carpeta_datos() -> (PathBuf, bool) {
 /// Fuente de emojis y diccionario. Aún no van con la app: se descargan en `datos-dev/descargas`.
 fn carpeta_recursos() -> PathBuf {
     std::env::var_os("ZUMBY_RECURSOS").map_or_else(|| repositorio().join("datos-dev/descargas"), PathBuf::from)
-}
-
-/// Registra el paquete de emojis (Noto, CBDT) como familia genérica `Emoji` (§10).
-fn registrar_emojis(carpeta: &Path) -> Result<(), Box<dyn Error>> {
-    use slint::fontique_012::fontique;
-    let t = Instant::now();
-    let datos = std::fs::read(carpeta.join("NotoColorEmoji.ttf"))?;
-    let mut coleccion = slint::fontique_012::shared_collection();
-    let fuentes = coleccion.register_fonts(fontique::Blob::new(std::sync::Arc::new(datos)), None);
-    coleccion.set_generic_families(fontique::GenericFamily::Emoji, fuentes.iter().map(|(familia, _)| *familia));
-    eprintln!("[zumby] emojis de Noto registrados en {:.0?}", t.elapsed());
-    Ok(())
 }
 
 /// Los binarios de los módulos se instalan junto al de la app.

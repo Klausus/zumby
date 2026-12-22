@@ -200,9 +200,8 @@ component CuerpoTexto inherits Rectangle {
             MenuItem {
                 title: "Copiar mensaje";
                 activated => {
-                    texto.select-all();
-                    texto.copy();
-                    texto.clear-selection();
+                    // Rust copia el original (con los emoticonos tal como se escribieron).
+                    root.accion("copiar");
                 }
             }
 
@@ -211,6 +210,7 @@ component CuerpoTexto inherits Rectangle {
                 enabled: texto.has-selection;
                 activated => {
                     texto.copy();
+                    root.accion("copiar-seleccion");
                 }
             }
 
@@ -1316,8 +1316,29 @@ export component VentanaConversacion inherits Window {
     callback modo-clasico();
     callback ajustes();
     callback modulo(string);
-    default-font-family: "Segoe UI";
+    default-font-family: Estilo.fuente;
     default-font-size: 13px;
+
+    // Slint no da acceso al portapapeles desde Rust: se pasa por un cuadro de texto que no se ve.
+    portapapeles := TextInput {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        single-line: false;
+    }
+
+    public function copiar-texto(texto: string) {
+        portapapeles.text = texto;
+        portapapeles.select-all();
+        portapapeles.copy();
+        portapapeles.text = "";
+    }
+
+    public function leer-copiado() -> string {
+        portapapeles.text = "";
+        portapapeles.paste();
+        return portapapeles.text;
+    }
 
     // Cabecera.
     in property <string> titulo;
@@ -1383,6 +1404,8 @@ export component VentanaConversacion inherits Window {
     in-out property <bool> eligiendo-emoji;
     in property <[FilaEmojis]> filas-emojis;
     in-out property <string> busqueda-emoji;
+    // Hay emoticonos de los paquetes importados: su propia pestaña.
+    in property <bool> emojis-de-paquetes;
     in-out property <int> categoria-emoji;
     in property <int> tono-piel;
     callback abrir-emojis();
@@ -2447,6 +2470,7 @@ export component VentanaConversacion inherits Window {
                     busqueda <=> root.busqueda-emoji;
                     categoria <=> root.categoria-emoji;
                     tono: root.tono-piel;
+                    con-paquetes: root.emojis-de-paquetes;
                     init => {
                         self.enfocar();
                     }

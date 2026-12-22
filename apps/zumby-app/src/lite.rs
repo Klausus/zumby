@@ -46,6 +46,7 @@ pub struct Lite {
 impl Lite {
     pub fn crear(app: &Rc<App>) -> Result<Rc<Self>, slint::PlatformError> {
         let ventana = VentanaConversacion::new()?;
+        crate::paquetes::vestir(&ventana);
         ventana.set_lite(true);
         ventana.set_hay_conversacion(false);
         ventana.set_parpadeo(true);

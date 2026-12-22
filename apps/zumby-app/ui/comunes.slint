@@ -5,7 +5,9 @@
 export global Estilo {
     // Para los emojis sueltos. En un texto normal, el motor prueba antes la fuente de la app, y la de
     // macOS trae algunos (☺ ✈) en blanco y negro.
-    out property <string> fuente-emojis: "Noto Color Emoji";
+    // Las dos las pone Rust (`paquetes.rs`): al cambiar de paquete, también la de los textos.
+    in-out property <string> fuente-emojis;
+    in-out property <string> fuente: "Segoe UI";
     out property <color> acento: #1f6fd1;
     out property <color> titulo: #16406f;
     out property <color> cabecera-grupo: #1d4f91;

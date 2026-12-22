@@ -153,6 +153,7 @@ impl Avisos {
         let ventana = VentanaAviso::new();
         CREANDO.with(|c| c.set(false));
         let ventana = ventana?;
+        crate::paquetes::vestir(&ventana);
         rellenar(&ventana, &contenido);
         let (cuenta, chat) = (contenido.cuenta.clone(), contenido.chat.clone());
         ventana.on_abrir({
@@ -308,7 +309,7 @@ pub fn sistema_disponible() -> bool {
 
 fn notificacion_sistema(c: &Contenido) {
     let titulo = format!("{} · {}", crate::texto::una_linea(&c.titulo), c.nombre_cuenta);
-    let texto = c.texto.clone();
+    let texto = crate::emoticonos::deshacer(&c.texto);
     std::thread::spawn(move || {
         let mut n = notify_rust::Notification::new();
         n.summary(&titulo).body(&texto).appname("Zumby");

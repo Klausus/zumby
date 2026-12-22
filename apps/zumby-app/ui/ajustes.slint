@@ -572,13 +572,127 @@ component FilaSonido inherits VerticalLayout {
     }
 }
 
+export struct FilaPaquete {
+    id: string,
+    nombre: string,
+    detalle: string,
+    muestra: [string],
+    familia: string,
+    activo: bool,
+    // El que viene con la app: siempre activo, no se quita.
+    incluido: bool,
+    primero: bool,
+    principal: bool,
+}
+
+component FilaDePaquete inherits Rectangle {
+    in property <FilaPaquete> datos;
+    callback activar(bool);
+    callback subir();
+    callback quitar();
+    height: 43px;
+    background: root.datos.principal ? #eef5fd : #ffffff;
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: #d5e1ef;
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            width: 16px;
+            alignment: center;
+            Casilla {
+                marcada: root.datos.activo;
+                habilitada: !root.datos.incluido;
+                cambiada(a) => {
+                    if (!root.datos.incluido) {
+                        root.activar(a);
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            width: 170px;
+            alignment: center;
+            Text {
+                text: root.datos.nombre;
+                font-weight: 600;
+                color: Estilo.texto;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.datos.detalle;
+                font-size: 11px;
+                color: Estilo.secundario-2;
+                overflow: elide;
+            }
+        }
+
+        HorizontalLayout {
+            alignment: start;
+            horizontal-stretch: 1;
+            opacity: root.datos.activo ? 1 : 0.45;
+            for e in root.datos.muestra: Text {
+                width: 27px;
+                text: e;
+                font-family: root.datos.familia;
+                font-size: 18px;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.datos.principal: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 18px;
+                width: principal.preferred-width + 14px;
+                border-radius: 9px;
+                background: Estilo.acento;
+                principal := Text {
+                    text: "Principal";
+                    color: #ffffff;
+                    font-size: 10px;
+                    font-weight: 700;
+                }
+            }
+        }
+
+        if !root.datos.primero: VerticalLayout {
+            alignment: center;
+            BotonSecundario {
+                texto: "Subir";
+                clicked => {
+                    root.subir();
+                }
+            }
+        }
+
+        if !root.datos.incluido: VerticalLayout {
+            alignment: center;
+            BotonSecundario {
+                texto: "Quitar";
+                peligro: true;
+                clicked => {
+                    root.quitar();
+                }
+            }
+        }
+    }
+}
+
 export component VentanaAjustes inherits Window {
     title: "Opciones de Zumby";
     width: 760px;
     height: 680px;
     no-frame: true;
     background: transparent;
-    default-font-family: "Segoe UI";
+    default-font-family: Estilo.fuente;
     default-font-size: 13px;
 
     // 0 General, 1 Apariencia y ventanas, 2 Módulos y cuentas, 3 Notificaciones, 4 Rendimiento,
@@ -647,6 +761,14 @@ export component VentanaAjustes inherits Window {
     callback elegir-sonido(string, int);
     callback probar-sonido(string);
     callback anadir-sonido(string);
+    in property <[FilaPaquete]> paquetes;
+    in property <string> aviso-paquetes;
+    in property <bool> error-paquetes;
+    callback activar-paquete(string, bool);
+    callback subir-paquete(string);
+    callback quitar-paquete(string);
+    // Desde una carpeta (sí) o desde un fichero.
+    callback importar-paquete(bool);
     callback quitar-sonido(string);
 
     init => {
@@ -872,51 +994,16 @@ export component VentanaAjustes inherits Window {
                                         border-radius: 6px;
                                         clip: true;
                                         VerticalLayout {
-                                            Rectangle {
-                                                height: 42px;
-                                                background: #eef5fd;
-                                                HorizontalLayout {
-                                                    padding-left: 12px;
-                                                    padding-right: 12px;
-                                                    spacing: 10px;
-                                                    VerticalLayout {
-                                                        width: 180px;
-                                                        alignment: center;
-                                                        Text {
-                                                            text: "Noto Color Emoji";
-                                                            font-weight: 600;
-                                                            color: Estilo.texto;
-                                                        }
-
-                                                        Text {
-                                                            text: "Estilo Android · incluido";
-                                                            font-size: 11px;
-                                                            color: Estilo.secundario-2;
-                                                        }
-                                                    }
-
-                                                    Text {
-                                                        text: "😀 😂 😍 🤔 👍 ❤\u{FE0F}";
-                                                        font-size: 18px;
-                                                        vertical-alignment: center;
-                                                        horizontal-stretch: 1;
-                                                    }
-
-                                                    VerticalLayout {
-                                                        alignment: center;
-                                                        Rectangle {
-                                                            height: 18px;
-                                                            width: principal.preferred-width + 14px;
-                                                            border-radius: 9px;
-                                                            background: Estilo.acento;
-                                                            principal := Text {
-                                                                text: "Principal";
-                                                                color: #ffffff;
-                                                                font-size: 10px;
-                                                                font-weight: 700;
-                                                            }
-                                                        }
-                                                    }
+                                            for p in root.paquetes: FilaDePaquete {
+                                                datos: p;
+                                                activar(a) => {
+                                                    root.activar-paquete(p.id, a);
+                                                }
+                                                subir => {
+                                                    root.subir-paquete(p.id);
+                                                }
+                                                quitar => {
+                                                    root.quitar-paquete(p.id);
                                                 }
                                             }
 
@@ -926,17 +1013,29 @@ export component VentanaAjustes inherits Window {
                                                 HorizontalLayout {
                                                     padding-left: 12px;
                                                     padding-right: 12px;
-                                                    spacing: 12px;
+                                                    spacing: 8px;
                                                     VerticalLayout {
                                                         alignment: center;
                                                         BotonSecundario {
                                                             texto: "Importar paquete…";
-                                                            habilitado: false;
+                                                            clicked => {
+                                                                root.importar-paquete(false);
+                                                            }
+                                                        }
+                                                    }
+
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        BotonSecundario {
+                                                            texto: "Desde una carpeta…";
+                                                            clicked => {
+                                                                root.importar-paquete(true);
+                                                            }
                                                         }
                                                     }
 
                                                     Text {
-                                                        text: "Próximamente: importar otros paquetes.";
+                                                        text: "Zip o carpeta de imágenes, o una fuente (.ttf)";
                                                         font-size: 11px;
                                                         color: Estilo.secundario-2;
                                                         vertical-alignment: center;
@@ -946,6 +1045,17 @@ export component VentanaAjustes inherits Window {
                                                 }
                                             }
                                         }
+                                    }
+
+                                    if root.aviso-paquetes != "": Text {
+                                        text: root.aviso-paquetes;
+                                        font-size: 12px;
+                                        color: root.error-paquetes ? #a42a25 : Estilo.secundario;
+                                        wrap: word-wrap;
+                                    }
+
+                                    Nota {
+                                        text: "Los emojis de iOS o WhatsApp y los emoticonos de otros programas tienen derechos de autor: impórtalos solo si puedes usarlos.";
                                     }
                                 }
 

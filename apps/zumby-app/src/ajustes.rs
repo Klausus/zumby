@@ -29,6 +29,7 @@ pub struct Ajustes {
 impl Ajustes {
     pub fn abrir(app: &Rc<App>) -> Result<Rc<Self>, slint::PlatformError> {
         let ventana = VentanaAjustes::new()?;
+        crate::paquetes::vestir(&ventana);
         let a = Rc::new(Self {
             ventana,
             reloj: Timer::default(),
@@ -51,6 +52,7 @@ impl Ajustes {
             }
             .into(),
         );
+        crate::paquetes::conectar(v, app);
         a.refrescar(app);
 
         let con = {
@@ -218,6 +220,7 @@ impl Ajustes {
             v.set_emoticonos_enviar(p.emoticonos_enviar);
             v.set_contador(p.contador.as_str().into());
         }
+        app.refrescar_paquetes(v);
         self.refrescar_sonidos(app);
         self.refrescar_modulos(app);
         self.refrescar_consumo(app);

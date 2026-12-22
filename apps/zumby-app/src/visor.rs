@@ -79,6 +79,7 @@ fn con(f: impl FnOnce(&App, &Rc<Visor>)) {
 impl Visor {
     fn crear() -> Result<Rc<Self>, slint::PlatformError> {
         let ventana = VentanaVisor::new()?;
+        crate::paquetes::vestir(&ventana);
         let v = Rc::new(Self {
             ventana,
             cuenta: RefCell::default(),

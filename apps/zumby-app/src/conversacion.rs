@@ -224,6 +224,7 @@ impl Conversacion {
         posicion: usize,
     ) -> Result<Rc<Self>, slint::PlatformError> {
         let ventana = VentanaConversacion::new()?;
+        crate::paquetes::vestir(&ventana);
         ventana.set_imagenes_izquierda(app.prefs().imagenes == "izquierda");
         let desplazamiento = 30.0 * (posicion % 8) as f32;
         ventana.window().set_position(slint::LogicalPosition::new(420.0 + desplazamiento, 80.0 + desplazamiento));
@@ -542,6 +543,19 @@ impl Conversacion {
                     "reaccionar" => c.pedir_acciones(app, &id, Accion::Reaccionar),
                     "editar" => c.pedir_acciones(app, &id, Accion::Editar),
                     "eliminar" => c.pedir_acciones(app, &id, Accion::Eliminar),
+                    "copiar" => {
+                        if let Ok(Some(g)) = app.nucleo.mensaje(&c.cuenta, &c.chat, &id) {
+                            c.ventana.invoke_copiar_texto(g.mensaje.content.text().into());
+                        }
+                    }
+                    // Ya está en el portapapeles, pero con las marcas de los emoticonos propios.
+                    "copiar-seleccion" => {
+                        let copiado = c.ventana.invoke_leer_copiado();
+                        let limpio = crate::emoticonos::deshacer(&copiado);
+                        if limpio != copiado.as_str() {
+                            c.ventana.invoke_copiar_texto(limpio.into());
+                        }
+                    }
                     _ => {}
                 })
             }
@@ -2477,7 +2491,10 @@ pub fn colores_avatar(nombre: &str) -> (Color, Color) {
 fn es_solo_emojis(texto: &str) -> bool {
     let visibles: Vec<char> = texto
         .chars()
-        .filter(|c| !c.is_whitespace() && !matches!(*c, '\u{FE0F}' | '\u{200D}' | '\u{1F3FB}'..='\u{1F3FF}'))
+        .filter(|c| {
+            !c.is_whitespace()
+                && !matches!(*c, '\u{FE0F}' | '\u{200D}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0020}'..='\u{E007F}')
+        })
         .collect();
     (1..=3).contains(&visibles.len()) && visibles.iter().all(|c| !c.is_ascii() && !c.is_alphanumeric())
 }
