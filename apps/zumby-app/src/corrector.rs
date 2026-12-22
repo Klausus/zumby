@@ -24,6 +24,7 @@ impl Corrector {
     /// Revisa el texto. La última palabra no se revisa mientras se está escribiendo
     /// (si el texto no acaba en un separador).
     pub fn revisar(&self, texto: &str, max_dudosas: usize) -> Vec<Dudosa> {
+        let texto = &sin_direcciones(texto);
         let mut palabras: Vec<&str> = palabras(texto).collect();
         if texto.chars().last().is_some_and(es_parte_de_palabra) {
             palabras.pop();
@@ -50,6 +51,18 @@ fn es_parte_de_palabra(c: char) -> bool {
     c.is_alphanumeric() || c == '\''
 }
 
+/// El texto sin las direcciones web, que no son palabras.
+fn sin_direcciones(texto: &str) -> String {
+    let mut salida = String::with_capacity(texto.len());
+    let mut resto = texto;
+    while let Some(i) = ["https://", "http://", "www."].iter().filter_map(|p| resto.find(p)).min() {
+        salida.push_str(&resto[..i]);
+        salida.push(' ');
+        resto = resto[i..].find(char::is_whitespace).map_or("", |fin| &resto[i + fin..]);
+    }
+    salida + resto
+}
+
 fn palabras(texto: &str) -> impl Iterator<Item = &str> {
     texto.split(|c: char| !es_parte_de_palabra(c)).filter(|p| !p.is_empty())
 }
@@ -72,7 +85,14 @@ pub fn reemplazar(texto: &str, palabra: &str, nueva: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::reemplazar;
+    use super::{reemplazar, sin_direcciones};
+
+    #[test]
+    fn las_direcciones_no_se_revisan() {
+        assert_eq!(sin_direcciones("ve a https://a.es/xyz ya"), "ve a   ya");
+        assert_eq!(sin_direcciones("[camión](https://a.es) y www.b.es"), "[camión](  y  ");
+        assert_eq!(sin_direcciones("nada"), "nada");
+    }
 
     #[test]
     fn reemplaza_solo_palabras_completas() {

@@ -27,9 +27,12 @@
 //!   --alto PX             (con --abrir) alto de la ventana de conversación, para capturar más
 //!   --pulsar ID           (con --abrir) pulsa el mensaje ID (reproduce la nota, abre el vídeo…)
 //!   --responder ID        (con --abrir) como «Responder» en el mensaje ID (con --enviar, lo envía)
-//!   --accion ID:QUE       (con --abrir) «editar» o «eliminar» en el mensaje ID; con --enviar, guarda
+//!   --accion ID:QUE       (con --abrir) «editar», «eliminar» o «citado» (ir al mensaje al que
+//!                         responde) en el mensaje ID (o «ultimo»); con --enviar, guarda
 //!                         la edición; con --borrar todos|mi, confirma el borrado; con
 //!                         --reaccion EMOJI (y «reaccionar»), elige esa reacción
+//!   --formato TIPO        (con --abrir) escribe un texto, selecciona una palabra y pulsa ese botón
+//!                         de la barra de formato («negrita», «enlace»…)
 //!   --maximizar           (con --abrir) maximiza la conversación y la restaura, y dice su
 //!                         posición y tamaño en cada paso
 //!   --rueda N             (con --abrir) mueve la rueda del ratón N veces hacia arriba sobre la
@@ -58,6 +61,7 @@ mod corrector;
 mod cuentas;
 mod enlaces;
 mod enviar;
+mod formato;
 mod fotograma;
 mod grabar;
 mod lista;
@@ -108,6 +112,7 @@ struct Opciones {
     pulsar: Option<String>,
     responder: Option<String>,
     accion: Option<String>,
+    formato: Option<String>,
     borrar: Option<String>,
     reaccion: Option<String>,
     rueda: Option<u32>,
@@ -139,6 +144,7 @@ fn opciones() -> Opciones {
         pulsar: None,
         responder: None,
         accion: None,
+        formato: None,
         borrar: None,
         reaccion: None,
         rueda: None,
@@ -171,6 +177,7 @@ fn opciones() -> Opciones {
             "--pulsar" => o.pulsar = args.next(),
             "--responder" => o.responder = args.next(),
             "--accion" => o.accion = args.next(),
+            "--formato" => o.formato = args.next(),
             "--borrar" => o.borrar = args.next(),
             "--reaccion" => o.reaccion = args.next(),
             "--rueda" => o.rueda = args.next().and_then(|n| n.parse().ok()),
@@ -531,6 +538,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let (alto, pulsar, adjuntar, simular) = (op.alto, op.pulsar.clone(), op.adjuntar.clone(), op.simular_grabacion);
         let (rueda, maximizar, responder) = (op.rueda, op.maximizar, op.responder.clone());
         let (accion, borrar, reaccion) = (op.accion.clone(), op.borrar.clone(), op.reaccion.clone());
+        let formato = op.formato.clone();
         let t = Timer::default();
         t.start(slint::TimerMode::SingleShot, Duration::from_millis(1500), move || {
             let Some(app) = debil.upgrade() else { return };
@@ -548,11 +556,30 @@ fn main() -> Result<(), Box<dyn Error>> {
                 c.ventana.set_tiempo_grabacion("0:07".into());
                 c.ventana.set_nivel_grabacion(0.35);
             }
+            if let Some(tipo) = &formato {
+                let v = &c.ventana;
+                v.set_borrador("¿Qué tal el camión de mañana?".into());
+                let (desde, palabra) = (v.get_borrador().find("camión").unwrap_or(0), "camión".len());
+                v.invoke_seleccionar_entrada(desde as i32, (desde + palabra) as i32);
+                v.invoke_dar_formato(tipo.as_str().into());
+            }
             if let Some(id) = &responder {
                 c.ventana.invoke_accion_mensaje(id.as_str().into(), "responder".into());
             }
             if let Some((id, que)) = accion.as_deref().and_then(|a| a.split_once(':')) {
-                c.ventana.invoke_accion_mensaje(id.into(), que.into());
+                let ultimo = c.ventana.get_mensajes().iter().last().map(|m| m.id.to_string()).unwrap_or_default();
+                let id = if id == "ultimo" { ultimo.as_str() } else { id };
+                if que == "citado" {
+                    // Cuando la lista ya ha bajado al final.
+                    let (v, id) = (c.ventana.as_weak(), id.to_string());
+                    Timer::single_shot(Duration::from_millis(900), move || {
+                        if let Some(v) = v.upgrade() {
+                            v.invoke_accion_mensaje(id.into(), "citado".into());
+                        }
+                    });
+                } else {
+                    c.ventana.invoke_accion_mensaje(id.into(), que.into());
+                }
                 // Lo que sigue, cuando ha contestado el módulo.
                 let (v, enviar, borrar, reaccion) =
                     (c.ventana.as_weak(), enviar.clone(), borrar.clone(), reaccion.clone());
@@ -1571,6 +1598,7 @@ impl App {
                 "zumbido_abrir" => &mut p.zumbido_abrir,
                 "zumbido_grupos" => &mut p.zumbido_grupos,
                 "stickers_siempre" => &mut p.stickers_siempre,
+                "barra_formato" => &mut p.barra_formato,
                 otra => {
                     eprintln!("[zumby] ajuste desconocido: {otra}");
                     return;
@@ -1579,6 +1607,11 @@ impl App {
             *campo = marcada;
         }
         self.guardar_preferencias();
+        if clave == "barra_formato" {
+            for c in self.conversaciones.borrow().values() {
+                c.ventana.set_barra_formato(marcada);
+            }
+        }
         if clave == "stickers_siempre" {
             for c in self.conversaciones.borrow().values() {
                 c.stickers_siempre(marcada);

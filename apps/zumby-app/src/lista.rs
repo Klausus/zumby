@@ -51,6 +51,8 @@ pub struct Preferencias {
     pub render: String,
     /// Animar los stickers siempre, no solo 3 vueltas (§5).
     pub stickers_siempre: bool,
+    /// La barra de formato del cuadro de escribir («Aa»), a la vista.
+    pub barra_formato: bool,
     /// Servicios desactivados en Ajustes ("telegram"…): sus cuentas no arrancan.
     pub servicios_desactivados: BTreeSet<String>,
     /// Modo de ventanas: "clasico" o "lite" (§5).
@@ -84,6 +86,7 @@ impl Default for Preferencias {
             zumbido_grupos: false,
             render: "cpu".into(),
             stickers_siempre: false,
+            barra_formato: false,
             servicios_desactivados: BTreeSet::new(),
             modo: "clasico".into(),
             visor_tamano_real: false,

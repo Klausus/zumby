@@ -24,8 +24,8 @@ use slint::{
 };
 use zumby_core::almacen::MensajeGuardado;
 use zumby_core::protocolo::{
-    ChatInfo, ChatKind, ChatMessage, ChatSummary, Encryption, EntityKind, FormattedText, LinkPreview, MediaFile,
-    MessageActions, MessageContent, MessageStatus, PresenceStatus, TypingEvent,
+    ChatInfo, ChatKind, ChatMessage, ChatSummary, Encryption, FormattedText, LinkPreview, MediaFile, MessageActions,
+    MessageContent, MessageStatus, PresenceStatus, TypingEvent,
 };
 use zumby_core::zumbido::es_zumbido;
 
@@ -181,6 +181,18 @@ pub struct Conversacion {
     borrando: RefCell<Option<String>>,
     /// Mensaje al que se está eligiendo una reacción.
     reaccionando: RefCell<Option<String>>,
+    /// Se está subiendo por el historial hasta un mensaje citado.
+    salto: RefCell<Option<Salto>>,
+    fin_destacado: Timer,
+}
+
+/// Ir a un mensaje citado que aún no está en la lista.
+struct Salto {
+    destino: String,
+    /// El mensaje que lo cita (para rellenar su cita, si no se tenía el original).
+    origen: String,
+    /// Páginas que quedan por cargar antes de rendirse.
+    paginas: u32,
 }
 
 struct Edicion {
@@ -227,6 +239,7 @@ impl Conversacion {
     /// se monta la conversación de la pestaña activa (§5). Todo lo de otro chat se borra antes.
     pub fn montar(app: &Rc<App>, ventana: VentanaConversacion, cuenta: &str, chat: &ChatSummary) -> Rc<Self> {
         ventana.set_hay_conversacion(true);
+        ventana.set_barra_formato(app.prefs().barra_formato);
         ventana.set_participantes(ModelRc::default());
         ventana.set_en_columna(ModelRc::default());
         ventana.set_mas_participantes(SharedString::new());
@@ -298,6 +311,8 @@ impl Conversacion {
             pendiente: RefCell::new(None),
             borrando: RefCell::new(None),
             reaccionando: RefCell::new(None),
+            salto: RefCell::new(None),
+            fin_destacado: Timer::default(),
         });
         c.poner_permisos(chat);
         c.poner_presencia(app.presencias.borrow().get(&(cuenta.to_string(), chat.id.clone())).copied());
@@ -512,7 +527,7 @@ impl Conversacion {
                         return;
                     }
                     let respuesta = c.tomar_respuesta();
-                    app.nucleo.enviar_texto(&c.cuenta, &c.chat, FormattedText::plain(texto.as_str()), respuesta);
+                    app.nucleo.enviar_texto(&c.cuenta, &c.chat, crate::formato::leer(&texto), respuesta);
                     c.ventana.set_borrador(SharedString::new());
                     c.ventana.set_dudosas(ModelRc::default());
                 })
@@ -522,6 +537,7 @@ impl Conversacion {
             let con = con.clone();
             move |id, accion| {
                 con(&|c, app| match accion.as_str() {
+                    "citado" => c.ir_a_citado(app, &id),
                     "responder" => c.responder(app, &id),
                     "reaccionar" => c.pedir_acciones(app, &id, Accion::Reaccionar),
                     "editar" => c.pedir_acciones(app, &id, Accion::Editar),
@@ -529,6 +545,24 @@ impl Conversacion {
                     _ => {}
                 })
             }
+        });
+        v.on_formato({
+            let con = con.clone();
+            move |tipo, ancla, cursor| {
+                con(&|c, _| {
+                    let v = &c.ventana;
+                    let limite = |i: i32| usize::try_from(i).unwrap_or(0);
+                    let (texto, desde, hasta) =
+                        crate::formato::aplicar(&v.get_borrador(), limite(ancla), limite(cursor), &tipo);
+                    v.set_borrador(texto.as_str().into());
+                    v.invoke_seleccionar_entrada(desde as i32, hasta as i32);
+                    v.invoke_texto_cambiado(texto.into());
+                })
+            }
+        });
+        v.on_mostrar_barra_formato({
+            let con = con.clone();
+            move |ver| con(&|_, app| app.marcar_ajuste("barra_formato", ver))
         });
         v.on_reaccion({
             let con = con.clone();
@@ -942,15 +976,12 @@ impl Conversacion {
         self.ventana.set_respondiendo(false);
         self.cancelar_edicion();
         let v = &self.ventana;
-        let original = g.mensaje.content.text().to_string();
+        // El texto con sus marcas (`*negrita*`…). Hay formatos que no se pueden escribir así
+        // (media palabra en negrita): se avisa.
+        let (original, igual) = g.mensaje.content.formatted().map(crate::formato::escribir).unwrap_or_default();
         let borrador = v.get_borrador().to_string();
-        // El cuadro de escribir no tiene formato: al guardar, el texto va sin él.
-        let con_formato = match &g.mensaje.content {
-            MessageContent::Text { text, .. } => text.entities.iter().any(|e| !matches!(e.kind, EntityKind::Mention)),
-            _ => false,
-        };
         // TODO(i18n): con Fluent (§9).
-        v.set_edicion_aviso(if con_formato { " (al guardar se quita el formato)".into() } else { SharedString::new() });
+        v.set_edicion_aviso(if igual { SharedString::new() } else { " (puede cambiar el formato)".into() });
         let (_, texto, _) = self.cita(app, id);
         v.set_respuesta_texto(texto.into());
         v.set_borrador(original.as_str().into());
@@ -978,7 +1009,7 @@ impl Conversacion {
             return;
         }
         if texto != original.trim() {
-            app.nucleo.editar(&self.cuenta, &self.chat, &id, FormattedText::plain(texto));
+            app.nucleo.editar(&self.cuenta, &self.chat, &id, crate::formato::leer(texto));
         }
         self.cancelar_edicion();
     }
@@ -1121,7 +1152,11 @@ impl Conversacion {
 
     /// Guarda el borrador (al cerrar la ventana).
     pub fn guardar_borrador(&self, app: &App) {
-        let borrador = self.ventana.get_borrador();
+        // A medio editar, lo del cuadro es el mensaje: el borrador es lo que había antes.
+        let borrador = match self.edicion.borrow().as_ref() {
+            Some(e) => e.borrador.clone(),
+            None => self.ventana.get_borrador().to_string(),
+        };
         if let Err(e) = app.nucleo.guardar_borrador(&self.cuenta, &self.chat, Some(borrador.as_str())) {
             eprintln!("[zumby] no se pudo guardar el borrador: {e}");
         }
@@ -1178,6 +1213,80 @@ impl Conversacion {
                 app.nucleo.marcar_leido(&self.cuenta, &self.chat);
             }
         }
+        self.seguir_salto(app);
+    }
+
+    /// Pulsar una cita: a su mensaje, cargando el historial que haga falta.
+    fn ir_a_citado(&self, app: &App, origen: &str) {
+        let Ok(Some(g)) = app.nucleo.mensaje(&self.cuenta, &self.chat, origen) else { return };
+        let Some(destino) = g.mensaje.reply_to else { return };
+        // Guardado: está en la base, aunque sea muy atrás. Si no, se pide un poco al servicio (puede
+        // que ya no exista).
+        let guardado = app.nucleo.mensaje(&self.cuenta, &self.chat, &destino).is_ok_and(|m| m.is_some());
+        let paginas = if guardado { 60 } else { 20 };
+        *self.salto.borrow_mut() = Some(Salto { destino, origen: origen.to_string(), paginas });
+        self.seguir_salto(app);
+    }
+
+    fn seguir_salto(&self, app: &App) {
+        loop {
+            let Some((destino, origen, paginas)) =
+                self.salto.borrow().as_ref().map(|s| (s.destino.clone(), s.origen.clone(), s.paginas))
+            else {
+                return;
+            };
+            if self.filas.borrow().iter().any(|f| f.id == destino) {
+                self.salto.borrow_mut().take();
+                self.envio.avisar(self, String::new(), false);
+                self.recargar(app, &origen);
+                self.ensenar(&destino);
+                return;
+            }
+            if self.cargando.get() {
+                return; // Sigue en `anteriores_recibidos`.
+            }
+            if paginas == 0 || !self.ventana.get_hay_anteriores() {
+                self.salto.borrow_mut().take();
+                // TODO(i18n): con Fluent (§9).
+                self.envio.avisar(self, "No se encuentra el mensaje original.".into(), true);
+                return;
+            }
+            if let Some(s) = self.salto.borrow_mut().as_mut() {
+                s.paginas -= 1;
+            }
+            if self.leer_anteriores(app) < PAGINA as usize {
+                self.envio.avisar(self, "Buscando el mensaje original…".into(), false);
+                self.pedir_al_modulo(app);
+            }
+        }
+    }
+
+    /// Lleva la lista hasta el mensaje `id` y lo resalta un momento.
+    fn ensenar(&self, id: &str) {
+        // Varias veces, como `bajar_al_final`: la lista ajusta su alto estimado al crear las filas.
+        for retraso in [0u64, 40, 120, 250] {
+            let (v, id) = (self.ventana.as_weak(), id.to_string());
+            Timer::single_shot(Duration::from_millis(retraso), move || {
+                let Some(v) = v.upgrade() else { return };
+                // Se busca cada vez: mientras tanto pueden entrar filas por delante.
+                if let Some(i) = v.get_mensajes().iter().position(|m| m.id == id.as_str()) {
+                    v.invoke_ir_a_fila(i as i32);
+                }
+            });
+        }
+        self.cambiar_fila(id, |f| f.destacado = true);
+        let v = self.ventana.as_weak();
+        self.fin_destacado.start(TimerMode::SingleShot, Duration::from_millis(1800), move || {
+            let Some(v) = v.upgrade() else { return };
+            let mensajes = v.get_mensajes();
+            // También si se saltó a otro antes de que se apagara el anterior.
+            for i in 0..mensajes.row_count() {
+                if let Some(mut m) = mensajes.row_data(i).filter(|m| m.destacado) {
+                    m.destacado = false;
+                    mensajes.set_row_data(i, m);
+                }
+            }
+        });
     }
 
     /// Lee de la base la última página del chat (en una ventana vacía).
@@ -1328,6 +1437,7 @@ impl Conversacion {
             respuesta_color: Color::from_argb_encoded(0xff00_0000 | respuesta_color),
             estado: if m.outgoing && !g.borrado { m.status.map_or(0, |e| e.numero() as i32) } else { 0 },
             borrado: g.borrado,
+            destacado: false,
             previa,
             reacciones: ModelRc::new(VecModel::from(
                 m.reactions

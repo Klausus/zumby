@@ -431,6 +431,18 @@ impl MessageContent {
         Self::Text { text, preview: None }
     }
 
+    /// El texto con formato: el del mensaje o el pie de la multimedia.
+    pub fn formatted(&self) -> Option<&FormattedText> {
+        match self {
+            Self::Text { text, .. } => Some(text),
+            Self::Photo { caption, .. }
+            | Self::Video { caption, .. }
+            | Self::Document { caption, .. }
+            | Self::Audio { caption, .. } => Some(caption),
+            Self::Voice { .. } | Self::Sticker { .. } | Self::Unsupported { .. } => None,
+        }
+    }
+
     /// El texto del mensaje o el pie de la multimedia (lo que se busca y se previsualiza).
     pub fn text(&self) -> &str {
         match self {

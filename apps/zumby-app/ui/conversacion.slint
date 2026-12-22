@@ -4,7 +4,8 @@
 // Es una vista "tonta": Rust le da los mensajes ya preparados y le pide más historial cuando
 // el usuario sube hasta arriba.
 
-import { ListView, TextEdit, Button, Palette } from "std-widgets.slint";
+import { ListView, Button, Palette } from "std-widgets.slint";
+import { EntradaTexto } from "entrada.slint";
 import { BotonVentana, Etiqueta, Avatar, BarraTitulo, MarcoVentana, Estilo, Punto, AvatarGrupo, Participante, BotonPrincipal, BotonBarra, BotonSecundario, Candado, IconoGrupo, IconoBot } from "comunes.slint";
 import { PanelLite, BarraPestanas, BarraCuentas, FilaLite, PestanaLite } from "lite.slint";
 import { EstadoModulo } from "principal.slint";
@@ -83,6 +84,8 @@ export struct Mensaje {
     estado: int,
     // Borrado («Se eliminó este mensaje»): sin menú de responder, editar ni borrar.
     borrado: bool,
+    // Se acaba de saltar a él desde una cita: fondo amarillo un momento.
+    destacado: bool,
     previa: Previa,
     reacciones: [Reaccion],
 }
@@ -807,6 +810,8 @@ component Marcas inherits Rectangle {
 
 // Cita del mensaje al que responde otro: barra de color, quién y un trozo.
 component Cita inherits HorizontalLayout {
+    // Pulsarla lleva al mensaje original.
+    callback clicked();
     in property <string> autor;
     in property <string> texto;
     in property <color> color;
@@ -816,9 +821,16 @@ component Cita inherits HorizontalLayout {
     alignment: start;
     Rectangle {
         max-width: 420px;
-        background: #eef3f9;
+        background: zona-cita.has-hover ? #e0eaf6 : #eef3f9;
         border-radius: 4px;
         clip: true;
+        zona-cita := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.clicked();
+            }
+        }
+
         HorizontalLayout {
             Rectangle {
                 width: 3px;
@@ -848,7 +860,45 @@ component Cita inherits HorizontalLayout {
     }
 }
 
+// Un botón de la barra de formato.
+component BotonFormato inherits Rectangle {
+    in property <string> texto;
+    in property <bool> negrita;
+    in property <bool> cursiva;
+    // 1: subrayado; 2: tachado.
+    in property <int> linea;
+    callback clicked();
+    width: max(26px, etiqueta-formato.preferred-width + 14px);
+    height: 22px;
+    border-radius: 4px;
+    background: zona.has-hover ? #dbe9fb : transparent;
+    etiqueta-formato := Text {
+        text: root.texto;
+        color: #1f4f8a;
+        font-size: 12px;
+        font-weight: root.negrita ? 700 : 400;
+        font-italic: root.cursiva;
+    }
+
+    if root.linea > 0: Rectangle {
+        width: 10px;
+        height: 1px;
+        y: root.linea == 1 ? 17px : 11px;
+        background: #1f4f8a;
+    }
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 component FilaMensaje inherits Rectangle {
+    background: root.mensaje.destacado ? #fff1b8 : #fff1b800;
+    animate background {
+        duration: 250ms;
+    }
     in property <Mensaje> mensaje;
     in property <bool> grupo;
     // Se puede escribir en el chat (no en los de solo lectura): responder y editar.
@@ -978,6 +1028,9 @@ component FilaMensaje inherits Rectangle {
                 autor: root.mensaje.respuesta-autor;
                 texto: root.mensaje.respuesta-texto;
                 color: root.mensaje.respuesta-color;
+                clicked => {
+                    root.accion(root.mensaje.id, "citado");
+                }
             }
 
             if root.mensaje.tipo == TipoMensaje.texto: CuerpoTexto {
@@ -1323,7 +1376,11 @@ export component VentanaConversacion inherits Window {
     // Editando un mensaje propio: el cuadro tiene su texto y «Enviar» pasa a «Guardar».
     in property <bool> editando;
     in property <string> edicion-aviso;
-    // Clic derecho en un mensaje: (id, "responder" | "reaccionar" | "editar" | "eliminar").
+    // La barra de formato («Aa») y sus botones: (formato, ancla y cursor de la selección en bytes).
+    in property <bool> barra-formato;
+    callback mostrar-barra-formato(bool);
+    callback formato(string, int, int);
+    // Clic derecho en un mensaje: (id, "citado" (pulsar la cita) | "responder" | "reaccionar" | "editar" | "eliminar").
     callback accion-mensaje(string, string);
     // Pulsar una reacción de debajo de un mensaje: (id, emoji, ponerla o quitarla).
     callback reaccion(string, string, bool);
@@ -1401,6 +1458,12 @@ export component VentanaConversacion inherits Window {
     // La app tiene su propio aspecto claro: no sigue el modo oscuro del sistema (de momento).
     init => {
         Palette.color-scheme = ColorScheme.light;
+    }
+
+    // Que se vea la fila `i` (al saltar a un mensaje citado).
+    public function ir-a-fila(i: int) {
+        root.pegada = false;
+        lista.ensure-row-visible(i, ScrollBehavior.instant);
     }
 
     public function ir-al-final() {
@@ -1655,6 +1718,12 @@ export component VentanaConversacion inherits Window {
                                 root.ir-al-final();
                             }
                         }
+                        // Y cuando cambia el hueco: la ventana, la barra de responder o la de formato.
+                        changed visible-height => {
+                            if (root.pegada) {
+                                root.ir-al-final();
+                            }
+                        }
                         for m in root.mensajes: FilaMensaje {
                             mensaje: m;
                             grupo: root.grupo;
@@ -1772,6 +1841,18 @@ export component VentanaConversacion inherits Window {
                                                 font-size: 11px;
                                                 vertical-alignment: center;
                                             }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                BotonBarra {
+                                                    texto: "Aa";
+                                                    height: 26px;
+                                                    marcado: root.barra-formato;
+                                                    clicked => {
+                                                        root.mostrar-barra-formato(!root.barra-formato);
+                                                    }
+                                                }
+                                            }
+
                                             Rectangle {
                                                 horizontal-stretch: 1;
                                             }
@@ -1782,6 +1863,77 @@ export component VentanaConversacion inherits Window {
                                                 font-size: 11px;
                                                 vertical-alignment: center;
                                                 overflow: elide;
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            y: parent.height - 1px;
+                                            height: 1px;
+                                            background: #e1e9f3;
+                                        }
+                                    }
+
+                                    // Formato: sobre lo seleccionado o, sin selección, para lo que se escriba.
+                                    if root.barra-formato && !root.grabando: Rectangle {
+                                        height: 28px;
+                                        background: #fbfdff;
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-top: 3px;
+                                            padding-bottom: 3px;
+                                            spacing: 2px;
+                                            alignment: start;
+                                            BotonFormato {
+                                                texto: "N";
+                                                negrita: true;
+                                                clicked => {
+                                                    root.dar-formato("negrita");
+                                                }
+                                            }
+                                            BotonFormato {
+                                                texto: "K";
+                                                cursiva: true;
+                                                clicked => {
+                                                    root.dar-formato("cursiva");
+                                                }
+                                            }
+                                            BotonFormato {
+                                                texto: "U";
+                                                linea: 1;
+                                                clicked => {
+                                                    root.dar-formato("subrayado");
+                                                }
+                                            }
+                                            BotonFormato {
+                                                texto: "S";
+                                                linea: 2;
+                                                clicked => {
+                                                    root.dar-formato("tachado");
+                                                }
+                                            }
+                                            BotonFormato {
+                                                texto: "Código";
+                                                clicked => {
+                                                    root.dar-formato("codigo");
+                                                }
+                                            }
+                                            BotonFormato {
+                                                texto: "Oculto";
+                                                clicked => {
+                                                    root.dar-formato("spoiler");
+                                                }
+                                            }
+                                            BotonFormato {
+                                                texto: "Cita";
+                                                clicked => {
+                                                    root.dar-formato("cita");
+                                                }
+                                            }
+                                            BotonFormato {
+                                                texto: "Enlace";
+                                                clicked => {
+                                                    root.dar-formato("enlace");
+                                                }
                                             }
                                         }
 
@@ -2019,9 +2171,11 @@ export component VentanaConversacion inherits Window {
                                         padding: root.grabando ? 0px : 8px;
                                         spacing: 8px;
                                         height: root.grabando ? 0px : 76px;
-                                        entrada := TextEdit {
+                                        entrada := EntradaTexto {
                                             text <=> root.borrador;
-                                            wrap: word-wrap;
+                                            formato(tipo) => {
+                                                root.dar-formato(tipo);
+                                            }
                                             placeholder-text: root.adjuntos.length > 0 ? "Añade un comentario (opcional)..."
                                                 : root.grupo ? "Escribe un mensaje al grupo..." : "Escribe un mensaje...";
                                             edited(texto) => {
@@ -2462,6 +2616,15 @@ export component VentanaConversacion inherits Window {
         if !root.solo-lectura {
             entrada.focus();
         }
+    }
+
+    public function dar-formato(tipo: string) {
+        root.formato(tipo, entrada.ancla, entrada.cursor);
+        entrada.focus();
+    }
+
+    public function seleccionar-entrada(desde: int, hasta: int) {
+        entrada.seleccionar(desde, hasta);
     }
 
     // Sin foco, el cursor no parpadea: así las ventanas que no están activas no se redibujan.

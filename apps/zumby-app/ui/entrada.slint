@@ -1,0 +1,228 @@
+// Cuadro de escribir propio. El `TextEdit` de serie no dice qué hay seleccionado, y hace falta
+// para dar formato a la selección (barra «Aa» y ⌘/Ctrl+B, I, U…).
+
+import { ScrollView } from "std-widgets.slint";
+import { Estilo } from "comunes.slint";
+
+export component EntradaTexto inherits Rectangle {
+    in-out property <string> text <=> texto.text;
+    in property <string> placeholder-text;
+    // La selección, en bytes (iguales si no hay nada seleccionado).
+    out property <int> ancla: texto.anchor-position-byte-offset;
+    out property <int> cursor: texto.cursor-position-byte-offset;
+    callback edited(string);
+    callback key-pressed(KeyEvent) -> EventResult;
+    // «negrita», «cursiva»… con el teclado.
+    callback formato(string);
+
+    public function seleccionar(desde: int, hasta: int) {
+        texto.set-selection-offsets(desde, hasta);
+    }
+
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    forward-focus: texto;
+    background: #ffffff;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: #dbe4ef;
+    clip: true;
+    accessible-role: text-input;
+    accessible-value <=> root.text;
+    accessible-placeholder-text: root.placeholder-text;
+    accessible-action-set-value(v) => {
+        root.text = v;
+        root.edited(v);
+    }
+
+    ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: "Deshacer";
+                activated => {
+                    texto.undo();
+                }
+            }
+
+            MenuItem {
+                title: "Rehacer";
+                activated => {
+                    texto.redo();
+                }
+            }
+
+            MenuSeparator { }
+
+            MenuItem {
+                title: "Cortar";
+                enabled: texto.has-selection;
+                activated => {
+                    texto.cut();
+                }
+            }
+
+            MenuItem {
+                title: "Copiar";
+                enabled: texto.has-selection;
+                activated => {
+                    texto.copy();
+                }
+            }
+
+            MenuItem {
+                title: "Pegar";
+                activated => {
+                    texto.paste();
+                }
+            }
+
+            MenuItem {
+                title: "Seleccionar todo";
+                enabled: root.text != "";
+                activated => {
+                    texto.select-all();
+                }
+            }
+
+            MenuSeparator { }
+
+            Menu {
+                title: "Formato";
+                MenuItem {
+                    title: "Negrita";
+                    activated => {
+                        root.formato("negrita");
+                    }
+                }
+
+                MenuItem {
+                    title: "Cursiva";
+                    activated => {
+                        root.formato("cursiva");
+                    }
+                }
+
+                MenuItem {
+                    title: "Subrayado";
+                    activated => {
+                        root.formato("subrayado");
+                    }
+                }
+
+                MenuItem {
+                    title: "Tachado";
+                    activated => {
+                        root.formato("tachado");
+                    }
+                }
+
+                MenuItem {
+                    title: "Código";
+                    activated => {
+                        root.formato("codigo");
+                    }
+                }
+
+                MenuItem {
+                    title: "Oculto";
+                    activated => {
+                        root.formato("spoiler");
+                    }
+                }
+
+                MenuItem {
+                    title: "Cita";
+                    activated => {
+                        root.formato("cita");
+                    }
+                }
+
+                MenuItem {
+                    title: "Enlace";
+                    activated => {
+                        root.formato("enlace");
+                    }
+                }
+            }
+        }
+
+        vista := ScrollView {
+            x: 11px;
+            y: 9px;
+            width: parent.width - 14px;
+            height: parent.height - 14px;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, texto.preferred-height);
+
+            texto := TextInput {
+                single-line: false;
+                wrap: word-wrap;
+                font-size: 13px;
+                color: Estilo.texto;
+                selection-background-color: #b9d6f8;
+                selection-foreground-color: Estilo.texto;
+                page-height: vista.visible-height;
+                accessible-role: none;
+                edited => {
+                    root.edited(self.text);
+                }
+                key-pressed(evento) => {
+                    // En macOS, `control` es la tecla ⌘.
+                    if (evento.modifiers.control && !evento.modifiers.alt) {
+                        if (!evento.modifiers.shift && evento.text == "b") {
+                            root.formato("negrita");
+                            return accept;
+                        }
+                        if (!evento.modifiers.shift && evento.text == "i") {
+                            root.formato("cursiva");
+                            return accept;
+                        }
+                        if (!evento.modifiers.shift && evento.text == "u") {
+                            root.formato("subrayado");
+                            return accept;
+                        }
+                        if (!evento.modifiers.shift && evento.text == "k") {
+                            root.formato("enlace");
+                            return accept;
+                        }
+                        if (evento.modifiers.shift && (evento.text == "x" || evento.text == "X")) {
+                            root.formato("tachado");
+                            return accept;
+                        }
+                        if (evento.modifiers.shift && (evento.text == "m" || evento.text == "M")) {
+                            root.formato("codigo");
+                            return accept;
+                        }
+                    }
+                    root.key-pressed(evento)
+                }
+                // Que el cursor se vea siempre.
+                cursor-position-changed(p) => {
+                    if (p.y + vista.content-y < 0px) {
+                        vista.content-y = min(0px, -p.y);
+                    } else if (p.y + vista.content-y > vista.visible-height - 18px) {
+                        vista.content-y = min(0px, max(vista.visible-height - self.height, vista.visible-height - p.y - 18px));
+                    }
+                }
+            }
+        }
+    }
+
+    Text {
+        x: 11px;
+        y: 9px;
+        width: parent.width - 22px;
+        text: root.text == "" && texto.preedit-text == "" ? root.placeholder-text : "";
+        font-size: 13px;
+        color: Estilo.secundario-2;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    // Con el foco, la línea azul de abajo.
+    if texto.has-focus: Rectangle {
+        y: parent.height - 2px;
+        height: 2px;
+        background: Estilo.acento;
+    }
+}
