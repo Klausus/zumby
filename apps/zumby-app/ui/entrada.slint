@@ -19,6 +19,11 @@ export component EntradaTexto inherits Rectangle {
         texto.set-selection-offsets(desde, hasta);
     }
 
+    // El cursor, detrás de todo el texto.
+    public function al-final() {
+        texto.set-selection-offsets(10000000, 10000000);
+    }
+
     horizontal-stretch: 1;
     vertical-stretch: 1;
     forward-focus: texto;

@@ -20,6 +20,7 @@
 //!                         después de los suyos: como si hubieran llegado con la app cerrada
 //!                         (para probar los huecos del historial).
 
+mod bot;
 mod datos;
 
 use std::collections::HashMap;
@@ -127,8 +128,13 @@ fn previa_despues(salida: &Salida, m: &ChatMessage) {
         std::thread::sleep(Duration::from_millis(200));
         m.content = MessageContent::Text { text, preview: Some(Box::new(previa)) };
         recordar(&m);
-        let evento =
-            MessageEditedEvent { chat_id: m.chat_id, message_id: m.id, content: Some(m.content), edit_date: None };
+        let evento = MessageEditedEvent {
+            chat_id: m.chat_id,
+            message_id: m.id,
+            content: Some(m.content),
+            edit_date: None,
+            buttons: None,
+        };
         salida.evento(events::MESSAGE_EDITED, json!(evento));
     });
 }
@@ -366,6 +372,10 @@ fn atender(
             despues.push((events::MESSAGE_REACTIONS, json!(evento)));
             Ok(json!({}))
         }
+        methods::PRESS_BUTTON => {
+            let p: zumby_protocol::PressButtonParams = parametros(params)?;
+            Ok(json!(bot::pulsar(salida, &p)?))
+        }
         methods::EDIT => {
             let p: EditParams = parametros(params)?;
             let mut m = buscar_mensaje(&p.chat_id, &p.message_id)?;
@@ -411,7 +421,11 @@ fn atender(
             enlazar(&mut enviado);
             recordar(&enviado);
             previa_despues(salida, &enviado);
-            contestar(salida.clone(), p.chat_id, enviado.id.clone(), p.text.text);
+            if p.chat_id == bot::CHAT {
+                bot::contestar(salida.clone(), p.text.text);
+            } else {
+                contestar(salida.clone(), p.chat_id, enviado.id.clone(), p.text.text);
+            }
             Ok(json!(enviado))
         }
         methods::SEND_MEDIA => {
@@ -457,6 +471,7 @@ fn capacidades() -> Capabilities {
         presence: true,
         typing: true,
         receipts: true,
+        bots: true,
         ..Capabilities::default()
     }
 }
@@ -511,6 +526,7 @@ fn mensaje_nuevo(chat: &str, autor: Option<(&str, &str)>, content: MessageConten
         forwarded: false,
         status: autor.is_none().then_some(MessageStatus::Sent),
         reactions: Vec::new(),
+        buttons: Vec::new(),
         content,
     };
     recordar(&m);

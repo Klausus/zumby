@@ -20,11 +20,11 @@ use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use zumby_protocol::{
-    Capabilities, ChatInfo, ChatMessage, ChatSummary, CheckCodeParams, CheckPasswordParams, CodeNeededEvent,
-    DownloadFileParams, DownloadFileResult, FormattedText, GetChatInfoParams, GetHistoryParams, LoggedInEvent,
-    LoginParams, MarkReadParams, MediaKind, MessageDeletedEvent, MessageEditedEvent, MessageStatus, Notification,
-    PasswordNeededEvent, PresenceEvent, QrCodeEvent, ReceiptEvent, SendMediaParams, SendTextParams, TypingEvent,
-    events, methods,
+    Capabilities, ChatInfo, ChatKeyboardEvent, ChatMessage, ChatSummary, CheckCodeParams, CheckPasswordParams,
+    CodeNeededEvent, DownloadFileParams, DownloadFileResult, FormattedText, GetChatInfoParams, GetHistoryParams,
+    LoggedInEvent, LoginParams, MarkReadParams, MediaKind, MessageDeletedEvent, MessageEditedEvent, MessageStatus,
+    Notification, PasswordNeededEvent, PresenceEvent, PressButtonParams, PressButtonResult, QrCodeEvent, ReceiptEvent,
+    SendMediaParams, SendTextParams, TypingEvent, events, methods,
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 
@@ -106,6 +106,17 @@ pub enum Aviso {
         cuenta: String,
         chat: String,
         id: String,
+    },
+    /// Lo que contesta un bot al pulsar un botón suyo ([`Nucleo::pulsar_boton`]).
+    Boton {
+        cuenta: String,
+        chat: String,
+        respuesta: Result<PressButtonResult, String>,
+    },
+    /// Un bot pone, cambia o quita su teclado.
+    Teclado {
+        cuenta: String,
+        evento: ChatKeyboardEvent,
     },
     /// Mensajes borrados solo para ti: ya no están en la base (se quitan de la lista).
     Quitados {
@@ -709,6 +720,7 @@ impl Nucleo {
                     message_id: id.clone(),
                     content: Some(m.content),
                     edit_date: Some(fecha),
+                    buttons: None,
                 })
             };
             match editar.await {
@@ -739,6 +751,29 @@ impl Nucleo {
                 // TODO(i18n): con Fluent (§9).
                 (interno.avisar)(Aviso::Fallo { cuenta, chat, error: format!("No se pudo reaccionar: {e}") });
             }
+        });
+    }
+
+    /// Pulsa un botón de un bot (por su fila y columna). Contesta con `Aviso::Boton`.
+    pub fn pulsar_boton(&self, cuenta: &str, chat: &str, id: &str, fila: u32, columna: u32, texto: &str) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let (cuenta, chat) = (cuenta.to_string(), chat.to_string());
+        let params = PressButtonParams {
+            chat_id: chat.clone(),
+            message_id: id.into(),
+            row: fila,
+            column: columna,
+            text: texto.into(),
+        };
+        runtime.spawn(async move {
+            let pulsar = async {
+                let viva = interno.cuenta(&cuenta)?;
+                let valor = viva.cuenta.llamar(methods::PRESS_BUTTON, json!(params)).await?;
+                Ok::<_, NucleoError>(serde_json::from_value(valor).map_err(ModuloError::from)?)
+            };
+            let respuesta = pulsar.await.map_err(|e| e.to_string());
+            (interno.avisar)(Aviso::Boton { cuenta, chat, respuesta });
         });
     }
 
@@ -842,6 +877,9 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
                 evento.content.as_ref(),
                 evento.edit_date,
             )?;
+            if let Some(botones) = &evento.buttons {
+                viva.almacen().poner_botones(&evento.chat_id, &evento.message_id, botones)?;
+            }
             (interno.avisar)(Aviso::Editado { cuenta: cuenta.into(), evento });
         }
         events::MESSAGE_DELETED => {
@@ -865,6 +903,10 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
             if viva.almacen().poner_reacciones(&e.chat_id, &e.message_id, &e.reactions)? {
                 (interno.avisar)(Aviso::Reacciones { cuenta: cuenta.into(), chat: e.chat_id, id: e.message_id });
             }
+        }
+        events::CHAT_KEYBOARD => {
+            let evento: ChatKeyboardEvent = serde_json::from_value(params).map_err(json)?;
+            (interno.avisar)(Aviso::Teclado { cuenta: cuenta.into(), evento });
         }
         events::RECEIPT => {
             let e: ReceiptEvent = serde_json::from_value(params).map_err(json)?;

@@ -28,6 +28,9 @@ pub mod methods {
     pub const SET_TYPING: &str = "set_typing";
     /// Pone o quita una reacción tuya (`ReactParams`). Los cambios llegan con `message_reactions`.
     pub const REACT: &str = "react";
+    /// Pulsa un botón de un bot (`PressButtonParams`). Contesta con `PressButtonResult` cuando
+    /// contesta el bot.
+    pub const PRESS_BUTTON: &str = "press_button";
     /// Cambia el texto (o el pie) de un mensaje propio (`EditParams`). Contesta con el
     /// `ChatMessage` ya editado.
     pub const EDIT: &str = "edit";
@@ -63,6 +66,8 @@ pub mod events {
     pub const MESSAGE_DELETED: &str = "message_deleted";
     /// Cambian las reacciones de un mensaje (`MessageReactionsEvent`).
     pub const MESSAGE_REACTIONS: &str = "message_reactions";
+    /// El bot pone, cambia o quita su teclado (`ChatKeyboardEvent`).
+    pub const CHAT_KEYBOARD: &str = "chat_keyboard";
     pub const RECEIPT: &str = "receipt";
     pub const TYPING: &str = "typing";
     pub const PRESENCE: &str = "presence";
@@ -293,7 +298,33 @@ pub struct ChatMessage {
     /// Reacciones (cada emoji con cuántos lo han puesto), en el orden del servicio.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reactions: Vec<Reaction>,
+    /// Botones debajo del mensaje (bots), por filas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<Vec<BotButton>>,
     pub content: MessageContent,
+}
+
+/// Un botón de un bot debajo de un mensaje.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotButton {
+    pub text: String,
+    #[serde(flatten)]
+    pub action: ButtonAction,
+}
+
+/// Qué hace un botón al pulsarlo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum ButtonAction {
+    /// Avisa al bot (`press_button`).
+    Callback,
+    /// Abre una web.
+    Url { url: String },
+    /// Copia un texto.
+    Copy { value: String },
+    /// Algo que solo hace la app oficial (mini apps, pagos, juegos…).
+    #[serde(other)]
+    Unsupported,
 }
 
 /// Una reacción de un mensaje.
@@ -502,6 +533,49 @@ pub struct ChatInfo {
     /// Descripción del grupo o bio del contacto.
     #[serde(default)]
     pub description: Option<String>,
+    /// Si es un bot: su nombre de usuario y sus comandos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<BotInfo>,
+    /// El teclado que ha puesto un bot en el chat, si hay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyboard: Option<BotKeyboard>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotInfo {
+    /// Sin la arroba.
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub commands: Vec<BotCommand>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotCommand {
+    /// Sin la barra: `ayuda`.
+    pub command: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Teclado de un bot: botones debajo del cuadro de escribir. Pulsar uno envía su texto.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotKeyboard {
+    pub rows: Vec<Vec<String>>,
+    /// El mensaje del bot que lo trae (en los grupos hay que responderle).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    /// Lo que pone en el cuadro de escribir vacío.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+}
+
+/// Evento `chat_keyboard`. Sin `keyboard`, el bot lo ha quitado.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatKeyboardEvent {
+    pub chat_id: String,
+    #[serde(default)]
+    pub keyboard: Option<BotKeyboard>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -621,6 +695,30 @@ pub struct ReactParams {
     pub add: bool,
 }
 
+/// Parámetros de `press_button`: el botón, por su sitio en `ChatMessage::buttons`, y su texto. Si
+/// en ese sitio hay ya otro botón (el bot ha cambiado el mensaje), no se pulsa.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PressButtonParams {
+    pub chat_id: String,
+    pub message_id: String,
+    pub row: u32,
+    pub column: u32,
+    pub text: String,
+}
+
+/// Lo que contesta el bot al pulsar un botón. Todo vacío: nada que enseñar.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PressButtonResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// El texto pide una ventana con «Aceptar», no un aviso que se va solo.
+    #[serde(default)]
+    pub alert: bool,
+    /// Una web que quiere abrir el bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
 /// Evento `message_reactions`: las reacciones de un mensaje, todas (las que tenía se sustituyen).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessageReactionsEvent {
@@ -717,6 +815,9 @@ pub struct MessageEditedEvent {
     pub content: Option<MessageContent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit_date: Option<i64>,
+    /// Los botones de ahora (vacío: ya no tiene).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buttons: Option<Vec<Vec<BotButton>>>,
 }
 
 /// Evento `message_deleted`.
@@ -824,6 +925,8 @@ pub enum EntityKind {
         url: String,
     },
     Mention,
+    /// Un comando de un bot (`/ayuda`): pulsarlo lo envía.
+    BotCommand,
     Quote,
 }
 
@@ -845,6 +948,22 @@ mod tests {
 
         let notificacion = decode(r#"{"jsonrpc":"2.0","method":"typing","params":{"chat":"x"}}"#).unwrap();
         assert!(matches!(notificacion, Message::Notification(n) if n.method == "typing"));
+    }
+
+    #[test]
+    fn botones_de_los_bots() {
+        let botones = [
+            BotButton { text: "Ver".into(), action: ButtonAction::Callback },
+            BotButton { text: "Web".into(), action: ButtonAction::Url { url: "https://x.es".into() } },
+            // Su texto y lo que copia van en campos distintos.
+            BotButton { text: "Copiar".into(), action: ButtonAction::Copy { value: "v2".into() } },
+        ];
+        let j = json!(botones);
+        assert_eq!(j[1], json!({"text": "Web", "action": "url", "url": "https://x.es"}));
+        assert_eq!(serde_json::from_value::<Vec<BotButton>>(j).unwrap(), botones);
+        // Uno de una versión más nueva no estropea el mensaje.
+        let nuevo: BotButton = serde_json::from_value(json!({"text": "?", "action": "teleport"})).unwrap();
+        assert_eq!(nuevo.action, ButtonAction::Unsupported);
     }
 
     #[test]

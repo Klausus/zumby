@@ -1,0 +1,235 @@
+//! El bot de pruebas, «Despliegues» (como `docs/mockup/Bot.dc.html`): botones, comandos, teclado y
+//! un mensaje que se va editando.
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde_json::json;
+use zumby_protocol::{
+    BotButton, BotCommand, BotInfo, BotKeyboard, ButtonAction, ChatInfo, ChatKeyboardEvent, ChatMessage, EntityKind,
+    FormattedText, MessageContent, MessageEditedEvent, MessageStatus, PressButtonParams, PressButtonResult, RpcError,
+    TextEntity, TypingEvent, events,
+};
+
+use crate::{Salida, ahora, buscar_mensaje, mensaje_nuevo, recordar};
+
+pub const CHAT: &str = "6";
+const AUTOR: (&str, &str) = ("bot", "Despliegues");
+const COMANDOS: &[(&str, &str)] = &[
+    ("estado", "Estado de los entornos"),
+    ("desplegar", "Lanzar un despliegue"),
+    ("logs", "Últimas líneas de log"),
+    ("ayuda", "Lista de comandos"),
+];
+const LOGS: &str = "10:02 build ok\n10:03 tests ok (128)\n10:03 imagen subida";
+
+static TECLADO: Mutex<Option<BotKeyboard>> = Mutex::new(None);
+
+fn boton(text: &str, action: ButtonAction) -> BotButton {
+    BotButton { text: text.into(), action }
+}
+
+/// Texto con un tramo con formato (`parte` sale en `t`).
+fn con_formato(t: &str, partes: &[(&str, EntityKind)]) -> FormattedText {
+    let utf16 = |x: &str| x.encode_utf16().count() as u32;
+    let entities = partes
+        .iter()
+        .filter_map(|(parte, kind)| {
+            let i = t.find(parte)?;
+            Some(TextEntity { offset: utf16(&t[..i]), length: utf16(parte), kind: kind.clone() })
+        })
+        .collect();
+    FormattedText { text: t.into(), entities }
+}
+
+fn estado() -> (FormattedText, Vec<Vec<BotButton>>) {
+    let tabla = "DEV      OK   v2.14.0\nPREPRO   OK   v2.13.2\nPRO      OK   v2.13.1";
+    let texto =
+        con_formato(&format!("Estado de los entornos:\n{tabla}"), &[(tabla, EntityKind::Pre { language: None })]);
+    let botones = vec![
+        vec![boton("Desplegar v2.14.0 a PREPRO", ButtonAction::Callback), boton("Ver logs", ButtonAction::Callback)],
+        vec![boton("Abrir panel web", ButtonAction::Url { url: "https://example.com/panel?entorno=preprod".into() })],
+        vec![
+            boton("Copiar versión", ButtonAction::Copy { value: "v2.14.0".into() }),
+            boton("Mini app", ButtonAction::Unsupported),
+        ],
+    ];
+    (texto, botones)
+}
+
+fn ayuda() -> FormattedText {
+    let lineas: Vec<String> = COMANDOS.iter().map(|(c, d)| format!("/{c} – {d}")).collect();
+    let nombres: Vec<String> = COMANDOS.iter().map(|(c, _)| format!("/{c}")).collect();
+    let partes: Vec<(&str, EntityKind)> = nombres.iter().map(|n| (n.as_str(), EntityKind::BotCommand)).collect();
+    con_formato(&format!("Esto es lo que sé hacer:\n{}", lineas.join("\n")), &partes)
+}
+
+/// Los dos últimos mensajes del historial: tu «/estado» y lo que contestó.
+pub fn del_historial(contestado: bool) -> ChatMessage {
+    let (texto, botones) =
+        if contestado { estado() } else { (con_formato("/estado", &[("/estado", EntityKind::BotCommand)]), vec![]) };
+    ChatMessage {
+        id: String::new(),
+        chat_id: CHAT.into(),
+        sender_id: if contestado { AUTOR.0 } else { "yo" }.into(),
+        sender_name: Some(if contestado { AUTOR.1 } else { crate::datos::NOMBRE_PROPIO }.into()),
+        outgoing: !contestado,
+        date: 0,
+        edit_date: None,
+        reply_to: None,
+        forwarded: false,
+        status: (!contestado).then_some(MessageStatus::Read),
+        reactions: Vec::new(),
+        buttons: botones,
+        content: MessageContent::plain_text(texto),
+    }
+}
+
+pub fn info() -> ChatInfo {
+    ChatInfo {
+        description: Some("Bot privado del equipo".into()),
+        bot: Some(BotInfo {
+            username: Some("despliegues_bot".into()),
+            commands: COMANDOS
+                .iter()
+                .map(|(c, d)| BotCommand { command: (*c).into(), description: (*d).into() })
+                .collect(),
+        }),
+        keyboard: TECLADO.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        ..ChatInfo::default()
+    }
+}
+
+fn poner_teclado(salida: &Salida, teclado: Option<BotKeyboard>) {
+    let mut actual = TECLADO.lock().unwrap_or_else(|e| e.into_inner());
+    if *actual != teclado {
+        actual.clone_from(&teclado);
+        salida.evento(events::CHAT_KEYBOARD, json!(ChatKeyboardEvent { chat_id: CHAT.into(), keyboard: teclado }));
+    }
+}
+
+fn decir(salida: &Salida, texto: FormattedText, botones: Vec<Vec<BotButton>>) -> ChatMessage {
+    let mut m = mensaje_nuevo(CHAT, Some(AUTOR), MessageContent::plain_text(texto));
+    m.buttons = botones;
+    recordar(&m);
+    salida.evento(events::MESSAGE, json!(m));
+    m
+}
+
+/// Contesta a lo que se le escribe.
+pub fn contestar(salida: Salida, recibido: String) {
+    std::thread::spawn(move || {
+        let escribiendo = |typing| {
+            let (sender_id, sender_name) = (AUTOR.0.into(), Some(AUTOR.1.into()));
+            salida.evento(events::TYPING, json!(TypingEvent { chat_id: CHAT.into(), sender_id, sender_name, typing }));
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        escribiendo(true);
+        std::thread::sleep(Duration::from_millis(500));
+        escribiendo(false);
+        match recibido.trim() {
+            "/estado" => {
+                let (texto, botones) = estado();
+                decir(&salida, texto, botones);
+            }
+            "/desplegar" => {
+                decir(&salida, FormattedText::plain("¿En qué entorno?"), vec![]);
+                let rows = [&["DEV", "PREPRO"][..], &["Cancelar"]].map(|f| f.iter().map(|t| (*t).into()).collect());
+                poner_teclado(
+                    &salida,
+                    Some(BotKeyboard {
+                        rows: rows.to_vec(),
+                        placeholder: Some("Elige un entorno".into()),
+                        message_id: None,
+                    }),
+                );
+            }
+            entorno @ ("DEV" | "PREPRO") => {
+                poner_teclado(&salida, None);
+                desplegar(&salida, entorno);
+            }
+            "Cancelar" => {
+                poner_teclado(&salida, None);
+                decir(&salida, FormattedText::plain("Cancelado."), vec![]);
+            }
+            "/logs" => {
+                decir(&salida, con_formato(LOGS, &[(LOGS, EntityKind::Pre { language: None })]), vec![]);
+            }
+            "/start" | "/ayuda" => {
+                decir(&salida, ayuda(), vec![]);
+            }
+            _ => {
+                let t = con_formato("No te entiendo. Prueba con /ayuda", &[("/ayuda", EntityKind::BotCommand)]);
+                decir(&salida, t, vec![]);
+            }
+        }
+    });
+}
+
+/// Un mensaje que se va editando con el progreso.
+fn desplegar(salida: &Salida, entorno: &str) {
+    let texto = |n: u32| {
+        let t = if n < 100 {
+            format!("Desplegando v2.14.0 en {entorno}… {n} %")
+        } else {
+            format!("v2.14.0 desplegada en {entorno} ✅")
+        };
+        con_formato(&t, &[("v2.14.0", EntityKind::Bold)])
+    };
+    let cancelar = vec![vec![boton("Parar", ButtonAction::Callback)]];
+    let mut m = decir(salida, texto(0), cancelar);
+    for n in [20, 40, 60, 80, 100] {
+        std::thread::sleep(Duration::from_millis(700));
+        m.content = MessageContent::plain_text(texto(n));
+        m.edit_date = Some(ahora());
+        if n == 100 {
+            m.buttons = vec![vec![boton("Ver logs", ButtonAction::Callback)]];
+        }
+        recordar(&m);
+        let evento = MessageEditedEvent {
+            chat_id: CHAT.into(),
+            message_id: m.id.clone(),
+            content: Some(m.content.clone()),
+            edit_date: m.edit_date,
+            buttons: (n == 100).then(|| m.buttons.clone()),
+        };
+        salida.evento(events::MESSAGE_EDITED, json!(evento));
+    }
+}
+
+pub fn pulsar(salida: &Salida, p: &PressButtonParams) -> Result<PressButtonResult, RpcError> {
+    let m = buscar_mensaje(&p.chat_id, &p.message_id)?;
+    let boton = m.buttons.get(p.row as usize).and_then(|f| f.get(p.column as usize));
+    if !boton.is_some_and(|b| b.action == ButtonAction::Callback && b.text == p.text) {
+        return Err(RpcError::new(RpcError::INVALID_PARAMS, "ese botón ya no está"));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let di = |text: &str, alert| PressButtonResult { text: Some(text.into()), alert, url: None };
+    Ok(match p.text.as_str() {
+        "Ver logs" => di(LOGS, true),
+        "Parar" => di("Ya es tarde para pararlo", false),
+        _ => {
+            let salida = salida.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                desplegar(&salida, "PREPRO");
+            });
+            di("Despliegue en marcha", false)
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formato_y_botones() {
+        let a = ayuda();
+        assert_eq!(a.entities.len(), COMANDOS.len());
+        assert_eq!((a.entities[0].offset, a.entities[0].length), (25, 7));
+        let h = crate::datos::historial(CHAT, None, 2);
+        assert_eq!((h[0].content.text(), h[0].outgoing, h[1].buttons.len()), ("/estado", true, 3));
+        assert!(h[0].date < h[1].date);
+    }
+}

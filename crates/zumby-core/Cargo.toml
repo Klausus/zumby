@@ -10,6 +10,7 @@ keyring = "4.2.0"
 # SQLite con cifrado (SQLCipher). En macOS cifra con CommonCrypto (del sistema) y en Linux con
 # la libcrypto del sistema; en Windows se compila OpenSSL con la app (ver más abajo).
 rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher"] }
+serde = "1.0.230"
 serde_json = "1.0.157"
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["process", "io-util", "rt-multi-thread", "macros", "sync", "time"] }

@@ -312,6 +312,9 @@ pub fn info(chat: &str) -> zumby_protocol::ChatInfo {
             ..Default::default()
         };
     }
+    if chat == crate::bot::CHAT {
+        return crate::bot::info();
+    }
     if tipo != ChatKind::Group {
         return Default::default();
     }
@@ -321,7 +324,12 @@ pub fn info(chat: &str) -> zumby_protocol::ChatInfo {
         .collect();
     members.push(zumby_protocol::ChatMemberInfo { id: "yo".into(), name: NOMBRE_PROPIO.into(), is_self: true });
     let total = if chat == "8" { MIEMBROS_SALA } else { members.len() as u32 };
-    zumby_protocol::ChatInfo { member_count: Some(total), members, description: Some("Grupo de prueba".into()) }
+    zumby_protocol::ChatInfo {
+        member_count: Some(total),
+        members,
+        description: Some("Grupo de prueba".into()),
+        ..Default::default()
+    }
 }
 
 /// Quién contesta cuando escribes en un chat: el contacto o, en un grupo, los dos primeros
@@ -522,6 +530,15 @@ fn mensaje(chat: &str, n: u32) -> ChatMessage {
     } else {
         participantes[(n as usize * 7 + n as usize / 3) % participantes.len()]
     };
+    // El final de la conversación con el bot, como en el mockup.
+    if chat == crate::bot::CHAT && n + 1 >= total {
+        let m = ChatMessage {
+            id: n.to_string(),
+            date: base() - i64::from(total - n) * 5,
+            ..crate::bot::del_historial(n == total)
+        };
+        return m;
+    }
     // Entre 1 y 14 minutos entre mensajes, y una pausa de un día cada 40.
     let separacion: i64 = (1..=n as i64).map(|i| 60 * (1 + i * 37 % 14) + if i % 40 == 0 { 86_400 } else { 0 }).sum();
     let todo: i64 = (1..=total as i64).map(|i| 60 * (1 + i * 37 % 14) + if i % 40 == 0 { 86_400 } else { 0 }).sum();
@@ -538,6 +555,7 @@ fn mensaje(chat: &str, n: u32) -> ChatMessage {
         forwarded: false,
         status: propio.then_some(MessageStatus::Read),
         reactions: reacciones_de(chat, n),
+        buttons: Vec::new(),
         content: (if chat == "1" { multimedia(n) } else { None }).unwrap_or_else(|| con_previa_de_ejemplo(texto)),
     }
 }

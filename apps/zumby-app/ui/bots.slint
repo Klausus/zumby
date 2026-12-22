@@ -1,0 +1,183 @@
+// Piezas de los chats con bots (docs/mockup/Bot.dc.html): los botones debajo de un mensaje, la
+// lista de comandos y el teclado del bot.
+
+import { ScrollView } from "std-widgets.slint";
+import { Estilo } from "comunes.slint";
+
+// Qué hace un botón: avisar al bot, abrir una web, copiar un texto o algo que Zumby no sabe hacer.
+export enum TipoBoton { avisar, web, copiar, no-soportado }
+
+export struct BotonBot {
+    texto: string,
+    tipo: TipoBoton,
+}
+
+export struct FilaBotones {
+    botones: [BotonBot],
+}
+
+export struct FilaTeclas {
+    teclas: [string],
+}
+
+export struct Comando {
+    // Con la barra: «/ayuda».
+    orden: string,
+    descripcion: string,
+}
+
+component Tecla inherits Rectangle {
+    in property <string> texto;
+    in property <TipoBoton> tipo;
+    callback clicked();
+    height: 28px;
+    horizontal-stretch: 1;
+    min-width: 40px;
+    preferred-width: etiqueta.preferred-width + (root.tipo == TipoBoton.avisar ? 20px : 52px);
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: #a9c6ea;
+    background: zona.pressed ? #cfe0f6 : zona.has-hover ? #e3effc : #f3f8fe;
+    opacity: root.tipo == TipoBoton.no-soportado ? 0.6 : 1;
+    etiqueta := Text {
+        x: root.tipo == TipoBoton.avisar ? 10px : 26px;
+        width: parent.width - 2 * self.x;
+        height: parent.height;
+        text: root.texto;
+        color: #1f4f8a;
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    if root.tipo != TipoBoton.avisar: Path {
+        x: parent.width - 20px;
+        y: (parent.height - self.height) / 2;
+        width: 12px;
+        height: 12px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        // Flecha hacia fuera (web), dos hojas (copiar) o prohibido (no se puede desde Zumby).
+        commands: root.tipo == TipoBoton.web ? "M 6 3 L 3 3 L 3 13 L 13 13 L 13 10 M 9 2.5 L 13.5 2.5 L 13.5 7 M 13.5 2.5 L 7.5 8.5"
+            : root.tipo == TipoBoton.copiar ? "M 5.5 5.5 L 13.5 5.5 L 13.5 13.5 L 5.5 13.5 Z M 10.5 5.5 L 10.5 2.5 L 2.5 2.5 L 2.5 10.5 L 5.5 10.5"
+            : "M 14 8 A 6 6 0 1 1 2 8 A 6 6 0 1 1 14 8 M 3.8 3.8 L 12.2 12.2";
+        stroke: #1f5fb8;
+        stroke-width: 1.3px;
+        fill: transparent;
+    }
+
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Los botones debajo de un mensaje, por filas.
+export component BotonesMensaje inherits VerticalLayout {
+    in property <[FilaBotones]> filas;
+    // (fila, columna).
+    callback pulsar(int, int);
+    spacing: 4px;
+    for f[i] in root.filas: HorizontalLayout {
+        spacing: 4px;
+        for b[j] in f.botones: Tecla {
+            texto: b.texto;
+            tipo: b.tipo;
+            clicked => {
+                root.pulsar(i, j);
+            }
+        }
+    }
+}
+
+// El teclado que pone un bot, debajo del cuadro de escribir. Si es muy alto, se desplaza.
+export component TecladoBot inherits Rectangle {
+    in property <[FilaTeclas]> filas;
+    callback pulsar(string);
+    height: min(132px, root.filas.length * 32px + 4px);
+    ScrollView {
+        width: parent.width;
+        height: parent.height;
+        content-width: self.visible-width;
+        content-height: root.filas.length * 32px;
+        VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            spacing: 4px;
+            for f in root.filas: HorizontalLayout {
+                spacing: 4px;
+                for t in f.teclas: Tecla {
+                    texto: t;
+                    clicked => {
+                        root.pulsar(t);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Los comandos del bot, encima del cuadro de escribir: al empezar con «/» o con el botón «Menú».
+export component ListaComandos inherits Rectangle {
+    in property <[Comando]> comandos;
+    in-out property <int> elegido;
+    callback pulsar(string);
+
+    public function mostrar-elegido() {
+        vista.content-y = max(min(vista.content-y, -root.elegido * 28px), vista.visible-height - (root.elegido + 1) * 28px);
+    }
+
+    height: min(7, root.comandos.length) * 28px + 2px;
+    background: #ffffff;
+    border-width: 1px;
+    border-color: Estilo.borde-control;
+    border-radius: 6px;
+    drop-shadow-blur: 8px;
+    drop-shadow-offset-y: -1px;
+    drop-shadow-color: #00000020;
+    vista := ScrollView {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        content-width: self.visible-width;
+        content-height: root.comandos.length * 28px;
+        for c[i] in root.comandos: Rectangle {
+            y: i * 28px;
+            width: vista.visible-width;
+            height: 28px;
+            background: i == root.elegido ? #e3effc : zona.has-hover ? #f3f8fe : transparent;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 12px;
+                alignment: start;
+                Text {
+                    text: c.orden;
+                    color: Estilo.acento;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: c.descripcion;
+                    color: Estilo.secundario;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            zona := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.pulsar(c.orden);
+                }
+            }
+        }
+    }
+}

@@ -663,6 +663,14 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
    - **Emojis en blanco y negro (☺️ ✈️):** el motor de texto (parley, `shape/mod.rs`) prueba primero la fuente del texto y al final la de emojis, y la de macOS trae algunos en blanco y negro. Los emojis sueltos (selector, reacciones, mensajes de solo emojis) piden la fuente por su nombre (`Estilo.fuente-emojis`) y salen en color. Dentro de un texto siguen en blanco y negro: haría falta un parche de parley.
    - Pruebas: `--emojis TEXTO`.
 7. **Canales, bots y estados.**
+   - **Bots (23/12/2026):**
+     - **Protocolo:** `ChatMessage.buttons` (filas de `BotButton`: avisar al bot, abrir una web, copiar un texto o «no soportado»), también en `message_edited`; método `press_button {chat_id, message_id, row, column, text}` → `{text, alert, url}` (si en ese sitio ya hay otro botón, no se pulsa); `ChatInfo.bot` (usuario y comandos) y `ChatInfo.keyboard`; evento `chat_keyboard`; entidad `bot_command`. En la base, columna `botones` (migración 10).
+     - **Telegram:** `message_format` 5. Los teclados de un solo uso se quitan al enviar algo (`deleteChatReplyMarkup`). Mini apps, pagos, juegos y botones con contraseña: «solo funciona en la app oficial». Los botones que piden el teléfono o la ubicación no salen.
+     - **App** (`src/bots.rs`, `ui/bots.slint`): botones debajo del mensaje; «Has pulsado «…»» y lo que contesta el bot, en la línea de debajo de los mensajes, o en un diálogo si el bot lo pide así. **La web de un botón se enseña antes de abrirla** (el botón no dice a dónde va). Botón «Menú» y lista de comandos al escribir `/` (flechas, Intro envía, Tab lo escribe para añadirle datos, Esc). Los comandos dentro de un mensaje se pulsan (`zumby-comando:`; un enlace recibido con esa forma no se admite). Teclado del bot debajo del cuadro, con su botón para ocultarlo. «Reiniciar bot» envía `/start`.
+     - Los bloques de código de varias líneas ya conservan los saltos de línea (en todos los chats).
+     - `zumby-mod-fake`: «Despliegues» hace lo del mockup (`src/bot.rs`: `/estado`, `/desplegar`, `/logs`, `/ayuda`). Pruebas: `--escribir TEXTO` y `--boton ID:F:C`. **Sin probar con bots reales de Telegram.**
+     - Pendiente: los comandos de los bots de un grupo en la lista de `/`, y las mini apps en `zumby-web`.
+   - Pendiente: canales (visualizaciones) y estados.
 8. **Módulo Signal.**
 9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.
 

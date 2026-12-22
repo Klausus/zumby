@@ -61,6 +61,7 @@ fn main() {
             forwarded: false,
             status: None,
             reactions: Vec::new(),
+            buttons: Vec::new(),
             content: MessageContent::plain_text(FormattedText { text: texto, entities: vec![] }),
         })
         .unwrap();
@@ -82,6 +83,7 @@ fn main() {
             forwarded: false,
             status: None,
             reactions: Vec::new(),
+            buttons: Vec::new(),
             content: MessageContent::plain_text(FormattedText::plain(FRASES[i % FRASES.len()])),
         })
         .collect();

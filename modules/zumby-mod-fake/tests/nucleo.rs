@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use zumby_core::clave::Clave;
 use zumby_core::nucleo::{Aviso, DescripcionCuenta, Nucleo};
-use zumby_core::protocolo::{FormattedText, MessageStatus};
+use zumby_core::protocolo::{ButtonAction, FormattedText, MessageStatus};
 use zumby_core::supervisor::EstadoCuenta;
 
 fn cuenta(args: &[&str]) -> DescripcionCuenta {
@@ -444,6 +444,49 @@ fn editar_y_borrar() {
     nucleo.editar("fake-1", "2", "58", FormattedText::plain("no"));
     let fallo = esperar(&rx, |a| matches!(a, Aviso::Fallo { .. }));
     assert!(matches!(fallo, Aviso::Fallo { error, .. } if error.starts_with("No se pudo editar")));
+
+    drop(nucleo);
+    let _ = std::fs::remove_dir_all(datos);
+}
+
+#[test]
+fn bot_con_botones_y_teclado() {
+    let datos = carpeta("bot");
+    let (tx, rx) = mpsc::channel();
+    let nucleo = Nucleo::arrancar(&datos, &Clave::generar().unwrap(), vec![cuenta(&[])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+    esperar(&rx, |a| matches!(a, Aviso::Estado { estado: EstadoCuenta::Conectada { .. }, .. }));
+    let guardado = |id: &str| nucleo.mensaje("fake-1", "6", id).unwrap();
+    let limite = Instant::now() + Duration::from_secs(10);
+    while guardado("40").is_none() && Instant::now() < limite {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // Los botones se guardan con el mensaje.
+    let botones = guardado("40").unwrap().mensaje.buttons;
+    assert_eq!(botones[0][1].text, "Ver logs");
+    assert!(matches!(botones[1][0].action, ButtonAction::Url { .. }));
+
+    nucleo.pulsar_boton("fake-1", "6", "40", 0, 1, "Ver logs");
+    let Aviso::Boton { respuesta, .. } = esperar(&rx, |a| matches!(a, Aviso::Boton { .. })) else { unreachable!() };
+    assert!(respuesta.unwrap().alert);
+    // Si en ese sitio hay otro botón, no se pulsa.
+    nucleo.pulsar_boton("fake-1", "6", "40", 0, 0, "Ver logs");
+    let Aviso::Boton { respuesta, .. } = esperar(&rx, |a| matches!(a, Aviso::Boton { .. })) else { unreachable!() };
+    assert!(respuesta.is_err());
+
+    // El teclado sale y se va al elegir; al terminar, el mensaje editado cambia de botones.
+    let teclado =
+        |hay: bool| move |a: &Aviso| matches!(a, Aviso::Teclado { evento, .. } if evento.keyboard.is_some() == hay);
+    nucleo.enviar_texto("fake-1", "6", FormattedText::plain("/desplegar"), None);
+    esperar(&rx, teclado(true));
+    nucleo.enviar_texto("fake-1", "6", FormattedText::plain("DEV"), None);
+    esperar(&rx, teclado(false));
+    let fin = esperar(&rx, |a| matches!(a, Aviso::Editado { evento, .. } if evento.buttons.is_some()));
+    let Aviso::Editado { evento, .. } = fin else { unreachable!() };
+    assert_eq!(guardado(&evento.message_id).unwrap().mensaje.buttons[0][0].text, "Ver logs");
 
     drop(nucleo);
     let _ = std::fs::remove_dir_all(datos);

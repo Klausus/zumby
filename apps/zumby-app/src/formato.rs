@@ -280,7 +280,7 @@ pub fn escribir(t: &FormattedText) -> (String, bool) {
             hasta -= 1;
         }
         let tal_cual = match &e.kind {
-            EntityKind::Mention => true,
+            EntityKind::Mention | EntityKind::BotCommand => true,
             EntityKind::TextUrl { url } => {
                 let visto = String::from_utf16_lossy(&unidades[desde.min(hasta) as usize..hasta as usize]);
                 let simple = |u: &str| {
@@ -352,7 +352,7 @@ fn marcas(k: &EntityKind) -> (String, String) {
         EntityKind::Pre { language: None } => dos("```"),
         EntityKind::Pre { language: Some(l) } => (format!("```{l}\n"), "```".into()),
         EntityKind::TextUrl { url } => ("[".into(), format!("]({url})")),
-        EntityKind::Quote | EntityKind::Mention => dos(""),
+        EntityKind::Quote | EntityKind::Mention | EntityKind::BotCommand => dos(""),
     }
 }
 

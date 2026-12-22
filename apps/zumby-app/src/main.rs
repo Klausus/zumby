@@ -34,6 +34,8 @@
 //!   --formato TIPO        (con --abrir) escribe un texto, selecciona una palabra y pulsa ese botón
 //!                         de la barra de formato («negrita», «enlace»…)
 //!   --emojis TEXTO        (con --abrir) abre el selector de emojis y busca TEXTO («», sin buscar)
+//!   --escribir TEXTO      (con --abrir) deja TEXTO en el cuadro, sin enviarlo («/», los comandos)
+//!   --boton ID:F:C        (con --abrir) pulsa el botón de la fila F y columna C del mensaje ID
 //!   --maximizar           (con --abrir) maximiza la conversación y la restaura, y dice su
 //!                         posición y tamaño en cada paso
 //!   --rueda N             (con --abrir) mueve la rueda del ratón N veces hacia arriba sobre la
@@ -57,6 +59,7 @@ slint::include_modules!();
 mod ajustes;
 mod animacion;
 mod avisos;
+mod bots;
 mod conversacion;
 mod corrector;
 mod cuentas;
@@ -120,6 +123,8 @@ struct Opciones {
     accion: Option<String>,
     formato: Option<String>,
     emojis: Option<String>,
+    escribir: Option<String>,
+    boton: Option<String>,
     /// Importa un paquete de emojis al arrancar, sin el diálogo.
     importar_paquete: Option<PathBuf>,
     borrar: Option<String>,
@@ -156,6 +161,8 @@ fn opciones() -> Opciones {
         formato: None,
         importar_paquete: None,
         emojis: None,
+        escribir: None,
+        boton: None,
         borrar: None,
         reaccion: None,
         rueda: None,
@@ -190,6 +197,8 @@ fn opciones() -> Opciones {
             "--accion" => o.accion = args.next(),
             "--formato" => o.formato = args.next(),
             "--emojis" => o.emojis = args.next(),
+            "--escribir" => o.escribir = args.next(),
+            "--boton" => o.boton = args.next(),
             "--importar-paquete" => o.importar_paquete = args.next().map(PathBuf::from),
             "--borrar" => o.borrar = args.next(),
             "--reaccion" => o.reaccion = args.next(),
@@ -560,6 +569,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let (rueda, maximizar, responder) = (op.rueda, op.maximizar, op.responder.clone());
         let (accion, borrar, reaccion) = (op.accion.clone(), op.borrar.clone(), op.reaccion.clone());
         let (formato, emojis) = (op.formato.clone(), op.emojis.clone());
+        let (escribir, boton) = (op.escribir.clone(), op.boton.clone());
         let t = Timer::default();
         t.start(slint::TimerMode::SingleShot, Duration::from_millis(1500), move || {
             let Some(app) = debil.upgrade() else { return };
@@ -589,6 +599,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                 v.invoke_abrir_emojis();
                 v.set_busqueda_emoji(busqueda.as_str().into());
                 v.invoke_cambiar_emojis();
+            }
+            if let Some(texto) = &escribir {
+                c.ventana.set_borrador(texto.as_str().into());
+            }
+            if let Some([id, fila, columna]) = boton.as_deref().map(|b| b.splitn(3, ':').collect::<Vec<_>>()).as_deref()
+            {
+                c.pulsar_boton(&app, id, fila.parse().unwrap_or(-1), columna.parse().unwrap_or(-1));
             }
             if let Some(id) = &responder {
                 c.ventana.invoke_accion_mensaje(id.as_str().into(), "responder".into());
@@ -817,6 +834,18 @@ impl App {
                 let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
                 if let Some(c) = abierta {
                     c.recargar(self, &id);
+                }
+            }
+            Aviso::Boton { cuenta, chat, respuesta } => {
+                let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
+                if let Some(c) = abierta {
+                    c.respuesta_boton(respuesta);
+                }
+            }
+            Aviso::Teclado { cuenta, evento } => {
+                let abierta = self.conversaciones.borrow().get(&(cuenta, evento.chat_id)).cloned();
+                if let Some(c) = abierta {
+                    c.poner_teclado(evento.keyboard);
                 }
             }
             Aviso::Quitados { cuenta, chat, ids } => {

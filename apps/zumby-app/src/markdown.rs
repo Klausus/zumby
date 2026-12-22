@@ -12,6 +12,8 @@ use std::collections::BTreeSet;
 
 use zumby_core::protocolo::{EntityKind, FormattedText};
 
+use crate::bots::ENLACE_COMANDO;
+
 /// Devuelve el markdown equivalente a `texto`.
 pub fn a_markdown(texto: &FormattedText) -> String {
     let t = texto.text.as_str();
@@ -55,8 +57,13 @@ fn tramo(texto: &str, estilos: &[&EntityKind], salida: &mut String) {
     escapar(&texto[..inicio_nucleo], salida);
 
     let tiene = |f: fn(&EntityKind) -> bool| estilos.iter().any(|k| f(k));
+    // Un comando se pulsa como un enlace, pero de un tipo propio que no puede venir en un mensaje:
+    // si no, un texto cualquiera podría enviar un comando sin que se vea cuál.
     let enlace = estilos.iter().find_map(|k| match k {
-        EntityKind::TextUrl { url } => Some(url.as_str()),
+        EntityKind::TextUrl { url } if !url.trim_start().to_lowercase().starts_with(ENLACE_COMANDO) => {
+            Some(url.clone())
+        }
+        EntityKind::BotCommand => Some(format!("{ENLACE_COMANDO}{nucleo}")),
         _ => None,
     });
     let color = if tiene(|k| matches!(k, EntityKind::Mention)) {
@@ -95,7 +102,15 @@ fn tramo(texto: &str, estilos: &[&EntityKind], salida: &mut String) {
     }
 
     if codigo {
-        codigo_en_linea(nucleo, salida);
+        // Un salto de línea dentro del código se vería como un espacio: una marca por línea.
+        for (i, linea) in nucleo.split('\n').enumerate() {
+            if i > 0 {
+                escapar("\n", salida);
+            }
+            if !linea.trim().is_empty() {
+                codigo_en_linea(linea.trim_end(), salida);
+            }
+        }
     } else {
         escapar(nucleo, salida);
     }
@@ -219,6 +234,21 @@ mod tests {
     fn codigo_con_comillas_invertidas() {
         let md = a_markdown(&con("usa a`b", &[(4, 3, EntityKind::Code)]));
         assert_eq!(md, "usa `` a`b ``");
+    }
+
+    #[test]
+    fn codigo_de_varias_lineas() {
+        let md = a_markdown(&con("DEV  ok\nPRO  ok", &[(0, 15, EntityKind::Pre { language: None })]));
+        assert_eq!(md, "`DEV  ok`\\\n`PRO  ok`");
+    }
+
+    #[test]
+    fn comandos_que_se_pulsan() {
+        let md = a_markdown(&con("usa /ayuda", &[(4, 6, EntityKind::BotCommand)]));
+        assert_eq!(md, "usa [\\/ayuda](<zumby-comando:/ayuda>)");
+        // Un enlace que llega en un mensaje no puede hacerse pasar por un comando.
+        let falso = EntityKind::TextUrl { url: "Zumby-comando:/borrar".into() };
+        assert_eq!(a_markdown(&con("una web", &[(4, 3, falso)])), "una web");
     }
 
     #[test]

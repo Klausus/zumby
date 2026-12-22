@@ -187,7 +187,11 @@ fn cambiar(t: &FormattedText, tablas: &Tablas) -> FormattedText {
         .filter(|e| {
             matches!(
                 e.kind,
-                EntityKind::Code | EntityKind::Pre { .. } | EntityKind::TextUrl { .. } | EntityKind::Mention
+                EntityKind::Code
+                    | EntityKind::Pre { .. }
+                    | EntityKind::TextUrl { .. }
+                    | EntityKind::Mention
+                    | EntityKind::BotCommand
             )
         })
         .map(|e| (e.offset, e.offset + e.length))

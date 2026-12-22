@@ -184,6 +184,8 @@ pub struct Conversacion {
     /// Se está subiendo por el historial hasta un mensaje citado.
     salto: RefCell<Option<Salto>>,
     fin_destacado: Timer,
+    /// Comandos y teclado del bot.
+    pub bot: crate::bots::Bot,
 }
 
 /// Ir a un mensaje citado que aún no está en la lista.
@@ -263,6 +265,7 @@ impl Conversacion {
         ventana.set_subtitulo(if sala { "Sala" } else { subtitulo(chat.kind) }.into());
         ventana.set_grupo(chat.kind == ChatKind::Group);
         ventana.set_bot(chat.kind == ChatKind::Bot);
+        Self::limpiar_bot(&ventana);
         let (pie, cifrado) = pie(&crate::nombre_cuenta(cuenta), crate::cuentas::servicio(cuenta), chat.encryption);
         ventana.set_pie(pie.into());
         ventana.set_cifrado(cifrado);
@@ -313,6 +316,7 @@ impl Conversacion {
             borrando: RefCell::new(None),
             reaccionando: RefCell::new(None),
             salto: RefCell::new(None),
+            bot: Default::default(),
             fin_destacado: Timer::default(),
         });
         c.poner_permisos(chat);
@@ -334,8 +338,8 @@ impl Conversacion {
         eprintln!("[zumby] conversación «{}» abierta en {:.1?}", chat.title, t.elapsed());
 
         c.conectar(app);
-        // Participantes del grupo, o la bio del contacto.
-        if matches!(chat.kind, ChatKind::Group | ChatKind::Direct) {
+        // Participantes del grupo, la bio del contacto o los comandos del bot.
+        if chat.kind != ChatKind::Channel {
             app.nucleo.pedir_info(cuenta, &chat.id);
         }
         app.nucleo.marcar_leido(cuenta, &chat.id);
@@ -435,7 +439,10 @@ impl Conversacion {
             let con = con.clone();
             move || con(&|c, app| app.cerrar_conversacion(&c.cuenta, &c.chat))
         });
-        v.on_enlace(|url| crate::abrir_enlace(&url));
+        self.conectar_bot({
+            let con = con.clone();
+            move |f: &dyn Fn(&Self, &App)| con(&|c, app| f(c, app))
+        });
         v.on_necesita_medio({
             let con = con.clone();
             move |id| con(&|c, app| c.necesita_medio(app, &id))
@@ -1138,6 +1145,11 @@ impl Conversacion {
 
     /// Han llegado los datos del chat: participantes (en un grupo) o la bio del contacto.
     pub fn info_recibida(&self, info: &ChatInfo) {
+        self.poner_teclado(info.keyboard.clone());
+        if self.tipo == ChatKind::Bot {
+            self.poner_bot(&info.bot.clone().unwrap_or_default(), info.description.as_deref());
+            return;
+        }
         if self.tipo == ChatKind::Direct {
             if let Some(bio) = &info.description {
                 self.ventana.set_subtitulo(crate::texto::una_linea(bio).into());
@@ -1463,6 +1475,7 @@ impl Conversacion {
             borrado: g.borrado,
             destacado: false,
             previa,
+            botones: crate::bots::filas(if g.borrado { &[] } else { &m.buttons }),
             reacciones: ModelRc::new(VecModel::from(
                 m.reactions
                     .iter()

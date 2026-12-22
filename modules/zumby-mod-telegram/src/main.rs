@@ -22,11 +22,12 @@ use tdlib_rs::{enums, functions, types};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use zumby_protocol::{
-    self as proto, Capabilities, ChatInfo, ChatKind, ChatMemberInfo, ChatSummary, CheckCodeParams, CheckPasswordParams,
-    CodeNeededEvent, DownloadFileParams, DownloadFileResult, Encryption, GetChatInfoParams, GetHistoryParams,
-    HelloParams, HelloResult, LoggedInEvent, LoginParams, MarkReadParams, MediaKind, Message, MessageDeletedEvent,
-    MessageEditedEvent, MessageStatus, Notification, PROTOCOL_VERSION, PasswordNeededEvent, PresenceEvent,
-    PresenceStatus, QrCodeEvent, ReceiptEvent, Response, RpcError, SendMediaParams, SendTextParams, TypingEvent,
+    self as proto, BotCommand, BotInfo, BotKeyboard, Capabilities, ChatInfo, ChatKeyboardEvent, ChatKind,
+    ChatMemberInfo, ChatSummary, CheckCodeParams, CheckPasswordParams, CodeNeededEvent, DownloadFileParams,
+    DownloadFileResult, Encryption, GetChatInfoParams, GetHistoryParams, HelloParams, HelloResult, LoggedInEvent,
+    LoginParams, MarkReadParams, MediaKind, Message, MessageDeletedEvent, MessageEditedEvent, MessageStatus,
+    Notification, PROTOCOL_VERSION, PasswordNeededEvent, PresenceEvent, PresenceStatus, PressButtonParams,
+    PressButtonResult, QrCodeEvent, ReceiptEvent, Response, RpcError, SendMediaParams, SendTextParams, TypingEvent,
     events, methods,
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
@@ -326,6 +327,10 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
             .map_err(error_td)?;
             Ok(json!({}))
         }
+        methods::PRESS_BUTTON => {
+            let p: PressButtonParams = parametros(params)?;
+            Ok(json!(pulsar_boton(m, &p).await?))
+        }
         methods::EDIT => {
             let p: EditParams = parametros(params)?;
             Ok(json!(editar(m, &p).await?))
@@ -394,7 +399,9 @@ fn capacidades() -> Capabilities {
         // 2: los propios llevan su estado (✓ y ✓✓).
         // 3: los mensajes llevan sus reacciones.
         // 4: los mensajes de texto llevan la vista previa de su enlace.
-        message_format: 4,
+        // 5: los mensajes de los bots llevan sus botones y los comandos se pueden pulsar.
+        bots: true,
+        message_format: 5,
         ..Capabilities::default()
     }
 }
@@ -563,7 +570,27 @@ async fn enviar_texto(m: &Arc<Modulo>, p: &SendTextParams) -> Result<proto::Chat
         link_preview_options: None,
         clear_draft: true,
     });
-    enviar(m, &p.chat_id, p.reply_to.as_deref(), contenido, ESPERA_ENVIO).await
+    let enviado = enviar(m, &p.chat_id, p.reply_to.as_deref(), contenido, ESPERA_ENVIO).await?;
+    quitar_teclado_de_un_uso(m, id_numerico(&p.chat_id)?).await;
+    Ok(enviado)
+}
+
+/// Los teclados de un solo uso se van al contestar: lo tiene que pedir la app.
+async fn quitar_teclado_de_un_uso(m: &Modulo, chat: i64) {
+    let Ok(enums::Chat::Chat(c)) = functions::get_chat(chat, m.cliente()).await else { return };
+    if c.reply_markup_message_id == 0 {
+        return;
+    }
+    let mensaje = functions::get_message(chat, c.reply_markup_message_id, m.cliente()).await;
+    let Ok(enums::Message::Message(x)) = mensaje else { return };
+    let de_un_uso = match x.reply_markup {
+        Some(enums::ReplyMarkup::ShowKeyboard(k)) => k.one_time,
+        Some(enums::ReplyMarkup::ForceReply(_)) => true,
+        _ => false,
+    };
+    if de_un_uso {
+        let _ = functions::delete_chat_reply_markup(chat, x.id, m.cliente()).await;
+    }
 }
 
 /// Foto, documento, nota de voz… desde un fichero local (TDLib lo sube). Se espera más que con
@@ -734,10 +761,53 @@ async fn enviar(
 /// Participantes que se piden de un supergrupo.
 const PARTICIPANTES: i32 = 50;
 
+/// Lo que se espera a que conteste un bot al pulsar un botón (Telegram corta antes, normalmente).
+const ESPERA_BOT: Duration = Duration::from_secs(30);
+
+/// Pulsa un botón de un bot. Los datos del botón se leen del mensaje de ahora: si el bot lo ha
+/// cambiado mientras tanto, en ese sitio puede haber otro, y entonces no se pulsa.
+async fn pulsar_boton(m: &Arc<Modulo>, p: &PressButtonParams) -> Result<PressButtonResult, RpcError> {
+    let (chat, id) = (id_numerico(&p.chat_id)?, id_numerico(&p.message_id)?);
+    let enums::Message::Message(mensaje) = functions::get_message(chat, id, m.cliente()).await.map_err(error_td)?;
+    let boton = match mensaje.reply_markup {
+        Some(enums::ReplyMarkup::InlineKeyboard(k)) => {
+            k.rows.into_iter().nth(p.row as usize).and_then(|f| f.into_iter().nth(p.column as usize))
+        }
+        _ => None,
+    };
+    let boton = boton.filter(|b| b.text == p.text);
+    let Some(enums::InlineKeyboardButtonType::Callback(c)) = boton.map(|b| b.r#type) else {
+        return Err(RpcError::new(RpcError::INVALID_PARAMS, "ese botón ya no está"));
+    };
+    let datos = enums::CallbackQueryPayload::Data(types::CallbackQueryPayloadData { data: c.data });
+    let respuesta = functions::get_callback_query_answer(chat, id, datos, m.cliente());
+    match tokio::time::timeout(ESPERA_BOT, respuesta).await {
+        Ok(Ok(enums::CallbackQueryAnswer::CallbackQueryAnswer(r))) => Ok(PressButtonResult {
+            text: Some(r.text).filter(|t| !t.is_empty()),
+            alert: r.show_alert,
+            url: Some(r.url).filter(|u| !u.is_empty()),
+        }),
+        // 502: el bot no contesta (muchos no lo hacen, pero hacen lo pedido).
+        Ok(Err(e)) if e.code == 502 => Ok(PressButtonResult::default()),
+        Ok(Err(e)) => Err(error_td(e)),
+        Err(_) => Ok(PressButtonResult::default()),
+    }
+}
+
+/// El teclado que hay en un chat: el del mensaje que dice TDLib (0, ninguno).
+async fn teclado_de(m: &Modulo, chat: i64, mensaje: i64) -> Option<BotKeyboard> {
+    if mensaje == 0 {
+        return None;
+    }
+    let enums::Message::Message(x) = functions::get_message(chat, mensaje, m.cliente()).await.ok()?;
+    let teclado = convertir::teclado(x.reply_markup.as_ref())?;
+    Some(BotKeyboard { message_id: Some(mensaje.to_string()), ..teclado })
+}
+
 /// Participantes (y descripción) de un grupo; de un chat individual, la bio.
 async fn info_chat(m: &Arc<Modulo>, chat: i64) -> Result<ChatInfo, RpcError> {
     let enums::Chat::Chat(c) = functions::get_chat(chat, m.cliente()).await.map_err(error_td)?;
-    let mut info = ChatInfo::default();
+    let mut info = ChatInfo { keyboard: teclado_de(m, chat, c.reply_markup_message_id).await, ..ChatInfo::default() };
     let miembros = match c.r#type {
         enums::ChatType::BasicGroup(g) => {
             let enums::BasicGroupFullInfo::BasicGroupFullInfo(i) =
@@ -780,6 +850,19 @@ async fn info_chat(m: &Arc<Modulo>, chat: i64) -> Result<ChatInfo, RpcError> {
                 functions::get_user_full_info(u.user_id, m.cliente()).await
             {
                 info.description = i.bio.map(|b| b.text).filter(|b| !b.is_empty());
+                if let Some(b) = i.bot_info {
+                    info.description = Some(b.short_description).filter(|d| !d.is_empty());
+                    let enums::User::User(usuario) =
+                        functions::get_user(u.user_id, m.cliente()).await.map_err(error_td)?;
+                    info.bot = Some(BotInfo {
+                        username: usuario.usernames.and_then(|n| n.active_usernames.into_iter().next()),
+                        commands: b
+                            .commands
+                            .into_iter()
+                            .map(|c| BotCommand { command: c.command, description: c.description })
+                            .collect(),
+                    });
+                }
             }
             Vec::new()
         }
@@ -960,17 +1043,28 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
                 message_id: c.message_id.to_string(),
                 content: Some(convertir::contenido(&c.new_content)),
                 edit_date: None,
+                buttons: None,
             };
             m.salida.evento(events::MESSAGE_EDITED, evento);
         }
-        U::MessageEdited(e) if e.edit_date > 0 => {
+        // También cuando un bot cambia solo los botones (sin fecha de edición si no la cuenta).
+        U::MessageEdited(e) => {
             let evento = MessageEditedEvent {
                 chat_id: e.chat_id.to_string(),
                 message_id: e.message_id.to_string(),
                 content: None,
-                edit_date: Some(i64::from(e.edit_date)),
+                edit_date: (e.edit_date > 0).then_some(i64::from(e.edit_date)),
+                buttons: Some(convertir::botones(e.reply_markup.as_ref())),
             };
             m.salida.evento(events::MESSAGE_EDITED, evento);
+        }
+        // Un bot pone, cambia o quita su teclado.
+        U::ChatReplyMarkup(u) => {
+            let m = m.clone();
+            tokio::spawn(async move {
+                let keyboard = teclado_de(&m, u.chat_id, u.reply_markup_message_id).await;
+                m.salida.evento(events::CHAT_KEYBOARD, ChatKeyboardEvent { chat_id: u.chat_id.to_string(), keyboard });
+            });
         }
         U::DeleteMessages(d) if d.is_permanent && !d.from_cache => {
             let evento = MessageDeletedEvent {

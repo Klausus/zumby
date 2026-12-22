@@ -317,6 +317,20 @@ impl Envio {
         }
     }
 
+    /// Un aviso que no es un error y se va solo. Vacío, quita el que haya.
+    pub fn avisar_un_rato(&self, c: &Conversacion, texto: String, cuanto: Duration) {
+        self.avisar(c, texto.clone(), false);
+        if texto.is_empty() {
+            return self.limpiar_aviso(c);
+        }
+        let v = c.ventana.as_weak();
+        self.borrar_aviso.start(TimerMode::SingleShot, cuanto, move || {
+            if let Some(v) = v.upgrade() {
+                v.set_estado_envio(SharedString::new());
+            }
+        });
+    }
+
     fn limpiar_aviso(&self, c: &Conversacion) {
         self.borrar_aviso.stop();
         if self.en_marcha.get() == 0 {

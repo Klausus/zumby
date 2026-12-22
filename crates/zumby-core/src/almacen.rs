@@ -17,7 +17,10 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::clave::Clave;
-use zumby_protocol::{ChatKind, ChatMessage, ChatSummary, Encryption, MessageContent, MessageStatus, Reaction};
+use serde::Serialize;
+use zumby_protocol::{
+    BotButton, ChatKind, ChatMessage, ChatSummary, Encryption, MessageContent, MessageStatus, Reaction,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum AlmacenError {
@@ -35,7 +38,7 @@ pub enum AlmacenError {
 
 /// Columnas que lee `leer_mensaje`, en su orden.
 const COLUMNAS: &str = "id, chat, autor, nombre_autor, propio, fecha, editado, respuesta_a, reenviado, borrado,
-                        contenido, estado, reacciones";
+                        contenido, estado, reacciones, botones";
 
 /// Migraciones, en orden. La versión de la base es `PRAGMA user_version` (= cuántas se han aplicado).
 const MIGRACIONES: &[&str] = &[
@@ -118,6 +121,10 @@ const MIGRACIONES: &[&str] = &[
     r"
     -- Reacciones del mensaje (JSON, `Vec<Reaction>`); NULL si no tiene.
     ALTER TABLE mensajes ADD COLUMN reacciones TEXT;
+",
+    r"
+    -- Botones de un bot debajo del mensaje (JSON, `Vec<Vec<BotButton>>`); NULL si no tiene.
+    ALTER TABLE mensajes ADD COLUMN botones TEXT;
 ",
 ];
 
@@ -452,7 +459,16 @@ impl Almacen {
     pub fn poner_reacciones(&self, chat: &str, id: &str, reacciones: &[Reaction]) -> Result<bool, AlmacenError> {
         let cambiados = self.db.execute(
             "UPDATE mensajes SET reacciones = ?3 WHERE chat = ?1 AND id = ?2 AND reacciones IS NOT ?3",
-            params![chat, id, reacciones_json(reacciones)?],
+            params![chat, id, lista_json(reacciones)?],
+        )?;
+        Ok(cambiados > 0)
+    }
+
+    /// Cambia los botones de un mensaje de un bot. Devuelve `false` si no estaba o ya eran esos.
+    pub fn poner_botones(&self, chat: &str, id: &str, botones: &[Vec<BotButton>]) -> Result<bool, AlmacenError> {
+        let cambiados = self.db.execute(
+            "UPDATE mensajes SET botones = ?3 WHERE chat = ?1 AND id = ?2 AND botones IS NOT ?3",
+            params![chat, id, lista_json(botones)?],
         )?;
         Ok(cambiados > 0)
     }
@@ -581,14 +597,14 @@ fn guardar_en(tx: &rusqlite::Transaction, m: &ChatMessage) -> Result<Guardado, A
         .is_some();
     tx.prepare_cached(
         "INSERT INTO mensajes (chat, id, autor, nombre_autor, propio, fecha, editado, respuesta_a,
-                               reenviado, contenido, texto, estado, reacciones)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                               reenviado, contenido, texto, estado, reacciones, botones)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
          ON CONFLICT (chat, id) DO UPDATE SET autor = ?3, nombre_autor = ?4, propio = ?5, fecha = ?6,
              editado = ?7, respuesta_a = ?8, reenviado = ?9, contenido = ?10,
              texto = CASE WHEN borrado THEN '' ELSE ?11 END,
              -- El estado solo avanza (un «leído» que ya llegó no vuelve a «enviado»).
              estado = CASE WHEN ?12 IS NULL THEN estado ELSE max(coalesce(estado, 0), ?12) END,
-             reacciones = ?13",
+             reacciones = ?13, botones = ?14",
     )?
     .execute(params![
         m.chat_id,
@@ -603,7 +619,8 @@ fn guardar_en(tx: &rusqlite::Transaction, m: &ChatMessage) -> Result<Guardado, A
         serde_json::to_string(&m.content)?,
         m.content.text(),
         m.status.map(MessageStatus::numero),
-        reacciones_json(&m.reactions)?,
+        lista_json(&m.reactions)?,
+        lista_json(&m.buttons)?,
     ])?;
     tx.prepare_cached(
         "UPDATE chats SET ultimo_mensaje = ?2, ultima_actividad = ?3
@@ -613,8 +630,9 @@ fn guardar_en(tx: &rusqlite::Transaction, m: &ChatMessage) -> Result<Guardado, A
     Ok(if existia { Guardado::Actualizado } else { Guardado::Nuevo })
 }
 
-fn reacciones_json(reacciones: &[Reaction]) -> Result<Option<String>, AlmacenError> {
-    Ok(if reacciones.is_empty() { None } else { Some(serde_json::to_string(reacciones)?) })
+/// Las reacciones o los botones, en JSON; sin ninguno, NULL.
+fn lista_json<T: Serialize>(lista: &[T]) -> Result<Option<String>, AlmacenError> {
+    Ok(if lista.is_empty() { None } else { Some(serde_json::to_string(lista)?) })
 }
 
 /// Fila leída de la base, antes de convertir el JSON (que puede fallar con otro tipo de error).
@@ -646,6 +664,7 @@ fn leer_mensaje(f: &rusqlite::Row) -> rusqlite::Result<Fila> {
             status: f.get::<_, Option<i64>>(11)?.and_then(MessageStatus::de_numero),
             // Si no se entiende, sin reacciones (no es motivo para perder el mensaje).
             reactions: f.get::<_, Option<String>>(12)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
+            buttons: f.get::<_, Option<String>>(13)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             content: MessageContent::Unsupported { description: String::new() },
         },
         borrado: f.get(9)?,
@@ -723,6 +742,7 @@ fn texto_a_tipo(texto: &str) -> ChatKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zumby_protocol::ButtonAction;
     use zumby_protocol::{FormattedText, MediaFile};
 
     fn texto(chat: &str, id: &str, fecha: i64, t: &str) -> ChatMessage {
@@ -738,6 +758,7 @@ mod tests {
             forwarded: false,
             status: None,
             reactions: Vec::new(),
+            buttons: Vec::new(),
             content: MessageContent::plain_text(FormattedText { text: t.into(), entities: vec![] }),
         }
     }
@@ -826,6 +847,18 @@ mod tests {
         assert!(a.historial("1", Some("1"), 4).unwrap().is_empty());
         assert!(a.historial("1", Some("no-existe"), 4).unwrap().is_empty());
         assert!(a.historial("otro", None, 4).unwrap().is_empty());
+    }
+
+    #[test]
+    fn botones_de_un_bot() {
+        let mut a = Almacen::en_memoria().unwrap();
+        let b = |t: &str| vec![vec![BotButton { text: t.into(), action: ButtonAction::Callback }]];
+        a.guardar_mensaje(&ChatMessage { buttons: b("Ver"), ..texto("1", "1", 10, "hola") }).unwrap();
+        let botones = || a.mensaje("1", "1").unwrap().unwrap().mensaje.buttons;
+        assert_eq!(botones(), b("Ver"));
+        assert!(!a.poner_botones("1", "1", &b("Ver")).unwrap());
+        assert!(a.poner_botones("1", "1", &[]).unwrap());
+        assert!(botones().is_empty());
     }
 
     #[test]

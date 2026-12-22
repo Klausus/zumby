@@ -7,7 +7,10 @@
 //!   descargada (nunca bytes, §3).
 
 use tdlib_rs::{enums, types};
-use zumby_protocol::{ChatMessage, EntityKind, FormattedText, LinkPreview, MediaFile, MessageContent, TextEntity};
+use zumby_protocol::{
+    BotButton, BotKeyboard, ButtonAction, ChatMessage, EntityKind, FormattedText, LinkPreview, MediaFile,
+    MessageContent, TextEntity,
+};
 
 /// Un mensaje de TDLib en el modelo común. `remitente` da el id y el nombre de quien lo envía.
 pub fn mensaje(
@@ -30,6 +33,7 @@ pub fn mensaje(
         forwarded: m.forward_info.is_some(),
         status: None,
         reactions: reacciones(m.interaction_info.as_ref()),
+        buttons: botones(m.reply_markup.as_ref()),
         content: contenido(&m.content),
     }
 }
@@ -48,6 +52,45 @@ pub fn reacciones(info: Option<&types::MessageInteractionInfo>) -> Vec<zumby_pro
             _ => None,
         })
         .collect()
+}
+
+/// Los botones de un bot debajo de un mensaje. Los que abren algo de la app oficial (mini apps,
+/// pagos, juegos, menciones en otro chat…) van como «no soportado».
+pub fn botones(r: Option<&enums::ReplyMarkup>) -> Vec<Vec<BotButton>> {
+    use enums::InlineKeyboardButtonType as T;
+    let Some(enums::ReplyMarkup::InlineKeyboard(k)) = r else { return Vec::new() };
+    let boton = |b: &types::InlineKeyboardButton| BotButton {
+        text: b.text.clone(),
+        action: match &b.r#type {
+            T::Callback(_) => ButtonAction::Callback,
+            T::Url(u) => ButtonAction::Url { url: u.url.clone() },
+            // Sin identificarse en la web con la cuenta de Telegram.
+            T::LoginUrl(u) => ButtonAction::Url { url: u.url.clone() },
+            T::CopyText(c) => ButtonAction::Copy { value: c.text.clone() },
+            _ => ButtonAction::Unsupported,
+        },
+    };
+    // Las filas vacías también cuentan: el botón se pulsa por su sitio.
+    k.rows.iter().map(|f| f.iter().map(boton).collect()).collect()
+}
+
+/// El teclado de un bot. Los botones que piden el teléfono, la ubicación… no se pasan.
+pub fn teclado(r: Option<&enums::ReplyMarkup>) -> Option<BotKeyboard> {
+    let Some(enums::ReplyMarkup::ShowKeyboard(k)) = r else { return None };
+    let rows: Vec<Vec<String>> = k
+        .rows
+        .iter()
+        .map(|f| {
+            let de_texto = |b: &&types::KeyboardButton| matches!(b.r#type, enums::KeyboardButtonType::Text);
+            f.iter().filter(de_texto).map(|b| b.text.clone()).collect::<Vec<_>>()
+        })
+        .filter(|f| !f.is_empty())
+        .collect();
+    (!rows.is_empty()).then(|| BotKeyboard {
+        rows,
+        message_id: None,
+        placeholder: no_vacio(&k.input_field_placeholder),
+    })
 }
 
 pub fn contenido(c: &enums::MessageContent) -> MessageContent {
@@ -397,6 +440,7 @@ pub fn texto(t: &types::FormattedText) -> FormattedText {
                 // Un enlace escrito tal cual: la dirección es el propio texto.
                 T::Url => EntityKind::TextUrl { url: subcadena_utf16(&t.text, e.offset, e.length)? },
                 T::Mention | T::MentionName(_) => EntityKind::Mention,
+                T::BotCommand => EntityKind::BotCommand,
                 T::BlockQuote | T::ExpandableBlockQuote => EntityKind::Quote,
                 _ => return None,
             };
@@ -427,7 +471,7 @@ pub fn texto_tdlib(t: &FormattedText) -> types::FormattedText {
                 EntityKind::TextUrl { url } => T::TextUrl(types::TextEntityTypeTextUrl { url: url.clone() }),
                 EntityKind::Quote => T::BlockQuote,
                 // Las menciones por @nombre las detecta el servidor.
-                EntityKind::Mention => return None,
+                EntityKind::Mention | EntityKind::BotCommand => return None,
             };
             Some(types::TextEntity { offset: e.offset as i32, length: e.length as i32, r#type })
         })
@@ -527,5 +571,46 @@ mod tests {
         assert_eq!(subcadena_utf16("hola", 1, 2).as_deref(), Some("ol"));
         assert_eq!(subcadena_utf16("hola", 3, 5), None);
         assert_eq!(subcadena_utf16("hola", -1, 2), None);
+    }
+
+    #[test]
+    fn botones_y_teclado_de_un_bot() {
+        let boton = |text: &str, tipo| types::InlineKeyboardButton {
+            text: text.into(),
+            r#type: tipo,
+            icon_custom_emoji_id: 0,
+            style: enums::ButtonStyle::Default,
+        };
+        use enums::InlineKeyboardButtonType as T;
+        let r = enums::ReplyMarkup::InlineKeyboard(types::ReplyMarkupInlineKeyboard {
+            rows: vec![vec![
+                boton("Ver", T::Callback(types::InlineKeyboardButtonTypeCallback { data: "eA==".into() })),
+                boton("Web", T::Url(types::InlineKeyboardButtonTypeUrl { url: "https://x.es".into() })),
+                boton("Pagar", T::Buy),
+            ]],
+        });
+        let b = botones(Some(&r));
+        let acciones: Vec<_> = b[0].iter().map(|b| b.action.clone()).collect();
+        assert_eq!(
+            acciones,
+            [ButtonAction::Callback, ButtonAction::Url { url: "https://x.es".into() }, ButtonAction::Unsupported]
+        );
+        assert!(teclado(Some(&r)).is_none());
+
+        let tecla = |text: &str, tipo| types::KeyboardButton {
+            text: text.into(),
+            r#type: tipo,
+            icon_custom_emoji_id: 0,
+            style: enums::ButtonStyle::Default,
+        };
+        let k = enums::ReplyMarkup::ShowKeyboard(types::ReplyMarkupShowKeyboard {
+            rows: vec![
+                vec![tecla("Sí", enums::KeyboardButtonType::Text), tecla("No", enums::KeyboardButtonType::Text)],
+                vec![tecla("Mi teléfono", enums::KeyboardButtonType::RequestPhoneNumber)],
+            ],
+            ..Default::default()
+        });
+        assert!(botones(Some(&k)).is_empty());
+        assert_eq!(teclado(Some(&k)).unwrap().rows, [["Sí", "No"]]);
     }
 }
