@@ -1612,6 +1612,8 @@ export component VentanaConversacion inherits Window {
     in property <bool> sin-seguir;
     callback unirse();
     callback descubrir(string);
+    in property <int> estados-nuevos;
+    callback estados();
     in property <bool> canal-con-enlace;
     in-out property <bool> dejando-canal;
     property <bool> con-columna: !root.lite && !root.canal;
@@ -1845,6 +1847,10 @@ export component VentanaConversacion inherits Window {
                 }
                 descubrir(t) => {
                     root.descubrir(t);
+                }
+                estados-nuevos: root.estados-nuevos;
+                estados => {
+                    root.estados();
                 }
             }
             if root.lite: Rectangle {

@@ -1,0 +1,671 @@
+// Estados (historias), como en `docs/mockup/Estados.dc.html`: la lista con sus anillos (en la
+// pestaña de la lista de contactos y en la ventana) y el visor.
+import { ListView, Palette } from "std-widgets.slint";
+import { BarraTitulo, Estilo, Etiqueta, MarcoVentana } from "comunes.slint";
+
+export struct FilaEstado {
+    // «Recientes», «Vistos» u «Ocultos».
+    cabecera: bool,
+    // «Ocultos» se pliega al pulsarla.
+    plegable: bool,
+    plegada: bool,
+    cuenta: string,
+    id: string,
+    titulo: string,
+    // «hace 20 min · 3 estados».
+    detalle: string,
+    iniciales: string,
+    fondo: color,
+    tinta: color,
+    // Los trozos del anillo (uno por estado), en un dibujo de 48 × 48.
+    anillo-nuevos: string,
+    anillo-vistos: string,
+    nuevos: bool,
+    // «Mi estado».
+    propio: bool,
+    // El que se está viendo.
+    activa: bool,
+    etiqueta: string,
+    color-etiqueta: color,
+}
+
+export struct ReaccionEstado {
+    // Lo que se manda y cómo se dibuja (con U+FE0F).
+    emoji: string,
+    dibujo: string,
+    elegida: bool,
+}
+
+export component ListaEstados inherits Rectangle {
+    in property <[FilaEstado]> filas;
+    // Cuando no hay ninguna.
+    in property <string> vacio;
+    callback abrir(string, string);
+    callback plegar();
+
+    VerticalLayout {
+        Rectangle {
+            vertical-stretch: 1;
+            if root.filas.length == 0: Text {
+                x: 20px;
+                width: parent.width - 40px;
+                text: root.vacio;
+                color: Estilo.secundario-2;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+
+            ListView {
+                for f in root.filas: Rectangle {
+                    height: f.cabecera ? 28px : 58px;
+                    background: f.cabecera ? transparent : f.activa ? #dbe9fb : zona.has-hover ? #eef5fd : f.propio ? #f0f6fd : transparent;
+                    if f.cabecera: HorizontalLayout {
+                        padding-left: 12px;
+                        padding-bottom: 4px;
+                        spacing: 6px;
+                        alignment: start;
+                        if f.plegable: Path {
+                            width: 10px;
+                            height: 10px;
+                            y: parent.height - self.height - 7px;
+                            viewbox-width: 10;
+                            viewbox-height: 10;
+                            commands: f.plegada ? "M 3.5 2 L 6.5 5 L 3.5 8" : "M 2 3.5 L 5 6.5 L 8 3.5";
+                            stroke: Estilo.cabecera-grupo;
+                            stroke-width: 1.4px;
+                            fill: transparent;
+                        }
+                        Text {
+                            text: f.titulo;
+                            color: Estilo.cabecera-grupo;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: bottom;
+                        }
+
+                        Text {
+                            text: f.detalle;
+                            color: Estilo.secundario-2;
+                            font-size: 12px;
+                            vertical-alignment: bottom;
+                        }
+                    }
+                    if !f.cabecera: HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 48px;
+                                height: 48px;
+                                Path {
+                                    width: 48px;
+                                    height: 48px;
+                                    viewbox-width: 48;
+                                    viewbox-height: 48;
+                                    commands: f.anillo-vistos;
+                                    stroke: #b6c2cf;
+                                    stroke-width: 2px;
+                                    fill: transparent;
+                                }
+
+                                Path {
+                                    width: 48px;
+                                    height: 48px;
+                                    viewbox-width: 48;
+                                    viewbox-height: 48;
+                                    commands: f.anillo-nuevos;
+                                    stroke: Estilo.disponible;
+                                    stroke-width: 2.5px;
+                                    fill: transparent;
+                                }
+
+                                Rectangle {
+                                    width: 38px;
+                                    height: 38px;
+                                    border-radius: 19px;
+                                    background: f.fondo;
+                                    Text {
+                                        text: f.iniciales;
+                                        color: f.tinta;
+                                        font-weight: 600;
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: f.titulo;
+                                color: Estilo.texto;
+                                font-weight: f.nuevos || f.propio ? 600 : 400;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: f.detalle;
+                                color: Estilo.secundario;
+                                font-size: 12px;
+                                overflow: elide;
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            Etiqueta {
+                                texto: f.etiqueta;
+                                fondo: f.color-etiqueta;
+                            }
+                        }
+                    }
+                    zona := TouchArea {
+                        enabled: !f.cabecera || f.plegable;
+                        mouse-cursor: self.enabled ? pointer : default;
+                        clicked => {
+                            if (f.cabecera) {
+                                root.plegar();
+                            } else {
+                                root.abrir(f.cuenta, f.id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: #e1e9f3;
+        }
+
+        Text {
+            // Con márgenes (un Text no tiene relleno).
+            height: 40px;
+            text: "Desaparecen solos, casi siempre a las 24 horas. Al abrir uno,\nquien lo publicó puede ver que lo has visto.";
+            color: Estilo.secundario-2;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+component BotonOscuro inherits Rectangle {
+    in property <string> icono;
+    in property <string> nombre;
+    in property <length> lado: 32px;
+    in property <bool> redondo;
+    callback clicked();
+    width: root.lado;
+    height: root.lado;
+    border-radius: root.redondo ? root.lado / 2 : 4px;
+    background: zona.has-hover ? #ffffff40 : root.redondo ? #ffffff26 : transparent;
+    accessible-role: button;
+    accessible-label: root.nombre;
+    Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: root.icono;
+        stroke: #ffffff;
+        stroke-width: 1.6px;
+        fill: transparent;
+    }
+
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component VentanaEstados inherits Window {
+    title: "Zumby · Estados";
+    no-frame: true;
+    background: transparent;
+    preferred-width: 900px;
+    preferred-height: 700px;
+    min-width: 780px;
+    min-height: 440px;
+    default-font-family: Estilo.fuente;
+    default-font-size: 13px;
+
+    in property <[FilaEstado]> filas;
+    // Lo que se está viendo: 0 nada, 1 foto, 2 texto, 3 vídeo, 4 un aviso (`estado`).
+    in property <int> tipo;
+    in property <string> estado;
+    in property <string> titulo;
+    in property <string> detalle;
+    in property <string> iniciales;
+    in property <color> fondo;
+    in property <color> tinta;
+    // «Estado 2 de 3» y cuánto se lleva de ese (de 0 a 1).
+    in property <int> total;
+    in property <int> actual;
+    in property <float> progreso;
+    in property <image> foto;
+    in property <string> texto;
+    in property <color> fondo-texto: #2b4c7e;
+    in property <string> pie;
+    in property <bool> pausado;
+    in property <bool> sin-sonido;
+    in property <bool> puede-responder;
+    in property <string> nombre-corto;
+    in property <[ReaccionEstado]> reacciones;
+    // «Respuesta enviada», «14 visualizaciones».
+    in property <string> aviso;
+    // El vídeo no se puede ver aquí dentro (Linux): se ofrece la ventana aparte.
+    in property <bool> video-fuera;
+    out property <length> hueco-x: hueco.absolute-position.x;
+    out property <length> hueco-y: hueco.absolute-position.y;
+    out property <length> hueco-ancho: hueco.width;
+    out property <length> hueco-alto: hueco.height;
+
+    callback arrastrar();
+    callback minimizar();
+    callback maximizar();
+    callback cerrar();
+    callback abrir(string, string);
+    callback plegar();
+    callback anterior();
+    callback siguiente();
+    callback pausar();
+    callback sonido();
+    callback dejar-de-ver();
+    callback reaccionar(string);
+    callback responder(string);
+    // El cuadro de responder tiene el foco: mientras, no se pasa al siguiente.
+    callback escribiendo(bool);
+    callback abrir-video-fuera();
+
+    public function enfocar() {
+        teclas.focus();
+    }
+    public function vaciar-respuesta() {
+        respuesta.text = "";
+    }
+
+    init => {
+        Palette.color-scheme = ColorScheme.light;
+    }
+
+    MarcoVentana {
+        teclas := FocusScope {
+            key-pressed(e) => {
+                if (e.text == Key.Escape) {
+                    root.cerrar();
+                    return accept;
+                }
+                if (e.text == Key.LeftArrow) {
+                    root.anterior();
+                    return accept;
+                }
+                if (e.text == Key.RightArrow) {
+                    root.siguiente();
+                    return accept;
+                }
+                if (e.text == " ") {
+                    root.pausar();
+                    return accept;
+                }
+                reject
+            }
+            VerticalLayout {
+                padding: 1px;
+                BarraTitulo {
+                    titulo: "Estados";
+                    maximizar: true;
+                    arrastrar => {
+                        root.arrastrar();
+                    }
+                    minimizado => {
+                        root.minimizar();
+                    }
+                    maximizado => {
+                        root.maximizar();
+                    }
+                    cerrado => {
+                        root.cerrar();
+                    }
+                }
+
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    ListaEstados {
+                        width: 300px;
+                        background: #fbfdff;
+                        filas: root.filas;
+                        vacio: "No hay estados recientes.";
+                        abrir(cuenta, id) => {
+                            root.abrir(cuenta, id);
+                        }
+                        plegar => {
+                            root.plegar();
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        background: #0f1722;
+                        border-bottom-right-radius: 7px;
+                        if root.tipo == 0: Text {
+                            text: "Elige un estado de la lista";
+                            color: #b8c4d2;
+                        }
+
+                        VerticalLayout {
+                            visible: root.tipo != 0;
+                            padding-left: 20px;
+                            padding-right: 20px;
+                            padding-top: 12px;
+                            padding-bottom: 14px;
+                            spacing: 10px;
+                            // Sin layout: vacío, su ancho máximo (0) sería el de la ventana.
+                            barras := Rectangle {
+                                height: 3px;
+                                property <length> separacion: root.total > 30 ? 1px : 4px;
+                                property <length> ancho: (self.width + self.separacion) / max(1, root.total);
+                                for i in root.total: Rectangle {
+                                    x: i * barras.ancho;
+                                    width: barras.ancho - barras.separacion;
+                                    border-radius: 1.5px;
+                                    background: #ffffff4d;
+                                    Rectangle {
+                                        x: 0;
+                                        border-radius: 1.5px;
+                                        width: i < root.actual ? parent.width : i == root.actual ? parent.width * clamp(root.progreso, 0, 1) : 0px;
+                                        background: #ffffff;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                height: 36px;
+                                spacing: 10px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 34px;
+                                        height: 34px;
+                                        border-radius: 17px;
+                                        background: root.fondo;
+                                        Text {
+                                            text: root.iniciales;
+                                            color: root.tinta;
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    Text {
+                                        text: root.titulo;
+                                        color: #ffffff;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        text: root.detalle;
+                                        color: #b8c4d2;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    BotonOscuro {
+                                        nombre: root.pausado ? "Seguir" : "Pausar";
+                                        icono: root.pausado ? "M 5 3 L 13 8 L 5 13 Z" : "M 5 3 L 5 13 M 11 3 L 11 13";
+                                        clicked => {
+                                            root.pausar();
+                                        }
+                                    }
+                                }
+
+                                if root.tipo == 3: VerticalLayout {
+                                    alignment: center;
+                                    BotonOscuro {
+                                        nombre: root.sin-sonido ? "Activar el sonido" : "Quitar el sonido";
+                                        icono: "M 2 6 L 5 6 L 9 3 L 9 13 L 5 10 L 2 10 Z"
+                                            + (root.sin-sonido ? " M 11.5 6 L 15 10 M 15 6 L 11.5 10" : " M 11.5 5.5 A 3.5 3.5 0 0 1 11.5 10.5");
+                                        clicked => {
+                                            root.sonido();
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    BotonOscuro {
+                                        nombre: "Dejar de ver";
+                                        icono: "M 4 4 L 12 12 M 12 4 L 4 12";
+                                        clicked => {
+                                            root.dejar-de-ver();
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                vertical-stretch: 1;
+                                spacing: 14px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    BotonOscuro {
+                                        lado: 36px;
+                                        redondo: true;
+                                        nombre: "Estado anterior";
+                                        icono: "M 10 3 L 5 8 L 10 13";
+                                        clicked => {
+                                            root.anterior();
+                                        }
+                                    }
+                                }
+
+                                hueco := Rectangle {
+                                    horizontal-stretch: 1;
+                                    if root.tipo == 1: Image {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        source: root.foto;
+                                        image-fit: contain;
+                                    }
+                                    if root.tipo == 2: Rectangle {
+                                        width: min(parent.width, parent.height * 0.62);
+                                        border-radius: 10px;
+                                        background: root.fondo-texto;
+                                        clip: true;
+                                        Text {
+                                            width: parent.width - 32px;
+                                            text: root.texto;
+                                            color: #ffffff;
+                                            font-size: root.texto.character-count > 160 ? 16px : 22px;
+                                            font-weight: 600;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            wrap: word-wrap;
+                                            overflow: elide;
+                                            max-height: parent.height - 32px;
+                                        }
+                                    }
+                                    if root.tipo == 4 || (root.tipo == 3 && root.video-fuera): VerticalLayout {
+                                        alignment: center;
+                                        spacing: 10px;
+                                        Text {
+                                            text: root.tipo == 3 ? "Este vídeo se abre en una ventana aparte." : root.estado;
+                                            color: #b8c4d2;
+                                            horizontal-alignment: center;
+                                            wrap: word-wrap;
+                                        }
+
+                                        if root.tipo == 3: HorizontalLayout {
+                                            alignment: center;
+                                            BotonOscuro {
+                                                lado: 44px;
+                                                redondo: true;
+                                                nombre: "Ver el vídeo";
+                                                icono: "M 5 3 L 13 8 L 5 13 Z";
+                                                clicked => {
+                                                    root.abrir-video-fuera();
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // Encima de la foto. Sobre un vídeo no se puede: es una vista nativa.
+                                    if root.tipo == 1 && root.pie != "": Rectangle {
+                                        x: (parent.width - self.width) / 2;
+                                        y: parent.height - self.height - 16px;
+                                        width: min(parent.width - 24px, pie-foto.preferred-width + 24px);
+                                        height: pie-foto.height + 16px;
+                                        border-radius: 6px;
+                                        background: #00000099;
+                                        pie-foto := Text {
+                                            width: min(self.preferred-width, hueco.width - 48px);
+                                            height: min(self.preferred-height, hueco.height / 3);
+                                            text: root.pie;
+                                            color: #ffffff;
+                                            font-size: 14px;
+                                            font-weight: 600;
+                                            horizontal-alignment: center;
+                                            wrap: word-wrap;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    BotonOscuro {
+                                        lado: 36px;
+                                        redondo: true;
+                                        nombre: "Estado siguiente";
+                                        icono: "M 6 3 L 11 8 L 6 13";
+                                        clicked => {
+                                            root.siguiente();
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.tipo == 3 && root.pie != "": Text {
+                                max-height: 60px;
+                                text: root.pie;
+                                color: #ffffff;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                                overflow: elide;
+                            }
+                            Text {
+                                height: 16px;
+                                text: root.aviso;
+                                color: #b8c4d2;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                                overflow: elide;
+                            }
+
+                            HorizontalLayout {
+                                height: 36px;
+                                spacing: 8px;
+                                campo := Rectangle {
+                                    visible: root.puede-responder;
+                                    horizontal-stretch: 1;
+                                    border-radius: 18px;
+                                    border-width: 1px;
+                                    border-color: respuesta.has-focus ? #ffffff : #ffffff59;
+                                    respuesta := TextInput {
+                                        x: 14px;
+                                        width: parent.width - 28px;
+                                        height: parent.height;
+                                        enabled: root.puede-responder;
+                                        color: #ffffff;
+                                        text-cursor-width: 1px;
+                                        single-line: true;
+                                        vertical-alignment: center;
+                                        changed has-focus => {
+                                            root.escribiendo(self.has-focus);
+                                        }
+                                        accepted => {
+                                            root.responder(self.text);
+                                        }
+                                        key-pressed(e) => {
+                                            if (e.text == Key.Escape) {
+                                                teclas.focus();
+                                                return accept;
+                                            }
+                                            reject
+                                        }
+                                    }
+
+                                    if respuesta.text == "": Text {
+                                        x: 14px;
+                                        width: parent.width - 28px;
+                                        overflow: elide;
+                                        text: "Responder a " + root.nombre-corto + "...";
+                                        color: #ffffff99;
+                                    }
+                                }
+
+                                for r in root.reacciones: Rectangle {
+                                    width: 36px;
+                                    height: 36px;
+                                    border-radius: 18px;
+                                    background: r.elegida ? #1f6fd1 : zona-reaccion.has-hover ? #ffffff40 : #ffffff1f;
+                                    accessible-role: button;
+                                    accessible-label: "Reaccionar con " + r.dibujo;
+                                    Text {
+                                        text: r.dibujo;
+                                        font-family: Estilo.fuente-emojis;
+                                        font-size: 17px;
+                                    }
+
+                                    zona-reaccion := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.reaccionar(r.emoji);
+                                        }
+                                    }
+                                }
+
+                                if root.puede-responder: Rectangle {
+                                    width: 74px;
+                                    border-radius: 18px;
+                                    background: @linear-gradient(180deg, #3d8be6 0%, #1f6fd1 100%);
+                                    opacity: respuesta.text == "" ? 0.5 : 1;
+                                    accessible-role: button;
+                                    accessible-label: "Enviar la respuesta";
+                                    Text {
+                                        text: "Enviar";
+                                        color: #ffffff;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                    }
+
+                                    TouchArea {
+                                        enabled: respuesta.text != "";
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.responder(respuesta.text);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

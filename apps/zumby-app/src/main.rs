@@ -28,6 +28,8 @@
 //!   --pulsar ID           (con --abrir) pulsa el mensaje ID (reproduce la nota, abre el vídeo…)
 //!   --responder ID        (con --abrir) como «Responder» en el mensaje ID (con --enviar, lo envía)
 //!   --accion canal:QUE    (con --abrir 7) «silenciar», «compartir», «dejar» (el diálogo) o «dejar-ya» (también en un grupo)
+//!   --estados CHAT        abre los estados de CHAT de la primera cuenta que los tenga («», solo la ventana).
+//!                         Con `--accion estados:siguiente|pausar|reaccionar|responder`; con --captura, la guarda
 //!   --pestana N           pestaña de la lista (0 contactos, 1 estados, 2 canales)
 //!   --descubrir TEXTO     abre «Descubrir canales» y busca TEXTO («», los recomendados). Con
 //!                         `--accion descubrir:ver` abre el primero, y con `descubrir:seguir` lo
@@ -82,6 +84,7 @@ mod formato;
 mod fotograma;
 mod fuente_emojis;
 mod grabar;
+mod historias;
 mod importar_paquete;
 mod lista;
 mod lite;
@@ -158,6 +161,7 @@ struct Opciones {
     ajustes: Option<i32>,
     descubrir: Option<String>,
     pestana: Option<i32>,
+    estados: Option<String>,
 }
 
 fn opciones() -> Opciones {
@@ -195,6 +199,7 @@ fn opciones() -> Opciones {
         ajustes: None,
         descubrir: None,
         pestana: None,
+        estados: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -236,6 +241,7 @@ fn opciones() -> Opciones {
             "--modo" => o.modo = args.next(),
             "--ajustes" => o.ajustes = args.next().and_then(|s| s.parse().ok()),
             "--pestana" => o.pestana = args.next().and_then(|n| n.parse().ok()),
+            "--estados" => o.estados = args.next(),
             "--descubrir" => o.descubrir = args.next(),
             "--salir-tras" => o.salir_tras = args.next().and_then(|s| s.parse().ok()),
             otro => eprintln!("[zumby] opción desconocida: {otro}"),
@@ -294,6 +300,7 @@ pub struct App {
     pub visor: RefCell<Option<Rc<visor::Visor>>>,
     /// La ventana de buscar canales, si está abierta.
     pub descubrir: RefCell<Option<Rc<descubrir::Descubrir>>>,
+    pub historias: historias::Historias,
     /// Presencia de los contactos (no se guarda: llega de los módulos al conectar).
     pub presencias: RefCell<lista::Presencias>,
     /// Junta los avisos de presencia (al conectar llegan cientos) en un solo repintado de la lista.
@@ -457,6 +464,14 @@ fn conectar_principal(app: &Rc<App>) {
         let con = con.clone();
         move || con(&|app| app.abrir_ajustes(None))
     });
+    p.on_abrir_estado({
+        let con = con.clone();
+        move |cuenta, chat| con(&|app| historias::abrir(app, Some((&cuenta, &chat))))
+    });
+    p.on_plegar_estados({
+        let con = con.clone();
+        move || con(&|app| historias::plegar(app))
+    });
     p.on_descubrir({
         let con = con.clone();
         move |texto| con(&|app| descubrir::abrir(app, &texto))
@@ -560,6 +575,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         lite: RefCell::default(),
         visor: RefCell::default(),
         descubrir: RefCell::default(),
+        historias: Default::default(),
         presencias: RefCell::default(),
         repintar_lista: Timer::default(),
         reloj_presencia: Timer::default(),
@@ -816,6 +832,30 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let Some(n) = op.pestana {
         app.principal.invoke_cambiar_pestana(n);
     }
+    let _estados = op.estados.map(|chat| {
+        let debil = Rc::downgrade(&app);
+        let (captura, accion) = (op.captura.clone(), op.accion.clone());
+        let t = Timer::default();
+        t.start(slint::TimerMode::SingleShot, Duration::from_millis(1800), move || {
+            let Some(app) = debil.upgrade() else { return };
+            let cuenta = app.nucleo.historias().into_iter().find(|(_, h)| h.chat_id == chat).map(|(c, _)| c);
+            historias::abrir(&app, cuenta.as_deref().map(|c| (c, chat.as_str())));
+            if let Some(que) = accion.as_deref().and_then(|a| a.strip_prefix("estados:")).map(str::to_string) {
+                for (i, que) in que.split(',').map(str::to_string).enumerate() {
+                    let cuando = Duration::from_millis(1500 * (i as u64 + 1));
+                    Timer::single_shot(cuando, move || historias::probar(&que));
+                }
+            }
+            let Some(ruta) = captura.clone() else { return };
+            let debil = Rc::downgrade(&app);
+            Timer::single_shot(Duration::from_millis(op.espera.unwrap_or(3500)), move || {
+                if let Some(app) = debil.upgrade() {
+                    historias::capturar(&app, &ruta);
+                }
+            });
+        });
+        t
+    });
     let _descubrir = op.descubrir.map(|texto| {
         let debil = Rc::downgrade(&app);
         let captura = op.captura.clone();
@@ -921,6 +961,11 @@ impl App {
                     d.pintar(self);
                 }
             }
+            Aviso::Historias { .. } => historias::pintar(self),
+            Aviso::Historia { cuenta, historia, resultado } => {
+                historias::recibida(self, &cuenta, &historia, resultado);
+            }
+            Aviso::HistoriaHecho { cuenta, historia, resultado } => historias::hecho(&cuenta, &historia, resultado),
             Aviso::Reacciones { cuenta, chat, id } => {
                 let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
                 if let Some(c) = abierta {
@@ -1114,6 +1159,7 @@ impl App {
                 if let Some(v) = visor {
                     v.descargado(&cuenta, &fichero, &ruta);
                 }
+                historias::descargado(self, &cuenta, &fichero, &ruta);
             }
             Aviso::Login { cuenta, estado } => {
                 if self.guardadas.borrow().iter().any(|c| c.id == cuenta) {
@@ -1517,6 +1563,13 @@ impl App {
         if let Some(l) = self.lite() {
             l.refrescar_lista(self);
         }
+        historias::pintar(self);
+    }
+
+    /// La cuenta por la que se filtra la lista y lo que se busca en ella.
+    pub fn filtro_y_busqueda(&self) -> (Option<String>, String) {
+        let vista = self.vista.borrow();
+        (vista.filtro.clone(), vista.busqueda.clone())
     }
 
     pub fn lite(&self) -> Option<Rc<lite::Lite>> {

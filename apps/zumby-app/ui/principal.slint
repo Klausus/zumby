@@ -4,6 +4,7 @@
 //
 // Es una vista "tonta": Rust le da las filas ya filtradas y agrupadas (`src/lista.rs`).
 
+import { FilaEstado, ListaEstados } from "estados.slint";
 import { ListView, Palette } from "std-widgets.slint";
 import { Avatar, Etiqueta, BarraTitulo, MarcoVentana, Estilo, Punto, IconoGrupo, IconoBot, Candado } from "comunes.slint";
 
@@ -263,6 +264,10 @@ export component MainWindow inherits Window {
     // 0 = Contactos, 1 = Estados, 2 = Canales.
     in property <int> pestana;
     in property <int> estados-nuevos;
+    in property <[FilaEstado]> estados;
+    in property <string> estados-vacio;
+    callback abrir-estado(string, string);
+    callback plegar-estados();
     in property <int> canales-sin-leer;
     in property <[FiltroCuenta]> filtros;
     in property <[FilaLista]> filas;
@@ -558,7 +563,7 @@ export component MainWindow inherits Window {
 
                         buscador := Entrada {
                             horizontal-stretch: 1;
-                            aviso: root.pestana == 2 ? "Buscar canales..." : "Buscar contactos o grupos...";
+                            aviso: root.pestana == 2 ? "Buscar canales..." : root.pestana == 1 ? "Buscar en los estados..." : "Buscar contactos o grupos...";
                             editado(t) => {
                                 root.buscar(t);
                             }
@@ -623,8 +628,19 @@ export component MainWindow inherits Window {
                 background: #e1e9f3;
             }
 
+            if root.pestana == 1: ListaEstados {
+                vertical-stretch: 1;
+                filas: root.estados;
+                vacio: root.estados-vacio;
+                abrir(cuenta, id) => {
+                    root.abrir-estado(cuenta, id);
+                }
+                plegar => {
+                    root.plegar-estados();
+                }
+            }
             // La lista.
-            Rectangle {
+            if root.pestana != 1: Rectangle {
                 vertical-stretch: 1;
                 if root.filas.length == 0: Text {
                     x: 20px;

@@ -210,7 +210,8 @@ pub fn filas(
 ) -> (Vec<FilaLista>, String) {
     // TODO(i18n): textos con Fluent (§9).
     if vista.pestana == ESTADOS {
-        return (Vec::new(), "Los estados de WhatsApp y las historias de Telegram llegarán más adelante.".into());
+        // Tienen su propia lista (`historias.rs`).
+        return (Vec::new(), String::new());
     }
     let buscando = normalizar(vista.busqueda.trim());
     let visibles = chats.iter().filter(|(cuenta, c)| {

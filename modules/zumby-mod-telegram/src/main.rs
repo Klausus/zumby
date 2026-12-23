@@ -23,12 +23,13 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use zumby_protocol::{
     self as proto, BotCommand, BotInfo, BotKeyboard, Capabilities, ChatActivity, ChatInfo, ChatKeyboardEvent, ChatKind,
-    ChatMemberInfo, ChatSummary, CheckCodeParams, CheckPasswordParams, CodeNeededEvent, DownloadFileParams,
-    DownloadFileResult, Encryption, GetChatInfoParams, GetHistoryParams, HelloParams, HelloResult, InlineQueryParams,
-    InlineResults, LoggedInEvent, LoginParams, MarkReadParams, MediaKind, Message, MessageDeletedEvent,
-    MessageEditedEvent, MessageStatus, Notification, PROTOCOL_VERSION, PasswordNeededEvent, PresenceEvent,
-    PresenceStatus, PressButtonParams, PressButtonResult, QrCodeEvent, ReceiptEvent, Response, RpcError,
-    SendInlineResultParams, SendMediaParams, SendTextParams, TypingEvent, events, methods,
+    ChatMemberInfo, ChatStories, ChatSummary, CheckCodeParams, CheckPasswordParams, CodeNeededEvent,
+    DownloadFileParams, DownloadFileResult, Encryption, GetChatInfoParams, GetHistoryParams, HelloParams, HelloResult,
+    InlineQueryParams, InlineResults, LoggedInEvent, LoginParams, MarkReadParams, MediaKind, Message,
+    MessageDeletedEvent, MessageEditedEvent, MessageStatus, Notification, PROTOCOL_VERSION, PasswordNeededEvent,
+    PresenceEvent, PresenceStatus, PressButtonParams, PressButtonResult, QrCodeEvent, ReactStoryParams, ReceiptEvent,
+    ReplyStoryParams, Response, RpcError, SendInlineResultParams, SendMediaParams, SendTextParams, SetStoryOpenParams,
+    Story, StoryItem, StoryRef, TypingEvent, events, methods,
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 use zumby_protocol::{
@@ -107,6 +108,10 @@ struct Estado {
     /// Presencia de cada usuario (llega con `updateUser` y cambia con `updateUserStatus`).
     presencias: HashMap<i64, PresenceStatus>,
     chats: HashMap<i64, Chat>,
+    /// Los estados (historias) sin caducar de cada chat.
+    historias: HashMap<i64, types::ChatActiveStories>,
+    /// Ya se ha contestado a `list_stories`: los cambios se avisan con `stories`.
+    historias_pedidas: bool,
     /// Participantes de cada grupo básico o supergrupo: (es supergrupo, id) → número. Llegan con
     /// `updateBasicGroup`, `updateSupergroup` y `updateSupergroupFullInfo`, a veces antes que el chat.
     miembros: HashMap<(bool, i64), u32>,
@@ -322,6 +327,47 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
                 reactions: reacciones_posibles(m, chat, id).await,
             }))
         }
+        methods::LIST_STORIES => Ok(json!(lista_historias(m).await)),
+        methods::GET_STORY => {
+            let p: StoryRef = parametros(params)?;
+            Ok(json!(historia(m, &p).await?))
+        }
+        methods::SET_STORY_OPEN => {
+            let p: SetStoryOpenParams = parametros(params)?;
+            let (chat, id) = id_historia(&p.chat_id, &p.story_id)?;
+            if p.open {
+                functions::open_story(chat, id, m.cliente()).await
+            } else {
+                functions::close_story(chat, id, m.cliente()).await
+            }
+            .map_err(error_td)?;
+            Ok(Value::Null)
+        }
+        methods::REACT_STORY => {
+            let p: ReactStoryParams = parametros(params)?;
+            let (chat, id) = id_historia(&p.chat_id, &p.story_id)?;
+            let tipo = p.emoji.map(|emoji| enums::ReactionType::Emoji(types::ReactionTypeEmoji { emoji }));
+            functions::set_story_reaction(chat, id, tipo, true, m.cliente()).await.map_err(error_td)?;
+            Ok(Value::Null)
+        }
+        methods::REPLY_STORY => {
+            let p: ReplyStoryParams = parametros(params)?;
+            let (chat, story_id) = id_historia(&p.chat_id, &p.story_id)?;
+            let contenido = enums::InputMessageContent::InputMessageText(types::InputMessageText {
+                text: convertir::texto_tdlib(&p.text),
+                link_preview_options: None,
+                clear_draft: false,
+            });
+            let responde = enums::InputMessageReplyTo::Story(types::InputMessageReplyToStory {
+                story_poster_chat_id: chat,
+                story_id,
+            });
+            let enums::Message::Message(temporal) =
+                functions::send_message(chat, None, Some(responde), None, contenido, m.cliente())
+                    .await
+                    .map_err(error_td)?;
+            Ok(json!(esperar_envio(m, temporal.id, ESPERA_ENVIO).await?))
+        }
         methods::REACT => {
             let p: ReactParams = parametros(params)?;
             let (chat, id) = (id_numerico(&p.chat_id)?, id_numerico(&p.message_id)?);
@@ -466,8 +512,8 @@ fn capacidades() -> Capabilities {
         // 7: las fotos enviadas juntas llevan su álbum.
         bots: true,
         channels: true,
+        statuses: true,
         message_format: 7,
-        ..Capabilities::default()
     }
 }
 
@@ -923,6 +969,11 @@ async fn reacciones_posibles(m: &Modulo, chat: i64, id: i64) -> Vec<String> {
     else {
         return Vec::new();
     };
+    emojis_de(&r)
+}
+
+/// Las reacciones con emoji que no piden Premium, sin repetir.
+fn emojis_de(r: &types::AvailableReactions) -> Vec<String> {
     let mut emojis: Vec<String> = Vec::new();
     for x in r.top_reactions.iter().chain(&r.popular_reactions).chain(&r.recent_reactions) {
         if let (false, enums::ReactionType::Emoji(e)) = (x.needs_premium, &x.r#type)
@@ -933,6 +984,76 @@ async fn reacciones_posibles(m: &Modulo, chat: i64, id: i64) -> Vec<String> {
     }
     emojis.truncate(12);
     emojis
+}
+
+fn id_historia(chat: &str, id: &str) -> Result<(i64, i32), RpcError> {
+    let id = i32::try_from(id_numerico(id)?).map_err(|_| RpcError::new(RpcError::INVALID_PARAMS, "id no válido"))?;
+    Ok((id_numerico(chat)?, id))
+}
+
+/// Pide las listas de estados (la principal y la de los ocultos) y contesta con todos.
+async fn lista_historias(m: &Arc<Modulo>) -> Vec<ChatStories> {
+    for lista in [enums::StoryList::Main, enums::StoryList::Archive] {
+        // Cada petición trae más; con un 404 ya están todos.
+        for _ in 0..10 {
+            if let Err(e) = functions::load_active_stories(lista.clone(), m.cliente()).await {
+                if e.code != 404 {
+                    eprintln!("[mod-telegram] no se pudieron pedir los estados: {}", e.message);
+                }
+                break;
+            }
+        }
+    }
+    m.barrera().await;
+    let mut estado = m.estado();
+    estado.historias_pedidas = true;
+    let todas: Vec<ChatStories> = estado.historias.values().filter_map(|h| de_historias(&estado, h)).collect();
+    let sin_lista = estado.historias.values().filter(|h| h.list.is_none()).count();
+    let sin_chat = estado.historias.keys().filter(|c| !estado.chats.contains_key(c)).count();
+    eprintln!(
+        "[mod-telegram] estados: {} personas o canales, de {} recibidos ({sin_lista} fuera de las listas, {sin_chat} sin chat)",
+        todas.len(),
+        estado.historias.len()
+    );
+    todas
+}
+
+/// Los estados de un chat. `None`, si no tienen que salir (de alguien que no sigues). Los directos no
+/// se pueden ver en Zumby.
+fn de_historias(estado: &Estado, h: &types::ChatActiveStories) -> Option<ChatStories> {
+    let is_self = estado.yo == Some(h.chat_id);
+    let chat = estado.chats.get(&h.chat_id)?;
+    if h.list.is_none() && !is_self && !h.stories.is_empty() {
+        return None;
+    }
+    let stories = h.stories.iter().filter(|s| !s.is_live).map(|s| StoryItem {
+        id: s.story_id.to_string(),
+        date: i64::from(s.date),
+        seen: s.story_id <= h.max_read_story_id,
+    });
+    Some(ChatStories {
+        chat_id: h.chat_id.to_string(),
+        title: chat.titulo.clone(),
+        kind: chat.tipo,
+        is_self,
+        hidden: matches!(h.list, Some(enums::StoryList::Archive)),
+        stories: stories.collect(),
+    })
+}
+
+async fn historia(m: &Arc<Modulo>, p: &StoryRef) -> Result<Story, RpcError> {
+    let (chat, id) = id_historia(&p.chat_id, &p.story_id)?;
+    let enums::Story::Story(h) = functions::get_story(chat, id, false, m.cliente()).await.map_err(error_td)?;
+    let propia = m.estado().yo == Some(chat);
+    let reactions = if propia {
+        Vec::new()
+    } else {
+        match functions::get_story_available_reactions(8, m.cliente()).await {
+            Ok(enums::AvailableReactions::AvailableReactions(r)) => emojis_de(&r),
+            Err(_) => Vec::new(),
+        }
+    };
+    Ok(convertir::historia(&h, reactions))
 }
 
 /// Cambia el texto de un mensaje propio o, si lleva multimedia, su pie.
@@ -1270,6 +1391,20 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
             }
             estado.usuarios.insert(u.id, (nombre, bot));
             estado.presencias.insert(u.id, presencia(&u.status));
+        }
+        U::ChatActiveStories(u) => {
+            let mut estado = m.estado();
+            let h = u.active_stories;
+            let evento = estado.historias_pedidas.then(|| de_historias(&estado, &h)).flatten();
+            if h.stories.is_empty() {
+                estado.historias.remove(&h.chat_id);
+            } else {
+                estado.historias.insert(h.chat_id, h);
+            }
+            drop(estado);
+            if let Some(evento) = evento {
+                m.salida.evento(events::STORIES, evento);
+            }
         }
         U::UserStatus(u) => {
             let eventos = {

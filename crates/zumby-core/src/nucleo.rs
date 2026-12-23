@@ -20,12 +20,13 @@ use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use zumby_protocol::{
-    Capabilities, ChatInfo, ChatKeyboardEvent, ChatKind, ChatMessage, ChatSummary, CheckCodeParams,
+    Capabilities, ChatInfo, ChatKeyboardEvent, ChatKind, ChatMessage, ChatStories, ChatSummary, CheckCodeParams,
     CheckPasswordParams, CodeNeededEvent, DownloadFileParams, DownloadFileResult, FormattedText, GetChatInfoParams,
     GetHistoryParams, InlineQueryParams, InlineResults, LoggedInEvent, LoginParams, MarkReadParams, MediaKind,
     MessageDeletedEvent, MessageEditedEvent, MessageStatus, Notification, PasswordNeededEvent, PresenceEvent,
-    PressButtonParams, PressButtonResult, QrCodeEvent, ReceiptEvent, SendInlineResultParams, SendMediaParams,
-    SendTextParams, TypingEvent, events, methods,
+    PressButtonParams, PressButtonResult, QrCodeEvent, ReactStoryParams, ReceiptEvent, ReplyStoryParams,
+    SendInlineResultParams, SendMediaParams, SendTextParams, SetStoryOpenParams, Story, StoryRef, TypingEvent, events,
+    methods,
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 use zumby_protocol::{
@@ -122,6 +123,22 @@ pub enum Aviso {
     ChatQuitado {
         cuenta: String,
         chat: String,
+    },
+    /// Han cambiado los estados de alguien ([`Nucleo::historias`]).
+    Historias {
+        cuenta: String,
+    },
+    /// Un estado pedido con [`Nucleo::pedir_historia`].
+    Historia {
+        cuenta: String,
+        historia: StoryRef,
+        resultado: Result<Box<Story>, String>,
+    },
+    /// Se ha contestado o reaccionado a un estado, o ha fallado.
+    HistoriaHecho {
+        cuenta: String,
+        historia: StoryRef,
+        resultado: Result<HechoHistoria, String>,
     },
     /// Se ha entrado con un enlace de invitación ([`Nucleo::unirse_con_enlace`]).
     Unido {
@@ -281,6 +298,14 @@ pub enum EstadoLogin {
 
 type Avisar = Arc<dyn Fn(Aviso) + Send + Sync>;
 
+/// Lo que se ha hecho con un estado (`Aviso::HistoriaHecho`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HechoHistoria {
+    Respondida,
+    /// Tu reacción ahora.
+    Reaccion(Option<String>),
+}
+
 struct CuentaViva {
     cuenta: Cuenta,
     almacen: Mutex<Almacen>,
@@ -288,6 +313,8 @@ struct CuentaViva {
     /// Chats que ya se han puesto al día (o se están poniendo) desde que se vinculó la cuenta:
     /// después, lo nuevo llega por eventos. Se vacía en cada `logged_in`.
     al_dia: Mutex<std::collections::HashSet<String>>,
+    /// Los estados sin caducar, por chat. No se guardan: el módulo los da al vincularse.
+    historias: Mutex<HashMap<String, ChatStories>>,
 }
 
 struct Interno {
@@ -335,6 +362,7 @@ impl Interno {
             almacen: Mutex::new(almacen),
             nombre_propio: Mutex::new(None),
             al_dia: Mutex::default(),
+            historias: Mutex::default(),
         };
         self.cuentas.write().unwrap_or_else(|e| e.into_inner()).insert(d.id, Arc::new(viva));
         Ok(())
@@ -342,6 +370,10 @@ impl Interno {
 }
 
 impl CuentaViva {
+    fn historias(&self) -> MutexGuard<'_, HashMap<String, ChatStories>> {
+        self.historias.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn almacen(&self) -> MutexGuard<'_, Almacen> {
         // Si un hilo cayó con la base bloqueada, la base sigue siendo válida (SQLite es atómico).
         self.almacen.lock().unwrap_or_else(|e| e.into_inner())
@@ -672,6 +704,83 @@ impl Nucleo {
             };
             let resultados = buscar.await.map_err(|e| e.to_string());
             (interno.avisar)(Aviso::Publicos { cuenta, turno, resultados });
+        });
+    }
+
+    /// Los estados sin caducar de todas las cuentas.
+    pub fn historias(&self) -> Vec<(String, ChatStories)> {
+        let cuentas = self.interno.todas();
+        cuentas
+            .iter()
+            .flat_map(|(id, v)| v.historias().values().map(|h| (id.clone(), h.clone())).collect::<Vec<_>>())
+            .collect()
+    }
+
+    /// Pide un estado entero, sin que cuente como visto. Llega con `Aviso::Historia`.
+    pub fn pedir_historia(&self, cuenta: &str, historia: StoryRef) {
+        let Some(runtime) = &self.runtime else { return };
+        let (interno, cuenta) = (self.interno.clone(), cuenta.to_string());
+        runtime.spawn(async move {
+            let pedir = async {
+                let viva = interno.cuenta(&cuenta)?;
+                let valor = viva.cuenta.llamar(methods::GET_STORY, json!(historia)).await?;
+                Ok::<_, NucleoError>(serde_json::from_value(valor).map_err(ModuloError::from)?)
+            };
+            let resultado = pedir.await.map_err(|e| e.to_string());
+            (interno.avisar)(Aviso::Historia { cuenta, historia, resultado });
+        });
+    }
+
+    /// Se empieza o se deja de ver un estado. Al empezar cuenta como visto: quien lo publicó puede
+    /// saberlo.
+    pub fn historia_abierta(&self, cuenta: &str, historia: StoryRef, abierta: bool) {
+        let (interno, id) = (self.interno.clone(), cuenta.to_string());
+        self.en_segundo_plano(cuenta, async move {
+            let params = SetStoryOpenParams { chat_id: historia.chat_id, story_id: historia.story_id, open: abierta };
+            interno.cuenta(&id)?.cuenta.llamar(methods::SET_STORY_OPEN, json!(params)).await?;
+            Ok(())
+        });
+    }
+
+    /// Pone tu reacción a un estado, o la quita (`None`). Termina con `Aviso::HistoriaHecho`.
+    pub fn reaccionar_historia(&self, cuenta: &str, historia: StoryRef, emoji: Option<String>) {
+        let Some(runtime) = &self.runtime else { return };
+        let (interno, cuenta) = (self.interno.clone(), cuenta.to_string());
+        runtime.spawn(async move {
+            let params = ReactStoryParams {
+                chat_id: historia.chat_id.clone(),
+                story_id: historia.story_id.clone(),
+                emoji: emoji.clone(),
+            };
+            let hacer = async {
+                interno.cuenta(&cuenta)?.cuenta.llamar(methods::REACT_STORY, json!(params)).await?;
+                Ok::<_, NucleoError>(HechoHistoria::Reaccion(emoji))
+            };
+            let resultado = hacer.await.map_err(|e| e.to_string());
+            (interno.avisar)(Aviso::HistoriaHecho { cuenta, historia, resultado });
+        });
+    }
+
+    /// Contesta a un estado: el mensaje va al chat con quien lo publicó. Termina con
+    /// `Aviso::HistoriaHecho`.
+    pub fn responder_historia(&self, cuenta: &str, historia: StoryRef, texto: FormattedText) {
+        let Some(runtime) = &self.runtime else { return };
+        let (interno, cuenta) = (self.interno.clone(), cuenta.to_string());
+        runtime.spawn(async move {
+            let params = ReplyStoryParams {
+                chat_id: historia.chat_id.clone(),
+                story_id: historia.story_id.clone(),
+                text: texto,
+            };
+            let hacer = async {
+                let viva = interno.cuenta(&cuenta)?;
+                let valor = viva.cuenta.llamar(methods::REPLY_STORY, json!(params)).await?;
+                let mensaje: ChatMessage = serde_json::from_value(valor).map_err(ModuloError::from)?;
+                guardar_y_avisar(&interno, &cuenta, mensaje, false)?;
+                Ok::<_, NucleoError>(HechoHistoria::Respondida)
+            };
+            let resultado = hacer.await.map_err(|e| e.to_string());
+            (interno.avisar)(Aviso::HistoriaHecho { cuenta, historia, resultado });
         });
     }
 
@@ -1085,6 +1194,13 @@ async fn atender_eventos(interno: Arc<Interno>, mut rx: mpsc::UnboundedReceiver<
     while let Some(Evento { cuenta, evento }) = rx.recv().await {
         match evento {
             EventoCuenta::Estado(estado) => {
+                // Sin conexión no se pueden ver los estados: al volver se piden otra vez.
+                if !matches!(estado, EstadoCuenta::Conectada { .. })
+                    && let Ok(viva) = interno.cuenta(&cuenta)
+                    && !std::mem::take(&mut *viva.historias()).is_empty()
+                {
+                    (interno.avisar)(Aviso::Historias { cuenta: cuenta.clone() });
+                }
                 (interno.avisar)(Aviso::Estado { cuenta, estado });
             }
             // Se sincroniza cuando la cuenta está vinculada (al arrancar con una sesión guardada,
@@ -1176,6 +1292,11 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
                 (interno.avisar)(Aviso::Confirmados { cuenta: cuenta.into(), chat: e.chat_id, ids, estado: e.status });
             }
         }
+        events::STORIES => {
+            let de: ChatStories = serde_json::from_value(params).map_err(json)?;
+            poner_historias(&viva, de);
+            (interno.avisar)(Aviso::Historias { cuenta: cuenta.into() });
+        }
         events::PRESENCE => {
             let evento: PresenceEvent = serde_json::from_value(params).map_err(json)?;
             (interno.avisar)(Aviso::Presencia { cuenta: cuenta.into(), evento });
@@ -1203,6 +1324,15 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
         otro => eprintln!("[nucleo] {cuenta}: evento sin atender: {otro}"),
     }
     Ok(())
+}
+
+fn poner_historias(viva: &CuentaViva, de: ChatStories) {
+    let mut historias = viva.historias();
+    if de.stories.is_empty() {
+        historias.remove(&de.chat_id);
+    } else {
+        historias.insert(de.chat_id.clone(), de);
+    }
 }
 
 /// Guarda las visualizaciones que cambian y avisa de ellas.
@@ -1330,6 +1460,27 @@ async fn rellenar(viva: &CuentaViva, chat: &str) -> Result<usize, NucleoError> {
     Ok(total)
 }
 
+async fn sincronizar_historias(interno: Arc<Interno>, cuenta: String) {
+    let pedir = async {
+        let viva = interno.cuenta(&cuenta)?;
+        let valor = viva.cuenta.llamar(methods::GET_CAPABILITIES, Value::Null).await?;
+        let capacidades: Capabilities = serde_json::from_value(valor).map_err(ModuloError::from)?;
+        if !capacidades.statuses {
+            return Ok(());
+        }
+        let valor = viva.cuenta.llamar(methods::LIST_STORIES, Value::Null).await?;
+        let todas: Vec<ChatStories> = serde_json::from_value(valor).map_err(ModuloError::from)?;
+        for de in todas {
+            poner_historias(&viva, de);
+        }
+        (interno.avisar)(Aviso::Historias { cuenta: cuenta.clone() });
+        Ok::<_, NucleoError>(())
+    };
+    if let Err(e) = pedir.await {
+        eprintln!("[nucleo] {cuenta}: no se pudieron pedir los estados: {e}");
+    }
+}
+
 async fn sincronizar(interno: Arc<Interno>, cuenta: String) {
     let resultado: Result<(), NucleoError> = async {
         let viva = interno.cuenta(&cuenta)?;
@@ -1340,6 +1491,9 @@ async fn sincronizar(interno: Arc<Interno>, cuenta: String) {
         let chats: Vec<ChatSummary> = serde_json::from_value(valor).map_err(ModuloError::from)?;
         viva.almacen().guardar_chats(&chats)?;
         (interno.avisar)(Aviso::Chats { cuenta: cuenta.clone() });
+
+        // Aparte: los estados no deben retrasar los mensajes, ni al revés.
+        tokio::spawn(sincronizar_historias(interno.clone(), cuenta.clone()));
 
         // Los que ya están abiertos (el módulo acaba de arrancar y no lo sabe).
         let abiertos: Vec<String> = {

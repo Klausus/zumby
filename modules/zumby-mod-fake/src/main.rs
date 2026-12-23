@@ -22,6 +22,7 @@
 
 mod bot;
 mod datos;
+mod historias;
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
@@ -43,6 +44,7 @@ use zumby_protocol::{
     JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchPublicParams,
     SetMutedParams, ViewMessagesParams,
 };
+use zumby_protocol::{ReactStoryParams, ReplyStoryParams, SetStoryOpenParams, StoryRef};
 
 /// La salida es compartida: responden el bucle principal y los hilos que simulan al contacto.
 #[derive(Clone)]
@@ -450,6 +452,35 @@ fn atender(
             }
             Ok(Value::Null)
         }
+        methods::LIST_STORIES => Ok(json!(historias::todas())),
+        methods::GET_STORY => {
+            let p: StoryRef = parametros(params)?;
+            let una = historias::una(&p.chat_id, &p.story_id);
+            Ok(json!(una.ok_or_else(|| RpcError::new(1000, "ese estado ya no está"))?))
+        }
+        methods::SET_STORY_OPEN => {
+            let p: SetStoryOpenParams = parametros(params)?;
+            if p.open {
+                historias::ver(&p.chat_id, &p.story_id);
+                despues.push((events::STORIES, json!(historias::de(&p.chat_id))));
+            }
+            Ok(Value::Null)
+        }
+        methods::REACT_STORY => {
+            let p: ReactStoryParams = parametros(params)?;
+            historias::reaccionar(&p.chat_id, &p.story_id, p.emoji.as_deref());
+            Ok(Value::Null)
+        }
+        methods::REPLY_STORY => {
+            let p: ReplyStoryParams = parametros(params)?;
+            if !historias::una(&p.chat_id, &p.story_id).is_some_and(|h| h.can_reply) {
+                return Err(RpcError::new(1000, "no se puede contestar a este estado"));
+            }
+            let enviado = mensaje_nuevo(&p.chat_id, None, MessageContent::plain_text(p.text.clone()));
+            recordar(&enviado);
+            contestar(salida.clone(), p.chat_id, enviado.id.clone(), p.text.text);
+            Ok(json!(enviado))
+        }
         methods::SEARCH_PUBLIC => {
             let p: SearchPublicParams = parametros(params)?;
             if p.query.starts_with("https://t.me/+") {
@@ -546,6 +577,7 @@ fn atender(
 
 fn capacidades() -> Capabilities {
     Capabilities {
+        statuses: true,
         qr_login: true,
         phone_login: true,
         reactions: true,

@@ -46,6 +46,19 @@ pub mod methods {
     pub const JOIN_CHAT: &str = "join_chat";
     /// Entra con un enlace de invitación (`JoinInviteParams`). Contesta como `join_chat`.
     pub const JOIN_INVITE: &str = "join_invite";
+    /// Quién tiene estados (historias) sin caducar. Contesta con una lista de
+    /// [`ChatStories`](crate::ChatStories); los cambios llegan con el evento `stories`.
+    pub const LIST_STORIES: &str = "list_stories";
+    /// Un estado entero (`StoryRef`), sin marcarlo como visto. Contesta con [`Story`](crate::Story).
+    pub const GET_STORY: &str = "get_story";
+    /// Se empieza o se deja de ver un estado (`SetStoryOpenParams`). Al abrirlo cuenta como visto, y
+    /// quien lo publicó puede saberlo.
+    pub const SET_STORY_OPEN: &str = "set_story_open";
+    /// Pone o quita tu reacción a un estado (`ReactStoryParams`).
+    pub const REACT_STORY: &str = "react_story";
+    /// Contesta a un estado (`ReplyStoryParams`). Va al chat con quien lo publicó: contesta con el
+    /// `ChatMessage` enviado.
+    pub const REPLY_STORY: &str = "reply_story";
     /// Pone o quita una reacción tuya (`ReactParams`). Los cambios llegan con `message_reactions`.
     pub const REACT: &str = "react";
     /// Pulsa un botón de un bot (`PressButtonParams`). Contesta con `PressButtonResult` cuando
@@ -97,6 +110,8 @@ pub mod events {
     pub const CHAT_KEYBOARD: &str = "chat_keyboard";
     pub const RECEIPT: &str = "receipt";
     pub const TYPING: &str = "typing";
+    /// Han cambiado los estados de alguien (`ChatStories`; sin ninguno, han caducado).
+    pub const STORIES: &str = "stories";
     pub const PRESENCE: &str = "presence";
     pub const CHAT_UPDATED: &str = "chat_updated";
     pub const DISCONNECTED: &str = "disconnected";
@@ -923,6 +938,104 @@ pub struct JoinChatParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinInviteParams {
     pub link: String,
+}
+
+/// Los estados sin caducar de alguien.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatStories {
+    /// El chat con quien los publica (puede no estar en la lista).
+    pub chat_id: String,
+    pub title: String,
+    pub kind: ChatKind,
+    /// Los tuyos.
+    #[serde(default)]
+    pub is_self: bool,
+    /// El usuario los tiene ocultos o silenciados en el servicio.
+    #[serde(default)]
+    pub hidden: bool,
+    /// Del más antiguo al más nuevo.
+    pub stories: Vec<StoryItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoryItem {
+    pub id: String,
+    /// Segundos desde la época Unix.
+    pub date: i64,
+    #[serde(default)]
+    pub seen: bool,
+}
+
+/// Un estado entero (`get_story`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Story {
+    pub id: String,
+    pub date: i64,
+    pub content: StoryContent,
+    #[serde(default)]
+    pub caption: FormattedText,
+    #[serde(default)]
+    pub can_reply: bool,
+    /// Las reacciones que se pueden poner, las más habituales primero (vacío: ninguna).
+    #[serde(default)]
+    pub reactions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_reaction: Option<String>,
+    /// Cuántos lo han visto, si el servicio lo dice (sobre todo, en los tuyos).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub views: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StoryContent {
+    /// Solo texto, sobre un color (`0xRRGGBB`), como los de WhatsApp.
+    Text {
+        text: String,
+        #[serde(default)]
+        background: Option<u32>,
+    },
+    Photo {
+        file: MediaFile,
+    },
+    Video {
+        file: MediaFile,
+        duration: u32,
+    },
+    /// Algo que el módulo no sabe convertir.
+    Unsupported,
+}
+
+/// Parámetros de `get_story`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoryRef {
+    pub chat_id: String,
+    pub story_id: String,
+}
+
+/// Parámetros de `set_story_open`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetStoryOpenParams {
+    pub chat_id: String,
+    pub story_id: String,
+    pub open: bool,
+}
+
+/// Parámetros de `react_story`. Sin `emoji`, se quita la tuya.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactStoryParams {
+    pub chat_id: String,
+    pub story_id: String,
+    #[serde(default)]
+    pub emoji: Option<String>,
+}
+
+/// Parámetros de `reply_story`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplyStoryParams {
+    pub chat_id: String,
+    pub story_id: String,
+    pub text: FormattedText,
 }
 
 /// Parámetros de `leave_chat`.

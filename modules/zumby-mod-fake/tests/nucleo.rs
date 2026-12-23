@@ -668,3 +668,59 @@ fn canal_vistas_silenciar_y_dejar() {
     drop(nucleo);
     let _ = std::fs::remove_dir_all(datos);
 }
+
+#[test]
+fn estados() {
+    use zumby_core::nucleo::HechoHistoria;
+    use zumby_core::protocolo::{StoryContent, StoryRef};
+    let datos = carpeta("estados");
+    let clave = Clave::generar().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&[])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+    esperar(&rx, |a| matches!(a, Aviso::Historias { .. }));
+    let de = |chat: &str| nucleo.historias().into_iter().map(|(_, h)| h).find(|h| h.chat_id == chat).unwrap();
+    let vistos = |chat: &str| de(chat).stories.iter().filter(|s| s.seen).count();
+    assert_eq!((de("1").stories.len(), vistos("1"), de("1").title.as_str()), (3, 0, "Ana García"));
+    assert!(de("yo").is_self && de("pedro").hidden);
+
+    // Pedirlo no lo marca como visto; abrirlo, sí.
+    let una = StoryRef { chat_id: "1".into(), story_id: "1".into() };
+    nucleo.pedir_historia("fake-1", una.clone());
+    let Aviso::Historia { resultado, .. } = esperar(&rx, |a| matches!(a, Aviso::Historia { .. })) else {
+        unreachable!()
+    };
+    let historia = resultado.unwrap();
+    assert!(matches!(historia.content, StoryContent::Text { .. }) && historia.can_reply);
+    assert_eq!(vistos("1"), 0);
+    nucleo.historia_abierta("fake-1", una.clone(), true);
+    esperar(&rx, |a| matches!(a, Aviso::Historias { .. }));
+    assert_eq!(vistos("1"), 1);
+
+    let hecho = || match esperar(&rx, |a| matches!(a, Aviso::HistoriaHecho { .. })) {
+        Aviso::HistoriaHecho { resultado, .. } => resultado,
+        _ => unreachable!(),
+    };
+    nucleo.reaccionar_historia("fake-1", una.clone(), Some("❤".into()));
+    assert_eq!(hecho(), Ok(HechoHistoria::Reaccion(Some("❤".into()))));
+    // La respuesta va al chat con quien lo publicó.
+    nucleo.responder_historia("fake-1", una, FormattedText::plain("¡Qué envidia!"));
+    assert_eq!(hecho(), Ok(HechoHistoria::Respondida));
+    let ultimos = nucleo.historial("fake-1", "1", None, 5).unwrap();
+    assert!(ultimos.iter().any(|m| m.mensaje.content.text() == "¡Qué envidia!"));
+    nucleo.responder_historia(
+        "fake-1",
+        StoryRef { chat_id: "7".into(), story_id: "1".into() },
+        FormattedText::plain("x"),
+    );
+    assert!(hecho().is_err());
+
+    // En pausa no hay estados.
+    nucleo.pausar("fake-1");
+    esperar(&rx, |a| matches!(a, Aviso::Historias { .. }));
+    assert!(nucleo.historias().is_empty());
+    drop(nucleo);
+    let _ = std::fs::remove_dir_all(datos);
+}

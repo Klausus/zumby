@@ -542,7 +542,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
    - **Orden (16/12/2026):** lista de contactos → ventana de grupo → aviso emergente y notificaciones → ajustes → vincular cuenta → modo lite. Todo hecho (17/12/2026).
    - **Lista de contactos (16/12/2026):** como `Main.dc.html` (`ui/principal.slint`, `src/lista.rs`):
      - Perfil: nombre (de la cuenta real, si la hay), estado elegido en un menú (disponible, ausente, ocupado, sin conexión) y mensaje personal. **De momento solo se ven en Zumby**: enviarlos a los servicios queda pendiente (con cuidado en WhatsApp, §5). Debajo, cuántas cuentas están conectadas y el primer problema.
-     - Pestañas Contactos (sin los canales), Estados («llegarán más adelante») y Canales, con el número de canales sin leer.
+     - Pestañas Contactos (sin los canales), Estados (fase 7) y Canales, con el número de canales sin leer.
      - Buscador sin mayúsculas ni acentos; el botón de la persona añade una cuenta (de momento, de Telegram).
      - Fichas para filtrar por cuenta (con más de una). Las cuentas del mismo servicio se numeran («Telegram 2») hasta que el usuario les ponga nombre.
      - Secciones plegables: Favoritos, Grupos, **«Salas (grupos grandes)»**, una por cuenta (conversaciones individuales), **Bots** (21/12/2026: aparte de todo lo demás, también de «Sin conexión»; llevan un icono de robot, `IconoBot`, en lugar del punto de presencia, también en la conversación, su imagen, el modo lite y el aviso) y «Sin conexión» (ver «Presencia», más abajo). Clic derecho en un chat: abrir y añadir o quitar de favoritos.
@@ -696,7 +696,15 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - Eliminar borra el álbum entero (lo dice el diálogo). Responder y reaccionar van a la primera foto.
      - **Orden a igual fecha:** todas las fotos de un álbum llevan el mismo segundo y, al bajar páginas antiguas, el orden de llegada va al revés. Ahora desempata el número del mensaje (`CLAVE_ORDEN` en `almacen.rs`, con el índice `mensajes_en_orden`, que tiene que llevar la misma expresión).
      - `zumby-mod-fake --medios`: un álbum de 5 (con un vídeo) en el canal y otro de 3 en la sala.
-   - Pendiente: estados.
+   - **Estados (24/12/2026):** como `Estados.dc.html`: las historias de Telegram y, cuando esté el módulo, los estados de WhatsApp. `ui/estados.slint` y `src/historias.rs` (en el código se llaman «historias»: `Aviso::Estado` ya es el de la cuenta).
+     - **Lista** en la pestaña Estados (con buscador, filtro por cuenta y contador de personas con algo nuevo) y en la ventana: «Mi estado» (solo si tienes alguno), Recientes, Vistos y Ocultos (los archivados en Telegram, plegados y sin contar). Un anillo con un trozo por estado, verde si no se ha visto. En el modo lite, un botón con un punto verde.
+     - **Visor:** barras de progreso, pausa (espacio), anterior y siguiente (flechas), sonido y cerrar. Fotos y textos, 6 s; los vídeos, dentro de la ventana con `video::Integrado` (en Linux, aparte) y pasan al terminar. Al acabar los de alguien sigue con el siguiente de la misma sección. Escribir una respuesta o minimizar la ventana lo para. El siguiente se pide por adelantado.
+     - **Se marca como visto solo al enseñarlo** (quien lo publicó puede saberlo, y la lista lo dice); pedirlo o descargarlo no cuenta. Se puede responder (va al chat con esa persona) y reaccionar (4 reacciones y la tuya). En los tuyos, las visualizaciones.
+     - **Protocolo:** capacidad `statuses`; `list_stories` → `ChatStories`, evento `stories`, `get_story` → `Story` (texto con fondo —para WhatsApp—, foto, vídeo o «no soportado»), `set_story_open`, `react_story`, `reply_story`. En el núcleo, solo en memoria: se piden en cada `logged_in` y se olvidan al desconectarse.
+     - **Telegram:** `loadActiveStories` (principal y archivo), `updateChatActiveStories`, `getStory` (no marca), `openStory`/`closeStory`. Del vídeo, la versión H.264 (`alternative_video`) si la hay. Los directos no salen. Las listas solo traen a tus contactos y a los canales que sigues: con la cuenta real (24/12/2026), ninguno, y una historia de alguien que no es contacto (`User.active_story_state`), que no sale.
+     - Mandar `v.muted = false` a un vídeo que ya suena lo para 1 s: solo se repite el silencio.
+     - Pruebas: `--estados CHAT` con `--accion estados:siguiente,pausar,reaccionar,responder` y `--espera`. Las capturas no incluyen el vídeo (vista nativa). **Sin abrir ninguno real de Telegram** (el autor lo vería).
+     - Pendiente: el anillo en la conversación de quien no es contacto, publicar los tuyos, quién los ha visto y silenciar a alguien desde Zumby.
 8. **Módulo Signal.**
 9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.
 

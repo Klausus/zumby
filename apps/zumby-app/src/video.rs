@@ -171,6 +171,34 @@ impl Integrado {
         }
     }
 
+    /// Por qué segundo va y si ha terminado. La respuesta llega más tarde (quizá en otro hilo).
+    pub fn estado(&self, al_saberlo: impl Fn(f64, bool) + Send + 'static) {
+        const SCRIPT: &str = r#"(() => { const v = document.querySelector("video"); return v ? (v.ended ? -1 : v.currentTime) : 0; })()"#;
+        if let Some(webview) = self.webview.borrow().as_ref() {
+            let _ = webview.evaluate_script_with_callback(SCRIPT, move |valor| {
+                let segundo: f64 = valor.trim().parse().unwrap_or(0.0);
+                al_saberlo(if segundo < 0.0 { f64::MAX } else { segundo }, segundo < 0.0);
+            });
+        }
+    }
+
+    pub fn pausar(&self, si: bool) {
+        self.ejecutar(if si { "v.pause()" } else { "v.ended || v.play()" });
+    }
+
+    pub fn silenciar(&self, si: bool) {
+        self.ejecutar(if si { "v.muted = true" } else { "v.muted = false" });
+    }
+
+    /// Algo con el vídeo (`v`) de la página.
+    fn ejecutar(&self, orden: &str) {
+        if let Some(webview) = self.webview.borrow().as_ref() {
+            let _ = webview.evaluate_script(&format!(
+                r#"(() => {{ const v = document.querySelector("video"); if (v) {{ {orden}; }} }})()"#
+            ));
+        }
+    }
+
     pub fn abierto(&self) -> bool {
         self.webview.borrow().is_some()
     }

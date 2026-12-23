@@ -9,7 +9,7 @@
 use tdlib_rs::{enums, types};
 use zumby_protocol::{
     BotButton, BotKeyboard, ButtonAction, ChatMessage, EntityKind, FormattedText, InlineResult, LinkPreview, MediaFile,
-    MessageContent, TextEntity,
+    MessageContent, Story, StoryContent, TextEntity,
 };
 
 /// Un mensaje de TDLib en el modelo común. `remitente` da el id y el nombre de quien lo envía.
@@ -37,6 +37,39 @@ pub fn mensaje(
         album: (m.media_album_id != 0).then(|| m.media_album_id.to_string()),
         buttons: botones(m.reply_markup.as_ref()),
         content: contenido(&m.content),
+    }
+}
+
+/// Un estado (historia). Del vídeo, la versión H.264 si la hay: la otra es H.265, que no se ve en
+/// todos los sistemas.
+pub fn historia(h: &types::Story, reactions: Vec<String>) -> Story {
+    use enums::StoryContent as C;
+    let content = match &h.content {
+        C::Photo(p) => foto(&p.photo.sizes, 1280).map(|file| StoryContent::Photo { file }),
+        C::Video(v) => {
+            let v = v.alternative_video.as_ref().unwrap_or(&v.video);
+            let file = MediaFile {
+                mime: Some("video/mp4".into()),
+                width: positivo(v.width),
+                height: positivo(v.height),
+                ..archivo(&v.video)
+            };
+            Some(StoryContent::Video { file, duration: v.duration.max(0.0).ceil() as u32 })
+        }
+        _ => None,
+    };
+    Story {
+        id: h.id.to_string(),
+        date: i64::from(h.date),
+        content: content.unwrap_or(StoryContent::Unsupported),
+        caption: texto(&h.caption),
+        can_reply: h.can_be_replied,
+        reactions,
+        chosen_reaction: match &h.chosen_reaction_type {
+            Some(enums::ReactionType::Emoji(e)) => Some(e.emoji.clone()),
+            _ => None,
+        },
+        views: h.interaction_info.as_ref().and_then(|i| u32::try_from(i.view_count).ok()),
     }
 }
 

@@ -116,6 +116,10 @@ impl Lite {
             let con = con.clone();
             move || con(&|_, app| app.abrir_ajustes(None))
         });
+        v.on_estados({
+            let con = con.clone();
+            move || con(&|_, app| crate::historias::abrir(app, None))
+        });
         v.on_descubrir({
             let con = con.clone();
             move |texto| con(&|_, app| crate::descubrir::abrir(app, &texto))

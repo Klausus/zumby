@@ -76,6 +76,8 @@ export component PanelLite inherits Rectangle {
     callback modo-clasico();
     callback ajustes();
     callback descubrir(string);
+    in property <int> estados-nuevos;
+    callback estados();
     width: 310px;
     background: #fbfdff;
 
@@ -121,6 +123,25 @@ export component PanelLite inherits Rectangle {
                         font-size: 11px;
                         color: Estilo.secundario;
                         overflow: elide;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    // Estados: un anillo, con un punto si hay alguno nuevo.
+                    BotonIconoLite {
+                        icono: "M 9 3.1 A 7 7 0 0 0 5 14.9 M 7 16.3 A 7 7 0 0 0 16.6 12.3 M 16.9 9.5 A 7 7 0 0 0 11 3.1 M 13 10 A 3 3 0 1 1 7 10 A 3 3 0 1 1 13 10";
+                        clicked => {
+                            root.estados();
+                        }
+                        if root.estados-nuevos > 0: Rectangle {
+                            x: parent.width - 11px;
+                            y: 3px;
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: Estilo.disponible;
+                        }
                     }
                 }
 
