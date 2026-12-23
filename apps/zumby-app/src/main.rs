@@ -61,6 +61,7 @@
 slint::include_modules!();
 
 mod ajustes;
+mod albumes;
 mod animacion;
 mod avisos;
 mod bots;

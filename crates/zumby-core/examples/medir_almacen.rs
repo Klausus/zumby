@@ -62,6 +62,7 @@ fn main() {
             status: None,
             reactions: Vec::new(),
             views: None,
+            album: None,
             buttons: Vec::new(),
             content: MessageContent::plain_text(FormattedText { text: texto, entities: vec![] }),
         })
@@ -85,6 +86,7 @@ fn main() {
             status: None,
             reactions: Vec::new(),
             views: None,
+            album: None,
             buttons: Vec::new(),
             content: MessageContent::plain_text(FormattedText::plain(FRASES[i % FRASES.len()])),
         })

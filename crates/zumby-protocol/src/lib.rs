@@ -315,6 +315,9 @@ pub struct ChatMessage {
     /// Reacciones (cada emoji con cuántos lo han puesto), en el orden del servicio.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reactions: Vec<Reaction>,
+    /// Fotos o vídeos enviados juntos: los mensajes de un mismo álbum llevan el mismo id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
     /// Cuántas veces se ha visto una publicación de un canal. `None`: no se sabe o no es de un canal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub views: Option<u32>,

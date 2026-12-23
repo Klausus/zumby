@@ -37,7 +37,8 @@ use crate::markdown::a_markdown;
 use crate::medios::{Decodificada, Peticion};
 use crate::video::{self, ModoVideo, Video};
 use crate::{
-    App, Dudosa, InfoParticipante, Mensaje, Previa, Reaccion, Recursos, TipoMensaje, VentanaConversacion, corrector,
+    App, Dudosa, FotoAlbum, InfoParticipante, Mensaje, Previa, Reaccion, Recursos, TipoMensaje, VentanaConversacion,
+    corrector,
 };
 
 /// Mensajes por página de historial.
@@ -87,6 +88,10 @@ struct InfoFila {
     medio: Option<Medio>,
     /// La vista previa de un enlace: su dirección y su título.
     enlace: Option<(String, String)>,
+    /// Álbum de la foto o el vídeo (`juntar_album`), sus medidas y el hueco que tendría suelta.
+    album: Option<String>,
+    medidas: (f32, f32),
+    hueco: (f32, f32),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -758,6 +763,7 @@ impl Conversacion {
             let guardado = MensajeGuardado { mensaje: mensaje.clone(), borrado: false };
             let (fila, _) = self.fila(app, &guardado, anterior.as_ref());
             self.modelo.set_row_data(i, fila);
+            self.juntar_el_de(i);
             if en_directo && !mensaje.outgoing && es_zumbido(mensaje.content.text()) {
                 self.zumbido_recibido(app);
             }
@@ -767,13 +773,16 @@ impl Conversacion {
         let guardado = MensajeGuardado { mensaje: mensaje.clone(), borrado: false };
         let anterior = self.filas.borrow().last().cloned();
         let (fila, info) = self.fila(app, &guardado, anterior.as_ref());
+        // Otra foto del último álbum: no cuenta como un mensaje nuevo más.
+        let mismo_album = info.album.is_some() && anterior.as_ref().is_some_and(|a| a.album == info.album);
         self.filas.borrow_mut().push(info);
         self.modelo.push(fila);
+        self.juntar_el_de(self.modelo.row_count() - 1);
         // También si se acaba de pulsar un botón de un bot (aunque se hubiera subido a leerlo). Si
         // no, no se mueve lo que se está leyendo: sale «↓ 1 mensaje nuevo».
         if al_final || mensaje.outgoing || self.ventana.get_seguir() {
             self.bajar_al_final();
-        } else {
+        } else if !mismo_album {
             self.ventana.set_nuevos_abajo(self.ventana.get_nuevos_abajo() + 1);
         }
         if !mensaje.outgoing {
@@ -807,6 +816,8 @@ impl Conversacion {
         let Some(i) = self.filas.borrow().iter().position(|f| f.id == id) else { return };
         let Ok(guardado) = app.nucleo.mensaje(&self.cuenta, &self.chat, id) else { return };
         let anterior = i.checked_sub(1).and_then(|j| self.filas.borrow().get(j).cloned());
+        // El álbum en el que estaba (puede dejar de estarlo).
+        let album = self.filas.borrow().get(i).and_then(|f| f.album.clone());
         let Some(guardado) = guardado else {
             self.modelo.remove(i);
             self.filas.borrow_mut().remove(i);
@@ -816,6 +827,10 @@ impl Conversacion {
                 let (fila, info) = self.fila(app, &g, anterior.as_ref());
                 self.modelo.set_row_data(i, fila);
                 self.filas.borrow_mut()[i] = info;
+                self.juntar_el_de(i);
+            }
+            if let Some(a) = album {
+                self.juntar_album(&a);
             }
             return;
         };
@@ -841,6 +856,10 @@ impl Conversacion {
         }
         self.modelo.set_row_data(i, fila);
         self.filas.borrow_mut()[i] = info;
+        if let Some(a) = album {
+            self.juntar_album(&a);
+        }
+        self.juntar_el_de(i);
         if cambia {
             self.necesita_medio(app, id);
         }
@@ -969,7 +988,11 @@ impl Conversacion {
             Accion::Editar if acciones.can_edit => self.empezar_edicion(app, id),
             Accion::Editar => self.envio.avisar(self, "Este mensaje ya no se puede editar.".into(), true),
             Accion::Eliminar => {
-                let (_, texto, _) = self.cita(app, id);
+                let (_, mut texto, _) = self.cita(app, id);
+                let juntos = self.juntos(id).len();
+                if juntos > 1 {
+                    texto = format!("Las {juntos} fotos y vídeos: {texto}");
+                }
                 let nota = match (acciones.can_delete_for_me, acciones.can_delete_for_all) {
                     (true, true) => {
                         "«Solo para mí» lo quita de tu cuenta (también del móvil); «Para todos» lo borra también a los demás."
@@ -993,7 +1016,7 @@ impl Conversacion {
 
     fn borrar(&self, app: &App, para_todos: bool) {
         if let Some(id) = self.borrando.borrow_mut().take() {
-            app.nucleo.borrar(&self.cuenta, &self.chat, vec![id], para_todos);
+            app.nucleo.borrar(&self.cuenta, &self.chat, self.juntos(&id), para_todos);
         }
         self.ventana.set_borrando(false);
     }
@@ -1321,6 +1344,9 @@ impl Conversacion {
 
     /// Lleva la lista hasta el mensaje `id` y lo resalta un momento.
     fn ensenar(&self, id: &str) {
+        // De un álbum solo se ve la fila de la primera.
+        let juntos = self.juntos(id);
+        let id = juntos.first().map_or(id, String::as_str);
         // Varias veces, como `bajar_al_final`: la lista ajusta su alto estimado al crear las filas.
         for retraso in [0u64, 40, 120, 250] {
             let (v, id) = (self.ventana.as_weak(), id.to_string());
@@ -1383,7 +1409,12 @@ impl Conversacion {
         for (i, fila) in nuevas.into_iter().enumerate() {
             self.modelo.insert(i, fila);
         }
+        let mut albumes: Vec<String> = infos.iter().filter_map(|f| f.album.clone()).collect();
+        albumes.dedup();
         self.filas.borrow_mut().splice(0..0, infos);
+        for a in albumes {
+            self.juntar_album(&a);
+        }
     }
 
     /// Convierte un mensaje guardado en una fila de la lista.
@@ -1406,6 +1437,9 @@ impl Conversacion {
             sistema: zumbido,
             medio: None,
             enlace: None,
+            album: None,
+            medidas: (0.0, 0.0),
+            hueco: (0.0, 0.0),
         };
         let mut multimedia = Multimedia::default();
         let mut previa = Previa::default();
@@ -1449,6 +1483,13 @@ impl Conversacion {
                     // En un canal, las fotos llenan la tarjeta.
                     if let (ChatKind::Channel, MessageContent::Photo { file, .. }) = (self.tipo, otro) {
                         (datos.ancho, datos.alto) = encajar(file, ANCHO_PUBLICACION, 340.0, (240.0, 180.0));
+                    }
+                    if let MessageContent::Photo { file, .. } | MessageContent::Video { file, .. } = otro
+                        && matches!(medio.tipo, TipoMedio::Foto | TipoMedio::Video)
+                    {
+                        info.album.clone_from(&m.album);
+                        info.medidas = (file.width.unwrap_or(0) as f32, file.height.unwrap_or(0) as f32);
+                        info.hueco = (datos.ancho, datos.alto);
                     }
                     info.medio = Some(medio);
                     multimedia = datos;
@@ -1501,6 +1542,11 @@ impl Conversacion {
             estado: if m.outgoing && !g.borrado { m.status.map_or(0, |e| e.numero() as i32) } else { 0 },
             borrado: g.borrado,
             destacado: false,
+            oculto: false,
+            album: ModelRc::default(),
+            alto_album: 0.0,
+            pie_album: StyledText::default(),
+            hay_pie_album: false,
             vistas: m.views.map(crate::canales::compacto).unwrap_or_default().into(),
             previa,
             botones: crate::bots::filas(if g.borrado { &[] } else { &m.buttons }),
@@ -1531,7 +1577,83 @@ impl Conversacion {
         let Some(i) = self.filas.borrow().iter().position(|f| f.id == id) else { return };
         if let Some(mut fila) = self.modelo.row_data(i) {
             cambio(&mut fila);
+            // Si va en un álbum, también su foto del mosaico (que está en la fila de la primera).
+            let album = self.filas.borrow()[i].album.clone();
+            if let Some(primera) =
+                album.and_then(|a| self.filas.borrow().iter().position(|f| f.album.as_ref() == Some(&a)))
+                && let Some(guia) = self.modelo.row_data(primera)
+                && let Some(j) = guia.album.iter().position(|f| f.id == id)
+                && let Some(antes) = guia.album.row_data(j)
+            {
+                guia.album.set_row_data(j, foto_de(&fila, antes.x, antes.y, antes.ancho, antes.alto));
+            }
             self.modelo.set_row_data(i, fila);
+        }
+    }
+
+    fn juntar_el_de(&self, i: usize) {
+        let album = self.filas.borrow().get(i).and_then(|f| f.album.clone());
+        if let Some(a) = album {
+            self.juntar_album(&a);
+        }
+    }
+
+    /// Junta las fotos y vídeos cargados de un álbum en un mosaico: va en la fila de la primera, y
+    /// las demás no se ven. Se repite cada vez que entra, cambia o se quita una.
+    fn juntar_album(&self, album: &str) {
+        let suyas: Vec<(usize, InfoFila)> = {
+            let filas = self.filas.borrow();
+            filas
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.album.as_deref() == Some(album))
+                .map(|(i, f)| (i, f.clone()))
+                .collect()
+        };
+        let mut datos: Vec<Mensaje> = suyas.iter().filter_map(|(i, _)| self.modelo.row_data(*i)).collect();
+        if datos.is_empty() || datos.len() != suyas.len() {
+            return;
+        }
+        if let ([(i, info)], [fila]) = (suyas.as_slice(), datos.as_mut_slice()) {
+            // Una sola: un mensaje normal.
+            if fila.oculto || fila.album.row_count() > 0 {
+                (fila.ancho_medio, fila.alto_medio) = info.hueco;
+                fila.oculto = false;
+                fila.album = ModelRc::default();
+                self.modelo.set_row_data(*i, fila.clone());
+            }
+            return;
+        }
+        let ancho = if self.tipo == ChatKind::Channel { ANCHO_PUBLICACION } else { ANCHO_ALBUM };
+        let medidas: Vec<(f32, f32)> = suyas.iter().map(|(_, f)| f.medidas).collect();
+        let (huecos, alto) = crate::albumes::mosaico(&medidas, ancho);
+        for ((fila, (_, info)), h) in datos.iter_mut().zip(&suyas).zip(&huecos) {
+            (fila.ancho_medio, fila.alto_medio) = crate::albumes::que_llene(info.medidas, h);
+            fila.oculto = true;
+            fila.album = ModelRc::default();
+        }
+        let fotos: Vec<FotoAlbum> =
+            datos.iter().zip(&huecos).map(|(f, h)| foto_de(f, h.x, h.y, h.ancho, h.alto)).collect();
+        // El pie suele ir en la primera, pero puede ir en otra.
+        let pie = datos.iter().find(|f| f.hay_pie).map(|f| f.pie.clone());
+        let guia = &mut datos[0];
+        guia.oculto = false;
+        guia.album = ModelRc::new(VecModel::from(fotos));
+        guia.alto_album = alto;
+        guia.hay_pie_album = pie.is_some();
+        guia.pie_album = pie.unwrap_or_default();
+        for ((i, _), fila) in suyas.iter().zip(datos) {
+            self.modelo.set_row_data(*i, fila);
+        }
+    }
+
+    /// Los mensajes que se ven juntos con `id`: los de su álbum, o solo él.
+    fn juntos(&self, id: &str) -> Vec<String> {
+        let filas = self.filas.borrow();
+        let album = filas.iter().find(|f| f.id == id).and_then(|f| f.album.clone());
+        match album {
+            Some(a) => filas.iter().filter(|f| f.album.as_ref() == Some(&a)).map(|f| f.id.clone()).collect(),
+            None => vec![id.to_string()],
         }
     }
 
@@ -2253,6 +2375,26 @@ const MAX_VIDEO_PARA_MINIATURA: u64 = 20 << 20;
 /// Ancho de las fotos de un canal: el de dentro de su tarjeta (`FilaMensaje`).
 const ANCHO_PUBLICACION: f32 = 456.0;
 
+/// Ancho del mosaico de un álbum en los demás chats.
+const ANCHO_ALBUM: f32 = 340.0;
+
+/// La foto de un mosaico, con lo que tiene ahora la fila de su mensaje.
+fn foto_de(f: &Mensaje, x: f32, y: f32, ancho: f32, alto: f32) -> FotoAlbum {
+    FotoAlbum {
+        id: f.id.clone(),
+        x,
+        y,
+        ancho,
+        alto,
+        imagen: f.imagen.clone(),
+        hay_imagen: f.hay_imagen,
+        necesita_medio: f.necesita_medio,
+        video: f.tipo == TipoMensaje::Video,
+        duracion: f.duracion.clone(),
+        estado: f.estado_medio.clone(),
+    }
+}
+
 /// Barras de la onda de una nota de voz.
 const BARRAS_ONDA: usize = 32;
 
@@ -2683,6 +2825,9 @@ mod tests {
             sistema: false,
             medio: None,
             enlace: None,
+            album: None,
+            medidas: (0.0, 0.0),
+            hueco: (0.0, 0.0),
         };
         assert!(lleva_cabecera(None, &fila("ana", 0)));
         assert!(!lleva_cabecera(Some(&fila("ana", 0)), &fila("ana", 60)));

@@ -85,6 +85,7 @@ pub fn del_historial(contestado: bool) -> ChatMessage {
         status: (!contestado).then_some(MessageStatus::Read),
         reactions: Vec::new(),
         views: None,
+        album: None,
         buttons: botones,
         content: MessageContent::plain_text(texto),
     }

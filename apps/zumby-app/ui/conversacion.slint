@@ -17,7 +17,24 @@ export { FilaLite, PestanaLite }
 
 // texto: mensaje normal. sistema: línea de color (zumbidos). aviso: gris en cursiva
 // (mensaje borrado, contenido que aún no se puede mostrar). El resto, multimedia.
-export enum TipoMensaje { texto, sistema, aviso, foto, sticker, animacion, video, voz, audio, documento }
+export enum TipoMensaje { texto, sistema, aviso, foto, sticker, animacion, video, voz, audio, documento,
+    // Nada: la fila de una foto que se ve en el mosaico de su álbum.
+    nada }
+
+// Una foto o un vídeo de un álbum: su sitio en el mosaico y su imagen.
+export struct FotoAlbum {
+    id: string,
+    x: length,
+    y: length,
+    ancho: length,
+    alto: length,
+    imagen: image,
+    hay-imagen: bool,
+    necesita-medio: bool,
+    video: bool,
+    duracion: string,
+    estado: string,
+}
 
 // Una reacción de un mensaje (o de las que se pueden poner, en el selector).
 export struct Reaccion {
@@ -90,6 +107,12 @@ export struct Mensaje {
     borrado: bool,
     // Se acaba de saltar a él desde una cita: fondo amarillo un momento.
     destacado: bool,
+    // Fotos enviadas juntas: el mosaico va en la fila de la primera y las demás no se ven (`oculto`).
+    oculto: bool,
+    album: [FotoAlbum],
+    alto-album: length,
+    pie-album: styled-text,
+    hay-pie-album: bool,
     // En un canal, cuántas veces se ha visto («48,2 mil»); vacío, no se sabe.
     vistas: string,
     previa: Previa,
@@ -407,6 +430,82 @@ component MedioImagen inherits Rectangle {
         }
         accion(a) => {
             root.accion(a);
+        }
+    }
+}
+
+// Varias fotos y vídeos enviados juntos.
+component Mosaico inherits Rectangle {
+    in property <Mensaje> mensaje;
+    in property <length> ancho;
+    in property <bool> puede-responder;
+    in property <bool> puede-editar;
+    in property <bool> puede-eliminar;
+    callback necesita-medio(string);
+    callback abrir(string);
+    callback abrir-como(string, string);
+    callback accion(string);
+    width: root.ancho;
+    height: root.mensaje.alto-album;
+    border-radius: 6px;
+    clip: true;
+    for f in root.mensaje.album: Rectangle {
+        x: f.x;
+        y: f.y;
+        width: f.ancho;
+        height: f.alto;
+        clip: true;
+        background: f.video && !f.hay-imagen ? #1b2633 : #e9eef5;
+        init => {
+            if (f.necesita-medio) {
+                root.necesita-medio(f.id);
+            }
+        }
+        if f.hay-imagen: Image {
+            width: parent.width;
+            height: parent.height;
+            source: f.imagen;
+            image-fit: cover;
+        }
+        if !f.hay-imagen && !f.video: Text {
+            text: f.estado != "" ? f.estado : "📷";
+            color: #7a8797;
+            font-size: 12px;
+        }
+        if f.video: BotonPlay {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            encima: zona.has-hover;
+        }
+        if f.video && (f.duracion != "" || f.estado != ""): Rectangle {
+            x: parent.width - self.width - 6px;
+            y: parent.height - self.height - 6px;
+            width: tiempo.preferred-width + 10px;
+            height: 18px;
+            border-radius: 4px;
+            background: #000000b0;
+            tiempo := Text {
+                text: f.estado != "" ? f.estado : f.duracion;
+                color: #ffffff;
+                font-size: 11px;
+            }
+        }
+        zona := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.abrir(f.id);
+            }
+        }
+        if f.video: MenuAbrir {
+            puede-responder: root.puede-responder;
+            puede-editar: root.puede-editar;
+            puede-eliminar: root.puede-eliminar;
+            abrir(modo) => {
+                root.abrir-como(f.id, modo);
+            }
+            accion(a) => {
+                root.accion(a);
+            }
         }
     }
 }
@@ -910,6 +1009,10 @@ component FilaMensaje inherits Rectangle {
         duration: 250ms;
     }
     in property <Mensaje> mensaje;
+    // El mosaico de un álbum va en la fila de su primera foto; las demás ocupan 0 de alto.
+    property <bool> mosaico: root.mensaje.album.length > 0;
+    property <bool> oculto: root.mensaje.oculto;
+    property <TipoMensaje> tipo: root.oculto || root.mosaico ? TipoMensaje.nada : root.mensaje.tipo;
     in property <bool> grupo;
     // Publicación de un canal: en una tarjeta centrada, con sus visualizaciones y sin autor.
     in property <bool> canal;
@@ -939,7 +1042,7 @@ component FilaMensaje inherits Rectangle {
 
     // La lista solo crea las filas que se ven: es el momento de descargar lo que falte.
     init => {
-        if (root.mensaje.necesita-medio) {
+        if (root.mensaje.necesita-medio && !root.oculto && !root.mosaico) {
             root.necesita-medio(root.mensaje.id);
         }
         if (root.canal) {
@@ -947,7 +1050,7 @@ component FilaMensaje inherits Rectangle {
         }
     }
 
-    if root.canal: Rectangle {
+    if root.canal && !root.oculto: Rectangle {
         x: root.margen;
         // Debajo del separador de día, si lo hay.
         y: root.mensaje.dia != "" ? 30px : 5px;
@@ -1000,12 +1103,12 @@ component FilaMensaje inherits Rectangle {
             padding-left: root.canal ? root.margen + 10px : 10px;
             // Los propios dejan sitio a la derecha para ✓ y ✓✓.
             padding-right: root.canal ? root.margen + 22px : root.mensaje.propio ? 38px : 10px;
-            padding-top: root.canal ? (root.mensaje.dia != "" ? 0px : 14px) : root.mensaje.cabecera ? 9px : 1px;
-            padding-bottom: root.canal ? 13px : 1px;
+            padding-top: root.oculto ? 0px : root.canal ? (root.mensaje.dia != "" ? 0px : 14px) : root.mensaje.cabecera ? 9px : 1px;
+            padding-bottom: root.oculto ? 0px : root.canal ? 13px : 1px;
             spacing: 2px;
 
             // Separador de día.
-            if root.mensaje.dia != "": HorizontalLayout {
+            if root.mensaje.dia != "" && !root.oculto: HorizontalLayout {
                 padding-top: 6px;
                 padding-bottom: 2px;
                 spacing: 10px;
@@ -1036,12 +1139,12 @@ component FilaMensaje inherits Rectangle {
             }
 
             // Entre el separador de día y lo de dentro de la tarjeta.
-            if root.canal && root.mensaje.dia != "": Rectangle {
+            if root.canal && root.mensaje.dia != "" && !root.oculto: Rectangle {
                 height: 11px;
             }
 
             // "Ana García dice: (12:41)". En los grupos, el nombre en negrita y con el color de cada uno.
-            if root.mensaje.cabecera && !root.canal: HorizontalLayout {
+            if root.mensaje.cabecera && !root.canal && !root.oculto: HorizontalLayout {
                 spacing: 0;
                 alignment: start;
                 Text {
@@ -1064,7 +1167,7 @@ component FilaMensaje inherits Rectangle {
                 }
             }
 
-            if root.mensaje.respuesta: Cita {
+            if root.mensaje.respuesta && !root.oculto: Cita {
                 autor: root.mensaje.respuesta-autor;
                 texto: root.mensaje.respuesta-texto;
                 color: root.mensaje.respuesta-color;
@@ -1073,7 +1176,7 @@ component FilaMensaje inherits Rectangle {
                 }
             }
 
-            if root.mensaje.tipo == TipoMensaje.texto: CuerpoTexto {
+            if root.tipo == TipoMensaje.texto: CuerpoTexto {
                 texto: root.mensaje.cuerpo;
                 propio: root.mensaje.propio;
                 grande: root.mensaje.solo-emojis;
@@ -1111,7 +1214,7 @@ component FilaMensaje inherits Rectangle {
                 }
             }
 
-            if root.mensaje.tipo == TipoMensaje.foto || root.mensaje.tipo == TipoMensaje.sticker || root.mensaje.tipo == TipoMensaje.animacion || root.mensaje.tipo == TipoMensaje.video: HorizontalLayout {
+            if root.tipo == TipoMensaje.foto || root.tipo == TipoMensaje.sticker || root.tipo == TipoMensaje.animacion || root.tipo == TipoMensaje.video: HorizontalLayout {
                 padding-left: 12px;
                 padding-top: 2px;
                 alignment: start;
@@ -1137,7 +1240,7 @@ component FilaMensaje inherits Rectangle {
                 }
             }
 
-            if root.mensaje.tipo == TipoMensaje.voz: HorizontalLayout {
+            if root.tipo == TipoMensaje.voz: HorizontalLayout {
                 padding-left: 12px;
                 padding-top: 2px;
                 alignment: start;
@@ -1149,7 +1252,7 @@ component FilaMensaje inherits Rectangle {
                 }
             }
 
-            if root.mensaje.tipo == TipoMensaje.audio: HorizontalLayout {
+            if root.tipo == TipoMensaje.audio: HorizontalLayout {
                 padding-left: 12px;
                 padding-top: 2px;
                 alignment: start;
@@ -1164,7 +1267,7 @@ component FilaMensaje inherits Rectangle {
                 }
             }
 
-            if root.mensaje.tipo == TipoMensaje.documento: HorizontalLayout {
+            if root.tipo == TipoMensaje.documento: HorizontalLayout {
                 padding-left: 12px;
                 padding-top: 2px;
                 alignment: start;
@@ -1176,8 +1279,33 @@ component FilaMensaje inherits Rectangle {
                 }
             }
 
-            if root.mensaje.hay-pie: CuerpoTexto {
-                texto: root.mensaje.pie;
+            if root.mosaico: HorizontalLayout {
+                padding-left: 12px;
+                padding-top: 2px;
+                alignment: start;
+                Mosaico {
+                    mensaje: root.mensaje;
+                    ancho: root.canal ? 456px : 340px;
+                    puede-responder: root.puede-responder;
+                    puede-editar: root.puede-editar;
+                    puede-eliminar: root.puede-eliminar;
+                    necesita-medio(id) => {
+                        root.necesita-medio(id);
+                    }
+                    abrir(id) => {
+                        root.abrir-medio(id);
+                    }
+                    abrir-como(id, modo) => {
+                        root.abrir-como(id, modo);
+                    }
+                    accion(a) => {
+                        root.accion(root.mensaje.id, a);
+                    }
+                }
+            }
+
+            if (root.mosaico ? root.mensaje.hay-pie-album : root.mensaje.hay-pie) && !root.oculto: CuerpoTexto {
+                texto: root.mosaico ? root.mensaje.pie-album : root.mensaje.pie;
                 propio: root.mensaje.propio;
                 grande: false;
                 editado: false;
@@ -1192,7 +1320,7 @@ component FilaMensaje inherits Rectangle {
                 }
             }
 
-            if root.mensaje.tipo == TipoMensaje.aviso: HorizontalLayout {
+            if root.tipo == TipoMensaje.aviso: HorizontalLayout {
                 padding-left: 12px;
                 alignment: start;
                 StyledText {
@@ -1202,7 +1330,7 @@ component FilaMensaje inherits Rectangle {
                 }
             }
 
-            if root.mensaje.tipo == TipoMensaje.sistema: HorizontalLayout {
+            if root.tipo == TipoMensaje.sistema: HorizontalLayout {
                 padding-top: 4px;
                 padding-bottom: 4px;
                 alignment: start;
@@ -1228,7 +1356,7 @@ component FilaMensaje inherits Rectangle {
             }
 
             // Reacciones: pulsar una la pone o la quita.
-            if root.mensaje.reacciones.length > 0 && !root.canal: HorizontalLayout {
+            if root.mensaje.reacciones.length > 0 && !root.canal && !root.oculto: HorizontalLayout {
                 padding-left: 12px;
                 padding-top: 2px;
                 padding-bottom: 1px;
@@ -1244,7 +1372,7 @@ component FilaMensaje inherits Rectangle {
 
             // En un canal: las reacciones (en varias líneas si no caben), «+» y, a la derecha, las
             // visualizaciones y la hora.
-            if root.canal: HorizontalLayout {
+            if root.canal && !root.oculto: HorizontalLayout {
                 padding-left: 12px;
                 padding-top: 6px;
                 spacing: 8px;
@@ -1278,7 +1406,7 @@ component FilaMensaje inherits Rectangle {
     }
 
     // ✓ / ✓✓ abajo a la derecha, a la altura de la última línea.
-    if !root.canal && root.mensaje.propio && root.mensaje.estado > 0: Marcas {
+    if !root.canal && !root.oculto && root.mensaje.propio && root.mensaje.estado > 0: Marcas {
         // Sin pisar la barra de desplazamiento de la lista.
         x: root.width - self.width - 18px;
         y: root.height - self.height - 4px;

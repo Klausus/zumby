@@ -579,6 +579,7 @@ fn mensaje_nuevo(chat: &str, autor: Option<(&str, &str)>, content: MessageConten
         status: autor.is_none().then_some(MessageStatus::Sent),
         reactions: Vec::new(),
         views: None,
+        album: None,
         buttons: Vec::new(),
         content,
     };

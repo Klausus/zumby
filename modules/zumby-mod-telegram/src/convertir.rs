@@ -34,6 +34,7 @@ pub fn mensaje(
         status: None,
         reactions: reacciones(m.interaction_info.as_ref()),
         views: vistas(m),
+        album: (m.media_album_id != 0).then(|| m.media_album_id.to_string()),
         buttons: botones(m.reply_markup.as_ref()),
         content: contenido(&m.content),
     }

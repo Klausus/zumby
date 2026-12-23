@@ -681,7 +681,12 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - **`set_chat_open` (todos los chats):** TDLib solo manda todas las novedades de canales y supergrupos (ediciones, borrados, reacciones, visualizaciones) de los chats abiertos (`openChat`), y hasta ahora no se le decía. El núcleo lo repite al reconectar.
      - `message_format` no cambia: las visualizaciones de lo ya guardado llegan al verlo.
      - Pruebas: `--abrir 7 --accion canal:silenciar|compartir|dejar|dejar-ya` («compartir» cambia el portapapeles de verdad). **Sin probar con canales reales** (silenciar, dejar de seguir).
-     - Pendiente: los álbumes (varias fotos en una publicación) salen como tarjetas sueltas; descubrir canales; comentarios.
+     - Pendiente: comentarios.
+   - **Álbumes (23/12/2026):** varias fotos o vídeos enviados juntos salen en **un mosaico**, en todos los chats (`src/albumes.rs`; filas de 1 a 3 que llenan el ancho).
+     - El servicio los manda como mensajes sueltos con el mismo `ChatMessage.album` (Telegram, `media_album_id`; columna `album`, migración 12; `message_format` 7). El mosaico va en la fila de la primera foto y las demás filas miden 0 (`oculto`): `Conversacion::juntar_album` lo rehace cada vez que entra, cambia o se quita una. Cada foto se abre, se descarga y se suelta de memoria por separado.
+     - Eliminar borra el álbum entero (lo dice el diálogo). Responder y reaccionar van a la primera foto.
+     - **Orden a igual fecha:** todas las fotos de un álbum llevan el mismo segundo y, al bajar páginas antiguas, el orden de llegada va al revés. Ahora desempata el número del mensaje (`CLAVE_ORDEN` en `almacen.rs`, con el índice `mensajes_en_orden`, que tiene que llevar la misma expresión).
+     - `zumby-mod-fake --medios`: un álbum de 5 (con un vídeo) en el canal y otro de 3 en la sala.
    - Pendiente: estados.
 8. **Módulo Signal.**
 9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.

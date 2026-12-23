@@ -550,6 +550,35 @@ fn imagen(id: &str, ancho: u32, alto: u32) -> MediaFile {
     }
 }
 
+/// Con `--medios`, el canal y la sala tienen un álbum: las fotos de la 2 a la 6 (o la 1 a la 3)
+/// contando desde el final. Devuelve cuál es del álbum, desde 0.
+fn en_album(chat: &str, n: u32) -> Option<u32> {
+    MEDIOS.get()?;
+    let (desde, hasta) = match chat {
+        "7" => (2, 6),
+        "8" => (1, 3),
+        _ => return None,
+    };
+    let final_ = total(chat).checked_sub(n)?;
+    (desde..=hasta).contains(&final_).then(|| hasta - final_)
+}
+
+/// La foto (o el vídeo) número `i` de un álbum; el pie, en la primera.
+fn foto_de_album(i: u32) -> MessageContent {
+    let caption =
+        FormattedText::plain(if i == 0 { "Las mejores fotos de la feria de este fin de semana 📸" } else { "" });
+    let (ancho, alto) = [(960, 540), (540, 960), (800, 800), (1280, 720), (960, 700)][i as usize % 5];
+    if i == 3 {
+        let file = MediaFile {
+            thumbnail_id: Some("video-miniatura.png".into()),
+            mime: Some("video/mp4".into()),
+            ..imagen("video.mp4", 1280, 720)
+        };
+        return MessageContent::Video { file, caption, duration: 12, round: false, animation: false };
+    }
+    MessageContent::Photo { file: imagen("foto.png", ancho, alto), caption }
+}
+
 /// Las últimas publicaciones del canal, como en el mockup (0 es la última).
 fn publicacion(desde_el_final: u32) -> Option<MessageContent> {
     Some(match desde_el_final {
@@ -576,7 +605,7 @@ fn publicacion(desde_el_final: u32) -> Option<MessageContent> {
                 "Resumen de la semana: nuevos portátiles con más batería, una actualización importante de seguridad y la feria de videojuegos de este fin de semana.",
             ),
         },
-        _ => return None,
+        n => foto_de_album(en_album("7", total("7") - n)?),
     })
 }
 
@@ -604,13 +633,17 @@ fn mensaje(chat: &str, n: u32) -> ChatMessage {
     // Entre 1 y 14 minutos entre mensajes, y una pausa de un día cada 40.
     let separacion: i64 = (1..=n as i64).map(|i| 60 * (1 + i * 37 % 14) + if i % 40 == 0 { 86_400 } else { 0 }).sum();
     let todo: i64 = (1..=total as i64).map(|i| 60 * (1 + i * 37 % 14) + if i % 40 == 0 { 86_400 } else { 0 }).sum();
+    let album = en_album(chat, n);
+    // Todas las de un álbum llevan la misma fecha.
+    let fecha = base() - (todo - separacion) - desfase(chat);
+    let fecha = if album.is_some() { base() - 600 } else { fecha };
     ChatMessage {
         id: n.to_string(),
         chat_id: chat.into(),
         sender_id: autor_id.into(),
         sender_name: Some(autor.into()),
         outgoing: propio,
-        date: base() - (todo - separacion) - desfase(chat),
+        date: fecha,
         edit_date: None,
         // De vez en cuando, una respuesta a un mensaje de un poco antes.
         reply_to: (n % 9 == 4 && n > 3).then(|| (n - 3).to_string()),
@@ -618,10 +651,12 @@ fn mensaje(chat: &str, n: u32) -> ChatMessage {
         status: propio.then_some(MessageStatus::Read),
         reactions: reacciones_de(chat, n),
         views: vistas(chat, &n.to_string()),
+        album: album.map(|_| format!("album-{chat}")),
         buttons: Vec::new(),
         content: (match chat {
             "1" => multimedia(n),
             "7" => publicacion(total - n),
+            _ if album.is_some() => album.map(foto_de_album),
             _ => None,
         })
         .unwrap_or_else(|| con_previa_de_ejemplo(texto)),

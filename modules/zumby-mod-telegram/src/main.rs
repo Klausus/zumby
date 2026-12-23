@@ -441,9 +441,10 @@ fn capacidades() -> Capabilities {
         // 4: los mensajes de texto llevan la vista previa de su enlace.
         // 5: los mensajes de los bots llevan sus botones y los comandos se pueden pulsar.
         // 6: los botones de buscar con el bot ya no son «no soportados».
+        // 7: las fotos enviadas juntas llevan su álbum.
         bots: true,
         channels: true,
-        message_format: 6,
+        message_format: 7,
         ..Capabilities::default()
     }
 }

@@ -2,7 +2,7 @@
 //!
 //! - Una base por cuenta. Los módulos solo guardan el estado de su protocolo.
 //! - Los mensajes se guardan en el modelo común; el contenido va como JSON (`MessageContent`).
-//! - Orden de un chat: por fecha y, a igual fecha, por orden de llegada.
+//! - Orden de un chat: por fecha y, a igual fecha, por el número del mensaje o el orden de llegada.
 //! - Las ventanas piden el historial por páginas: `historial(chat, antes, limite)`.
 //! - Búsqueda con FTS5, sin distinguir mayúsculas ni acentos.
 //!
@@ -38,7 +38,14 @@ pub enum AlmacenError {
 
 /// Columnas que lee `leer_mensaje`, en su orden.
 const COLUMNAS: &str = "id, chat, autor, nombre_autor, propio, fecha, editado, respuesta_a, reenviado, borrado,
-                        contenido, estado, reacciones, botones, vistas";
+                        contenido, estado, reacciones, botones, vistas, album";
+
+/// Orden de un chat (del más antiguo al más nuevo). A igual fecha (las fotos de un álbum), por el
+/// número del mensaje si lo es (Telegram): al bajar páginas antiguas, el de llegada va al revés.
+/// Si no, por el de llegada.
+const CLAVE_ORDEN: &str = "fecha, CASE WHEN id GLOB '*[^0-9]*' THEN 0 ELSE CAST(id AS INTEGER) END, orden";
+const DEL_MAS_NUEVO: &str = "ORDER BY fecha DESC,
+    CASE WHEN id GLOB '*[^0-9]*' THEN 0 ELSE CAST(id AS INTEGER) END DESC, orden DESC";
 
 /// Migraciones, en orden. La versión de la base es `PRAGMA user_version` (= cuántas se han aplicado).
 const MIGRACIONES: &[&str] = &[
@@ -129,6 +136,14 @@ const MIGRACIONES: &[&str] = &[
     r"
     -- Visualizaciones de una publicación de un canal (NULL: no se sabe).
     ALTER TABLE mensajes ADD COLUMN vistas INTEGER;
+",
+    r"
+    -- Id del álbum (fotos o vídeos enviados juntos); NULL si va suelto.
+    ALTER TABLE mensajes ADD COLUMN album TEXT;
+    -- El orden de un chat (`CLAVE_ORDEN`; la expresión tiene que ser la misma). El rowid va solo.
+    DROP INDEX mensajes_por_fecha;
+    CREATE INDEX mensajes_en_orden ON mensajes
+        (chat, fecha, (CASE WHEN id GLOB '*[^0-9]*' THEN 0 ELSE CAST(id AS INTEGER) END));
 ",
 ];
 
@@ -433,7 +448,7 @@ impl Almacen {
         let ultimo: Option<(String, bool)> = self
             .db
             .query_row(
-                "SELECT contenido, borrado FROM mensajes WHERE chat = ?1 ORDER BY fecha DESC, orden DESC LIMIT 1",
+                &format!("SELECT contenido, borrado FROM mensajes WHERE chat = ?1 {DEL_MAS_NUEVO} LIMIT 1"),
                 [chat],
                 |f| Ok((f.get(0)?, f.get(1)?)),
             )
@@ -513,7 +528,7 @@ impl Almacen {
         hasta: bool,
     ) -> Result<Vec<String>, AlmacenError> {
         let condicion = if hasta {
-            "(fecha, orden) <= (SELECT fecha, orden FROM mensajes WHERE chat = ?1 AND id = ?2)"
+            &format!("({CLAVE_ORDEN}) <= (SELECT {CLAVE_ORDEN} FROM mensajes WHERE chat = ?1 AND id = ?2)")
         } else {
             "id = ?2"
         };
@@ -542,7 +557,7 @@ impl Almacen {
         let mut filas = match antes {
             None => {
                 let mut s = self.db.prepare_cached(&format!(
-                    "SELECT {COLUMNAS} FROM mensajes WHERE chat = ?1 ORDER BY fecha DESC, orden DESC LIMIT ?2"
+                    "SELECT {COLUMNAS} FROM mensajes WHERE chat = ?1 {DEL_MAS_NUEVO} LIMIT ?2"
                 ))?;
                 s.query_map(params![chat, limite], leer_mensaje)?.collect::<Result<Vec<_>, _>>()?
             }
@@ -550,8 +565,9 @@ impl Almacen {
                 let mut s = self.db.prepare_cached(&format!(
                     "SELECT {COLUMNAS} FROM mensajes
                      WHERE chat = ?1
-                       AND (fecha, orden) < (SELECT fecha, orden FROM mensajes WHERE chat = ?1 AND id = ?2)
-                     ORDER BY fecha DESC, orden DESC LIMIT ?3"
+                       AND fecha <= (SELECT fecha FROM mensajes WHERE chat = ?1 AND id = ?2)
+                       AND ({CLAVE_ORDEN}) < (SELECT {CLAVE_ORDEN} FROM mensajes WHERE chat = ?1 AND id = ?2)
+                     {DEL_MAS_NUEVO} LIMIT ?3"
                 ))?;
                 s.query_map(params![chat, antes, limite], leer_mensaje)?.collect::<Result<Vec<_>, _>>()?
             }
@@ -626,14 +642,15 @@ fn guardar_en(tx: &rusqlite::Transaction, m: &ChatMessage) -> Result<Guardado, A
         .is_some();
     tx.prepare_cached(
         "INSERT INTO mensajes (chat, id, autor, nombre_autor, propio, fecha, editado, respuesta_a,
-                               reenviado, contenido, texto, estado, reacciones, botones, vistas)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                               reenviado, contenido, texto, estado, reacciones, botones, vistas, album)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT (chat, id) DO UPDATE SET autor = ?3, nombre_autor = ?4, propio = ?5, fecha = ?6,
              editado = ?7, respuesta_a = ?8, reenviado = ?9, contenido = ?10,
              texto = CASE WHEN borrado THEN '' ELSE ?11 END,
              -- El estado solo avanza (un «leído» que ya llegó no vuelve a «enviado»).
              estado = CASE WHEN ?12 IS NULL THEN estado ELSE max(coalesce(estado, 0), ?12) END,
-             reacciones = ?13, botones = ?14, vistas = CASE WHEN ?15 IS NULL THEN vistas ELSE max(coalesce(vistas, 0), ?15) END",
+             reacciones = ?13, botones = ?14, vistas = CASE WHEN ?15 IS NULL THEN vistas ELSE max(coalesce(vistas, 0), ?15) END,
+             album = ?16",
     )?
     .execute(params![
         m.chat_id,
@@ -651,6 +668,7 @@ fn guardar_en(tx: &rusqlite::Transaction, m: &ChatMessage) -> Result<Guardado, A
         lista_json(&m.reactions)?,
         lista_json(&m.buttons)?,
         m.views,
+        m.album,
     ])?;
     tx.prepare_cached(
         "UPDATE chats SET ultimo_mensaje = ?2, ultima_actividad = ?3
@@ -695,6 +713,7 @@ fn leer_mensaje(f: &rusqlite::Row) -> rusqlite::Result<Fila> {
             // Si no se entiende, sin reacciones (no es motivo para perder el mensaje).
             reactions: f.get::<_, Option<String>>(12)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             views: f.get(14)?,
+            album: f.get(15)?,
             buttons: f.get::<_, Option<String>>(13)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             content: MessageContent::Unsupported { description: String::new() },
         },
@@ -790,6 +809,7 @@ mod tests {
             status: None,
             reactions: Vec::new(),
             views: None,
+            album: None,
             buttons: Vec::new(),
             content: MessageContent::plain_text(FormattedText { text: t.into(), entities: vec![] }),
         }
@@ -879,6 +899,20 @@ mod tests {
         assert!(a.historial("1", Some("1"), 4).unwrap().is_empty());
         assert!(a.historial("1", Some("no-existe"), 4).unwrap().is_empty());
         assert!(a.historial("otro", None, 4).unwrap().is_empty());
+    }
+
+    #[test]
+    fn un_album_partido_entre_dos_paginas_queda_en_orden() {
+        let mut a = Almacen::en_memoria().unwrap();
+        a.guardar_chats(&[chat("1", "Canal")]).unwrap();
+        let foto = |id: &str| ChatMessage { album: Some("a".into()), ..texto("1", id, 100, id) };
+        // Primero la página más nueva (id 9 y 10) y después la anterior.
+        a.guardar_mensajes(&[foto("9"), foto("10")]).unwrap();
+        a.guardar_mensajes(&[foto("7"), foto("8")]).unwrap();
+        let ids = |h: Vec<MensajeGuardado>| h.into_iter().map(|g| g.mensaje.id).collect::<Vec<_>>();
+        assert_eq!(ids(a.historial("1", None, 10).unwrap()), ["7", "8", "9", "10"]);
+        assert_eq!(ids(a.historial("1", Some("9"), 10).unwrap()), ["7", "8"]);
+        assert_eq!(a.mensaje("1", "7").unwrap().unwrap().mensaje.album.as_deref(), Some("a"));
     }
 
     #[test]
