@@ -24,8 +24,8 @@ use slint::{
 };
 use zumby_core::almacen::MensajeGuardado;
 use zumby_core::protocolo::{
-    ChatInfo, ChatKind, ChatMessage, ChatSummary, Encryption, FormattedText, LinkPreview, MediaFile, MessageActions,
-    MessageContent, MessageStatus, PresenceStatus, TypingEvent,
+    ChatActivity, ChatInfo, ChatKind, ChatMessage, ChatSummary, Encryption, FormattedText, LinkPreview, MediaFile,
+    MessageActions, MessageContent, MessageStatus, PresenceStatus, TypingEvent,
 };
 use zumby_core::zumbido::es_zumbido;
 
@@ -155,6 +155,8 @@ pub struct Conversacion {
     escribiendo: Timer,
     /// Quién está escribiendo (id, nombre, hasta cuándo se le cree sin otro aviso).
     escritores: RefCell<Vec<(String, String, Instant)>>,
+    /// Lo que hace el último que avisó (los bots: «está enviando un vídeo»).
+    actividad: Cell<ChatActivity>,
     /// Imagen que se ve de cada mensaje (por id), para no decodificarla otra vez.
     imagenes: RefCell<HashMap<String, Image>>,
     /// Mensajes cuya imagen ya se ha pedido.
@@ -302,6 +304,7 @@ impl Conversacion {
             espera_corrector: Timer::default(),
             escribiendo: Timer::default(),
             escritores: RefCell::default(),
+            actividad: Cell::default(),
             imagenes: RefCell::default(),
             pedidas: RefCell::default(),
             pendientes: RefCell::default(),
@@ -441,7 +444,7 @@ impl Conversacion {
         });
         self.conectar_bot({
             let con = con.clone();
-            move |f: &dyn Fn(&Self, &App)| con(&|c, app| f(c, app))
+            move |f: &dyn Fn(&Self, &Rc<App>)| con(&|c, app| f(c, app))
         });
         v.on_necesita_medio({
             let con = con.clone();
@@ -757,8 +760,12 @@ impl Conversacion {
         let (fila, info) = self.fila(app, &guardado, anterior.as_ref());
         self.filas.borrow_mut().push(info);
         self.modelo.push(fila);
-        if al_final || mensaje.outgoing {
+        // También si se acaba de pulsar un botón de un bot (aunque se hubiera subido a leerlo). Si
+        // no, no se mueve lo que se está leyendo: sale «↓ 1 mensaje nuevo».
+        if al_final || mensaje.outgoing || self.ventana.get_seguir() {
             self.bajar_al_final();
+        } else {
+            self.ventana.set_nuevos_abajo(self.ventana.get_nuevos_abajo() + 1);
         }
         if !mensaje.outgoing {
             self.deja_de_escribir(&mensaje.sender_id);
@@ -841,6 +848,7 @@ impl Conversacion {
         if evento.typing {
             let nombre = evento.sender_name.clone().unwrap_or_else(|| self.titulo.clone());
             let nombre = crate::texto::una_linea(&nombre);
+            self.actividad.set(evento.activity);
             escritores.push((evento.sender_id.clone(), nombre, Instant::now() + ESCRIBIENDO_MAXIMO));
         }
         drop(escritores);
@@ -867,7 +875,7 @@ impl Conversacion {
     fn pintar_escritores(&self) {
         let escritores = self.escritores.borrow();
         let nombres: Vec<&str> = escritores.iter().map(|(_, n, _)| n.as_str()).collect();
-        self.ventana.set_escribiendo(texto_escribiendo(&nombres).into());
+        self.ventana.set_escribiendo(texto_escribiendo(&nombres, self.actividad.get()).into());
         if escritores.is_empty() {
             self.escribiendo.stop();
         }
@@ -1049,6 +1057,7 @@ impl Conversacion {
         for id in ids {
             self.recargar(app, id);
         }
+        self.comprobar_final();
     }
 
     /// El mensaje al que va a responder lo siguiente que se envíe (y deja de responder).
@@ -1627,6 +1636,7 @@ impl Conversacion {
 
     /// Ha terminado una descarga de esta cuenta. Si no era de esta ventana, no hace nada.
     pub fn descargado(&self, app: &App, fichero: &str, ruta: &Result<PathBuf, String>) {
+        self.miniatura_descargada(app, fichero, ruta);
         let Some(esperando) = self.pendientes.borrow_mut().remove(fichero) else { return };
         // Se apunta la ruta para no volver a pedirla.
         if let Ok(r) = ruta {
@@ -1666,6 +1676,10 @@ impl Conversacion {
 
     /// La imagen del mensaje ya está decodificada.
     pub fn imagen_lista(&self, id: &str, imagen: Option<Decodificada>) {
+        if let Some(resto) = id.strip_prefix(crate::bots::MINIATURA) {
+            self.miniatura_encontrada(resto, imagen);
+            return;
+        }
         // La miniatura de un adjunto.
         if id.starts_with("adjunto:") {
             self.envio.miniatura(self, id, imagen);
@@ -1898,6 +1912,17 @@ impl Conversacion {
         });
     }
 
+    /// Tras quitar o encoger mensajes, lo que se ve puede haber quedado abajo del todo: entonces
+    /// la lista vuelve a seguir el final. (Cuando ya se ha dibujado con su alto nuevo.)
+    fn comprobar_final(&self) {
+        let v = self.ventana.as_weak();
+        Timer::single_shot(Duration::from_millis(60), move || {
+            if let Some(v) = v.upgrade() {
+                v.invoke_comprobar_final();
+            }
+        });
+    }
+
     /// Baja al final. Se repite unas veces porque la lista virtual va ajustando su altura
     /// estimada a medida que crea filas.
     fn bajar_al_final(&self) {
@@ -2105,11 +2130,23 @@ fn hora(fecha: i64) -> String {
 }
 
 /// "Ana está escribiendo un mensaje...", "Ana y Pau están escribiendo..." o "Ana, Pau y 2 más…".
-fn texto_escribiendo(nombres: &[&str]) -> String {
+fn texto_escribiendo(nombres: &[&str], actividad: ChatActivity) -> String {
     // TODO(i18n): con Fluent (§9).
     match nombres {
         [] => String::new(),
-        [uno] => format!("{uno} está escribiendo un mensaje..."),
+        [uno] => {
+            let que = match actividad {
+                ChatActivity::Typing => "escribiendo un mensaje",
+                ChatActivity::RecordingVoice => "grabando una nota de voz",
+                ChatActivity::RecordingVideo => "grabando un vídeo",
+                ChatActivity::SendingPhoto => "enviando una foto",
+                ChatActivity::SendingVideo => "enviando un vídeo",
+                ChatActivity::SendingVoice => "enviando un audio",
+                ChatActivity::SendingFile => "enviando un archivo",
+                ChatActivity::ChoosingSticker => "eligiendo un sticker",
+            };
+            format!("{uno} está {que}...")
+        }
         [a, b] => format!("{a} y {b} están escribiendo..."),
         [a, b, resto @ ..] => format!("{a}, {b} y {} más están escribiendo...", resto.len()),
     }
@@ -2582,10 +2619,11 @@ mod tests {
         );
         assert_eq!(nombre_dia(a_las(chrono::NaiveDate::from_ymd_opt(2025, 3, 2).unwrap()), hoy), "2 de marzo de 2025");
 
-        assert_eq!(texto_escribiendo(&[]), "");
-        assert_eq!(texto_escribiendo(&["Ana"]), "Ana está escribiendo un mensaje...");
-        assert_eq!(texto_escribiendo(&["Laura", "Pedro"]), "Laura y Pedro están escribiendo...");
-        assert_eq!(texto_escribiendo(&["A", "B", "C", "D"]), "A, B y 2 más están escribiendo...");
+        assert_eq!(texto_escribiendo(&[], ChatActivity::Typing), "");
+        assert_eq!(texto_escribiendo(&["Ana"], ChatActivity::Typing), "Ana está escribiendo un mensaje...");
+        assert_eq!(texto_escribiendo(&["Bot"], ChatActivity::SendingVideo), "Bot está enviando un vídeo...");
+        assert_eq!(texto_escribiendo(&["Laura", "Pedro"], ChatActivity::Typing), "Laura y Pedro están escribiendo...");
+        assert_eq!(texto_escribiendo(&["A", "B", "C", "D"], ChatActivity::Typing), "A, B y 2 más están escribiendo...");
 
         // Como en el mockup: 6 participantes (tú incluido), se nombran 4.
         let otros = ["Laura Martín", "Pedro Sanz", "Sergio Vidal", "Marta Ruiz", "Eva Gil"];

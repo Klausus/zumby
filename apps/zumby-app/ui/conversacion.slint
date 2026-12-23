@@ -6,7 +6,7 @@
 
 import { ListView, Button, Palette } from "std-widgets.slint";
 import { EntradaTexto } from "entrada.slint";
-import { BotonesMensaje, ListaComandos, TecladoBot, FilaBotones, FilaTeclas, Comando } from "bots.slint";
+import { ListaEncontrado, Encontrado, BotonesMensaje, ListaComandos, TecladoBot, FilaBotones, FilaTeclas, Comando } from "bots.slint";
 import { SelectorEmojis, FilaEmojis } from "emojis.slint";
 import { BotonVentana, Etiqueta, Avatar, BarraTitulo, MarcoVentana, Estilo, Punto, AvatarGrupo, Participante, BotonPrincipal, BotonBarra, BotonSecundario, Candado, IconoGrupo, IconoBot } from "comunes.slint";
 import { PanelLite, BarraPestanas, BarraCuentas, FilaLite, PestanaLite } from "lite.slint";
@@ -1472,6 +1472,18 @@ export component VentanaConversacion inherits Window {
     in property <bool> con-comandos;
     in property <[Comando]> comandos;
     in-out property <int> comando-elegido;
+    // Lo que encuentra al escribir «@bot texto».
+    in property <[Encontrado]> encontrado;
+    in-out property <int> encontrado-elegido;
+    in property <string> estado-busqueda;
+    in property <bool> buscando-bot;
+    callback ver-encontrado(int);
+    callback enviar-encontrado(int);
+    // Se ha pulsado un botón de un bot: lo siguiente que llegue se ve, aunque la lista no esté
+    // abajo. Se quita si se vuelve a desplazar.
+    in-out property <bool> seguir;
+    // Mensajes que han llegado por debajo de lo que se ve.
+    in-out property <int> nuevos-abajo;
     // El teclado que ha puesto y lo que pide en el cuadro vacío.
     in property <[FilaTeclas]> teclado;
     in-out property <bool> ver-teclado: true;
@@ -1548,6 +1560,14 @@ export component VentanaConversacion inherits Window {
     public function ir-al-final() {
         lista.content-y = min(0px, lista.visible-height - lista.content-height);
         root.pegada = true;
+        root.nuevos-abajo = 0;
+    }
+
+    // Al encoger la lista, lo que se ve puede haber quedado abajo del todo.
+    public function comprobar-final() {
+        if (root.pegada || lista.content-y <= lista.visible-height - lista.content-height + 4px) {
+            root.ir-al-final();
+        }
     }
 
     public function poner-desplazamiento(y: length) {
@@ -1802,6 +1822,10 @@ export component VentanaConversacion inherits Window {
                         // arriba, volvía a bajar sola.
                         scrolled => {
                             root.pegada = self.content-y <= self.visible-height - self.content-height + 4px;
+                            root.seguir = false;
+                            if (root.pegada) {
+                                root.nuevos-abajo = 0;
+                            }
                         }
                         changed content-y => {
                             if (root.hay-anteriores && self.content-y > -2 * self.visible-height) {
@@ -1858,14 +1882,62 @@ export component VentanaConversacion inherits Window {
 
                     HorizontalLayout {
                         padding-left: 16px;
+                        padding-right: 16px;
                         height: 20px;
+                        spacing: 8px;
                         Text {
+                            horizontal-stretch: 1;
                             text: root.estado-envio != "" ? root.estado-envio : root.escribiendo;
                             color: root.error-envio ? #c42b1c : #5b6b7f;
                             font-size: 11px;
                             font-italic: root.estado-envio == "";
                             vertical-alignment: center;
                             overflow: elide;
+                        }
+
+                        if root.nuevos-abajo > 0: VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: aviso-nuevos.preferred-width + 20px;
+                                height: 18px;
+                                border-radius: 9px;
+                                background: zona-nuevos.has-hover ? #2477d9 : Estilo.acento;
+                                aviso-nuevos := Text {
+                                    text: root.nuevos-abajo == 1 ? "↓ 1 mensaje nuevo" : "↓ " + root.nuevos-abajo + " mensajes nuevos";
+                                    color: #ffffff;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                }
+
+                                zona-nuevos := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.ir-al-final();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (root.encontrado.length > 0 || root.estado-busqueda != "") && !root.solo-lectura: HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-bottom: 6px;
+                        ListaEncontrado {
+                            filas: root.encontrado;
+                            elegido: root.encontrado-elegido;
+                            estado: root.estado-busqueda;
+                            buscando: root.buscando-bot;
+                            changed elegido => {
+                                self.mostrar-elegido();
+                            }
+                            visto(i) => {
+                                root.ver-encontrado(i);
+                            }
+                            pulsar(i) => {
+                                root.enviar-encontrado(i);
+                                entrada.focus();
+                            }
                         }
                     }
 
@@ -2355,6 +2427,19 @@ export component VentanaConversacion inherits Window {
                                             key-pressed(evento) => {
                                                 if (evento.text == Key.Escape && root.eligiendo-emoji) {
                                                     root.eligiendo-emoji = false;
+                                                    return accept;
+                                                }
+                                                // Lo que encuentra un bot: flechas e Intro (mientras busca, Intro no
+                                                // envía «@bot texto» como un mensaje).
+                                                if (root.encontrado.length > 0 && (evento.text == Key.DownArrow || evento.text == Key.UpArrow)) {
+                                                    root.encontrado-elegido = evento.text == Key.DownArrow
+                                                        ? min(root.encontrado-elegido + 1, root.encontrado.length - 1) : max(root.encontrado-elegido - 1, 0);
+                                                    return accept;
+                                                }
+                                                if ((root.encontrado.length > 0 || root.buscando-bot) && evento.text == Key.Return && !evento.modifiers.shift) {
+                                                    if (!root.buscando-bot) {
+                                                        root.enviar-encontrado(root.encontrado-elegido);
+                                                    }
                                                     return accept;
                                                 }
                                                 // La lista de comandos: flechas, Intro (envía), Tab (lo escribe) y Esc.

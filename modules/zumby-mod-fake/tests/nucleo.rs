@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use zumby_core::clave::Clave;
 use zumby_core::nucleo::{Aviso, DescripcionCuenta, Nucleo};
-use zumby_core::protocolo::{ButtonAction, FormattedText, MessageStatus};
+use zumby_core::protocolo::{ButtonAction, FormattedText, MessageStatus, SendInlineResultParams};
 use zumby_core::supervisor::EstadoCuenta;
 
 fn cuenta(args: &[&str]) -> DescripcionCuenta {
@@ -487,6 +487,30 @@ fn bot_con_botones_y_teclado() {
     let fin = esperar(&rx, |a| matches!(a, Aviso::Editado { evento, .. } if evento.buttons.is_some()));
     let Aviso::Editado { evento, .. } = fin else { unreachable!() };
     assert_eq!(guardado(&evento.message_id).unwrap().mensaje.buttons[0][0].text, "Ver logs");
+
+    // Buscar con el bot y enviar un resultado. Con quien no es un bot, nada.
+    let buscar = |bot: &str, turno: u64| {
+        nucleo.buscar_con_bot("fake-1", "6", bot, "2.14", turno);
+        let a = esperar(&rx, |a| matches!(a, Aviso::Encontrado { turno: t, .. } if *t == turno));
+        let Aviso::Encontrado { resultados, .. } = a else { unreachable!() };
+        resultados.unwrap()
+    };
+    assert_eq!(buscar("ana", 1).query_id, "");
+    let r = buscar("despliegues_bot", 2);
+    assert_eq!(r.results.len(), 1);
+    let params = SendInlineResultParams {
+        chat_id: "6".into(),
+        query_id: r.query_id,
+        result_id: r.results[0].id.clone(),
+        reply_to: None,
+    };
+    nucleo.enviar_encontrado("fake-1", params);
+    esperar(&rx, |a| matches!(a, Aviso::Mensaje { mensaje, .. } if mensaje.content.text() == "Versión v2.14.0"));
+
+    // Lo que borra un bot desaparece (en los demás chats queda «Se eliminó este mensaje»).
+    nucleo.enviar_texto("fake-1", "6", FormattedText::plain("/video"), None);
+    let Aviso::Quitados { ids, .. } = esperar(&rx, |a| matches!(a, Aviso::Quitados { .. })) else { unreachable!() };
+    assert!(guardado(&ids[0]).is_none());
 
     drop(nucleo);
     let _ = std::fs::remove_dir_all(datos);

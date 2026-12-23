@@ -31,6 +31,11 @@ pub mod methods {
     /// Pulsa un botón de un bot (`PressButtonParams`). Contesta con `PressButtonResult` cuando
     /// contesta el bot.
     pub const PRESS_BUTTON: &str = "press_button";
+    /// Busca con un bot (`@bot texto`, `InlineQueryParams`). Contesta con `InlineResults`.
+    pub const INLINE_QUERY: &str = "inline_query";
+    /// Envía un resultado de esa búsqueda (`SendInlineResultParams`). Contesta con el
+    /// `ChatMessage` enviado.
+    pub const SEND_INLINE_RESULT: &str = "send_inline_result";
     /// Cambia el texto (o el pie) de un mensaje propio (`EditParams`). Contesta con el
     /// `ChatMessage` ya editado.
     pub const EDIT: &str = "edit";
@@ -322,6 +327,9 @@ pub enum ButtonAction {
     Url { url: String },
     /// Copia un texto.
     Copy { value: String },
+    /// Busca con el bot en este chat: `press_button` contesta con lo que hay que poner en el
+    /// cuadro de escribir (`compose`).
+    Inline,
     /// Algo que solo hace la app oficial (mini apps, pagos, juegos…).
     #[serde(other)]
     Unsupported,
@@ -717,6 +725,48 @@ pub struct PressButtonResult {
     /// Una web que quiere abrir el bot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Un texto que va al cuadro de escribir, sin enviarlo (`@bot `, para buscar con él).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose: Option<String>,
+}
+
+/// Parámetros de `inline_query`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InlineQueryParams {
+    pub chat_id: String,
+    /// Nombre de usuario del bot, sin la arroba.
+    pub bot: String,
+    pub query: String,
+}
+
+/// Lo que encuentra un bot. Vacío también si no es un bot o no busca.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InlineResults {
+    #[serde(default)]
+    pub query_id: String,
+    #[serde(default)]
+    pub results: Vec<InlineResult>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InlineResult {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    /// Fichero de la miniatura, para `download_file`. Solo vale mientras dura el módulo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_id: Option<String>,
+}
+
+/// Parámetros de `send_inline_result`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendInlineResultParams {
+    pub chat_id: String,
+    pub query_id: String,
+    pub result_id: String,
+    #[serde(default)]
+    pub reply_to: Option<String>,
 }
 
 /// Evento `message_reactions`: las reacciones de un mensaje, todas (las que tenía se sustituyen).
@@ -803,6 +853,24 @@ pub struct TypingEvent {
     #[serde(default)]
     pub sender_name: Option<String>,
     pub typing: bool,
+    /// Qué está haciendo (los bots avisan mientras preparan un vídeo, un audio…).
+    #[serde(default)]
+    pub activity: ChatActivity,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatActivity {
+    RecordingVoice,
+    RecordingVideo,
+    SendingPhoto,
+    SendingVideo,
+    SendingVoice,
+    SendingFile,
+    ChoosingSticker,
+    #[default]
+    #[serde(other)]
+    Typing,
 }
 
 /// Evento `message_edited`: lo que falte no cambia. Sin `edit_date` no es una edición: ha

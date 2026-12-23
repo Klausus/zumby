@@ -6,18 +6,21 @@ use std::time::Duration;
 
 use serde_json::json;
 use zumby_protocol::{
-    BotButton, BotCommand, BotInfo, BotKeyboard, ButtonAction, ChatInfo, ChatKeyboardEvent, ChatMessage, EntityKind,
-    FormattedText, MessageContent, MessageEditedEvent, MessageStatus, PressButtonParams, PressButtonResult, RpcError,
-    TextEntity, TypingEvent, events,
+    BotButton, BotCommand, BotInfo, BotKeyboard, ButtonAction, ChatActivity, ChatInfo, ChatKeyboardEvent, ChatMessage,
+    EntityKind, FormattedText, InlineQueryParams, InlineResult, InlineResults, MediaFile, MessageContent,
+    MessageDeletedEvent, MessageEditedEvent, MessageStatus, PressButtonParams, PressButtonResult, RpcError, TextEntity,
+    TypingEvent, events,
 };
 
 use crate::{Salida, ahora, buscar_mensaje, mensaje_nuevo, recordar};
 
 pub const CHAT: &str = "6";
+const USUARIO: &str = "despliegues_bot";
 const AUTOR: (&str, &str) = ("bot", "Despliegues");
 const COMANDOS: &[(&str, &str)] = &[
     ("estado", "Estado de los entornos"),
     ("desplegar", "Lanzar un despliegue"),
+    ("video", "Bajar un vídeo"),
     ("logs", "Últimas líneas de log"),
     ("ayuda", "Lista de comandos"),
 ];
@@ -53,6 +56,7 @@ fn estado() -> (FormattedText, Vec<Vec<BotButton>>) {
             boton("Copiar versión", ButtonAction::Copy { value: "v2.14.0".into() }),
             boton("Mini app", ButtonAction::Unsupported),
         ],
+        vec![boton("Buscar una versión 🔎", ButtonAction::Inline)],
     ];
     (texto, botones)
 }
@@ -89,7 +93,7 @@ pub fn info() -> ChatInfo {
     ChatInfo {
         description: Some("Bot privado del equipo".into()),
         bot: Some(BotInfo {
-            username: Some("despliegues_bot".into()),
+            username: Some(USUARIO.into()),
             commands: COMANDOS
                 .iter()
                 .map(|(c, d)| BotCommand { command: (*c).into(), description: (*d).into() })
@@ -116,13 +120,83 @@ fn decir(salida: &Salida, texto: FormattedText, botones: Vec<Vec<BotButton>>) ->
     m
 }
 
+fn haciendo(salida: &Salida, typing: bool, activity: ChatActivity) {
+    let (sender_id, sender_name) = (AUTOR.0.into(), Some(AUTOR.1.into()));
+    let evento = TypingEvent { chat_id: CHAT.into(), sender_id, sender_name, typing, activity };
+    salida.evento(events::TYPING, json!(evento));
+}
+
+fn borrar(salida: &Salida, m: &ChatMessage) {
+    let evento = MessageDeletedEvent { chat_id: CHAT.into(), message_ids: vec![m.id.clone()] };
+    salida.evento(events::MESSAGE_DELETED, json!(evento));
+}
+
+/// Como los bots que bajan vídeos: avisa, cambia el aviso por un menú alto de calidades…
+fn elegir_video(salida: &Salida) {
+    let aviso = decir(salida, FormattedText::plain("Analizando el enlace…"), vec![]);
+    std::thread::sleep(Duration::from_millis(600));
+    borrar(salida, &aviso);
+    let calidades = ["1080p · ~13 MB", "720p · ~9 MB", "480p · ~7 MB", "360p · ~6 MB", "240p · ~5 MB", "144p · ~4 MB"];
+    let botones = calidades
+        .iter()
+        .map(|c| format!("🎥 {c}"))
+        .chain(["🎵 Solo audio", "📝 Subtítulos", "🖼 Miniatura"].map(String::from))
+        .map(|t| vec![boton(&t, ButtonAction::Callback)])
+        .collect();
+    decir(salida, FormattedText::plain("Un vídeo de prueba\n\nElige la calidad:"), botones);
+}
+
+/// … y, al elegir, borra el menú, enseña el progreso, lo borra y manda el vídeo.
+fn bajar_video(salida: &Salida, menu: &ChatMessage) {
+    borrar(salida, menu);
+    let mut m =
+        decir(salida, FormattedText::plain("Descargando… 0 %"), vec![vec![boton("Parar", ButtonAction::Callback)]]);
+    for n in [25, 50, 75, 100] {
+        std::thread::sleep(Duration::from_millis(700));
+        m.content = MessageContent::plain_text(FormattedText::plain(format!("Descargando… {n} %")));
+        recordar(&m);
+        let (chat_id, message_id) = (CHAT.into(), m.id.clone());
+        let evento = MessageEditedEvent {
+            chat_id,
+            message_id,
+            content: Some(m.content.clone()),
+            edit_date: Some(ahora()),
+            buttons: None,
+        };
+        salida.evento(events::MESSAGE_EDITED, json!(evento));
+    }
+    haciendo(salida, true, ChatActivity::SendingVideo);
+    std::thread::sleep(Duration::from_millis(2000));
+    borrar(salida, &m);
+    let file = MediaFile { id: "video.mp4".into(), width: Some(640), height: Some(360), ..MediaFile::default() };
+    let caption = FormattedText::plain("Aquí lo tienes");
+    let video = MessageContent::Video { file, caption, duration: 12, round: false, animation: false };
+    salida.evento(events::MESSAGE, json!(mensaje_nuevo(CHAT, Some(AUTOR), video)));
+}
+
+/// Lo que encuentra al escribir `@despliegues_bot texto`.
+pub fn buscar(p: &InlineQueryParams) -> InlineResults {
+    if p.bot != USUARIO {
+        return InlineResults::default();
+    }
+    let busca = p.query.trim().to_lowercase();
+    let results = (0..12)
+        .map(|n| format!("v2.{}.0", 14 - n))
+        .filter(|v| v.contains(&busca))
+        .map(|v| InlineResult {
+            title: format!("Versión {v}"),
+            description: "Publicada en diciembre · 128 tests".into(),
+            thumbnail_id: crate::datos::MEDIOS.get().map(|_| "foto.png".into()),
+            id: v,
+        })
+        .collect();
+    InlineResults { query_id: "1".into(), results }
+}
+
 /// Contesta a lo que se le escribe.
 pub fn contestar(salida: Salida, recibido: String) {
     std::thread::spawn(move || {
-        let escribiendo = |typing| {
-            let (sender_id, sender_name) = (AUTOR.0.into(), Some(AUTOR.1.into()));
-            salida.evento(events::TYPING, json!(TypingEvent { chat_id: CHAT.into(), sender_id, sender_name, typing }));
-        };
+        let escribiendo = |typing| haciendo(&salida, typing, ChatActivity::Typing);
         std::thread::sleep(Duration::from_millis(300));
         escribiendo(true);
         std::thread::sleep(Duration::from_millis(500));
@@ -155,6 +229,7 @@ pub fn contestar(salida: Salida, recibido: String) {
             "/logs" => {
                 decir(&salida, con_formato(LOGS, &[(LOGS, EntityKind::Pre { language: None })]), vec![]);
             }
+            "/video" => elegir_video(&salida),
             "/start" | "/ayuda" => {
                 decir(&salida, ayuda(), vec![]);
             }
@@ -200,13 +275,21 @@ fn desplegar(salida: &Salida, entorno: &str) {
 pub fn pulsar(salida: &Salida, p: &PressButtonParams) -> Result<PressButtonResult, RpcError> {
     let m = buscar_mensaje(&p.chat_id, &p.message_id)?;
     let boton = m.buttons.get(p.row as usize).and_then(|f| f.get(p.column as usize));
+    if boton.is_some_and(|b| b.action == ButtonAction::Inline && b.text == p.text) {
+        return Ok(PressButtonResult { compose: Some(format!("@{USUARIO} ")), ..Default::default() });
+    }
     if !boton.is_some_and(|b| b.action == ButtonAction::Callback && b.text == p.text) {
         return Err(RpcError::new(RpcError::INVALID_PARAMS, "ese botón ya no está"));
     }
     std::thread::sleep(Duration::from_millis(300));
-    let di = |text: &str, alert| PressButtonResult { text: Some(text.into()), alert, url: None };
+    let di = |text: &str, alert| PressButtonResult { text: Some(text.into()), alert, ..Default::default() };
     Ok(match p.text.as_str() {
         "Ver logs" => di(LOGS, true),
+        t if t.starts_with("🎥") => {
+            let salida = salida.clone();
+            std::thread::spawn(move || bajar_video(&salida, &m));
+            PressButtonResult::default()
+        }
         "Parar" => di("Ya es tarde para pararlo", false),
         _ => {
             let salida = salida.clone();
@@ -229,7 +312,7 @@ mod tests {
         assert_eq!(a.entities.len(), COMANDOS.len());
         assert_eq!((a.entities[0].offset, a.entities[0].length), (25, 7));
         let h = crate::datos::historial(CHAT, None, 2);
-        assert_eq!((h[0].content.text(), h[0].outgoing, h[1].buttons.len()), ("/estado", true, 3));
+        assert_eq!((h[0].content.text(), h[0].outgoing, h[1].buttons.len()), ("/estado", true, 4));
         assert!(h[0].date < h[1].date);
     }
 }

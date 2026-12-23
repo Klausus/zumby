@@ -2,15 +2,20 @@
 //! teclado que ponen debajo del cuadro de escribir y «Reiniciar bot».
 
 use std::cell::RefCell;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use zumby_core::protocolo::{
-    BotButton, BotCommand, BotInfo, BotKeyboard, ButtonAction, FormattedText, PressButtonResult,
+    BotButton, BotCommand, BotInfo, BotKeyboard, ButtonAction, FormattedText, InlineResult, InlineResults,
+    PressButtonResult, SendInlineResultParams,
 };
 
 use crate::conversacion::Conversacion;
-use crate::{App, BotonBot, Comando, FilaBotones, FilaTeclas, TipoBoton};
+use crate::medios::{Decodificada, Peticion};
+use crate::{App, BotonBot, Comando, Encontrado, FilaBotones, FilaTeclas, TipoBoton};
 
 /// Los comandos dentro de un texto (`/ayuda`) son enlaces de este tipo. Solo los crea la app: un
 /// enlace que llegue en un mensaje con esta forma no se admite (ver `markdown`).
@@ -23,6 +28,34 @@ pub struct Bot {
     teclado: RefCell<Option<BotKeyboard>>,
     /// La web que se está preguntando si abrir.
     web: RefCell<Option<String>>,
+    /// La búsqueda en marcha o la que se está viendo (`@bot texto`).
+    busqueda: RefCell<Busqueda>,
+    espera: Timer,
+}
+
+#[derive(Default)]
+struct Busqueda {
+    /// Cambia con cada búsqueda: lo que llegue de otra anterior no cuenta.
+    turno: u64,
+    /// Bot (en minúsculas) y texto.
+    que: Option<(String, String)>,
+    consulta: String,
+    resultados: Vec<InlineResult>,
+    /// Nombres que se sabe que son de bots que buscan: solo con ellos sale «Buscando…».
+    conocidos: HashSet<String>,
+}
+
+/// Id de las miniaturas de los resultados en el hilo que decodifica: `encontrado:<turno>:<n>`.
+pub const MINIATURA: &str = "encontrado:";
+
+/// Lo que se espera tras la última tecla antes de preguntar al bot.
+const RETARDO_BUSQUEDA: Duration = Duration::from_millis(400);
+
+/// `@bot texto` al principio del cuadro: el bot y lo que se busca.
+fn busqueda_en(escrito: &str) -> Option<(String, String)> {
+    let (bot, texto) = escrito.strip_prefix('@')?.split_once(' ')?;
+    let vale = bot.len() >= 3 && bot.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    vale.then(|| (bot.to_lowercase(), texto.trim_start().to_string()))
 }
 
 /// Los botones de un mensaje, para dibujarlos.
@@ -33,6 +66,7 @@ pub fn filas(botones: &[Vec<BotButton>]) -> ModelRc<FilaBotones> {
             ButtonAction::Callback => TipoBoton::Avisar,
             ButtonAction::Url { .. } => TipoBoton::Web,
             ButtonAction::Copy { .. } => TipoBoton::Copiar,
+            ButtonAction::Inline => TipoBoton::Buscar,
             ButtonAction::Unsupported => TipoBoton::NoSoportado,
         },
     };
@@ -96,6 +130,133 @@ impl Conversacion {
         v.set_comandos(ModelRc::new(VecModel::from(filas)));
     }
 
+    /// Ha cambiado lo escrito: si es `@bot texto`, se busca un poco después de la última tecla.
+    fn mirar_busqueda(&self, app: &Rc<App>) {
+        let v = &self.ventana;
+        let que = if v.get_editando() || self.solo_lectura() { None } else { busqueda_en(&v.get_borrador()) };
+        let mut b = self.bot.busqueda.borrow_mut();
+        if b.que == que {
+            return;
+        }
+        b.turno += 1;
+        b.que.clone_from(&que);
+        let Some((bot, texto)) = que else {
+            drop(b);
+            self.bot.espera.stop();
+            self.pintar_encontrado(Vec::new(), "");
+            return;
+        };
+        // Lo de antes se queda a la vista mientras llega lo nuevo, pero ya no se puede enviar.
+        let (turno, conocido) = (b.turno, b.conocidos.contains(&bot));
+        drop(b);
+        v.set_buscando_bot(conocido);
+        if conocido && v.get_encontrado().row_count() == 0 {
+            v.set_estado_busqueda("Buscando…".into());
+        }
+        let (app, cuenta, chat) = (Rc::downgrade(app), self.cuenta.clone(), self.chat.clone());
+        self.bot.espera.start(TimerMode::SingleShot, RETARDO_BUSQUEDA, move || {
+            if let Some(app) = app.upgrade() {
+                app.nucleo.buscar_con_bot(&cuenta, &chat, &bot, &texto, turno);
+            }
+        });
+    }
+
+    /// Llega lo que ha encontrado el bot.
+    pub fn encontrado(&self, turno: u64, resultados: Result<InlineResults, String>) {
+        let mut b = self.bot.busqueda.borrow_mut();
+        if b.turno != turno {
+            return;
+        }
+        // TODO(i18n): con Fluent (§9).
+        let (filas, estado) = match resultados {
+            // No es un bot (o no busca): es un mensaje que empieza por una mención.
+            Ok(r) if r.query_id.is_empty() => (Vec::new(), String::new()),
+            Ok(r) => {
+                if let Some((bot, _)) = b.que.clone() {
+                    b.conocidos.insert(bot);
+                }
+                b.consulta = r.query_id;
+                b.resultados = r.results;
+                let filas: Vec<Encontrado> = b.resultados.iter().map(fila_encontrado).collect();
+                let estado = if filas.is_empty() { "Sin resultados" } else { "" };
+                (filas, estado.to_string())
+            }
+            Err(e) => {
+                eprintln!("[zumby] la búsqueda con el bot ha fallado: {e}");
+                (Vec::new(), "El bot no ha contestado a la búsqueda.".into())
+            }
+        };
+        drop(b);
+        self.pintar_encontrado(filas, &estado);
+    }
+
+    fn pintar_encontrado(&self, filas: Vec<Encontrado>, estado: &str) {
+        let v = &self.ventana;
+        if filas.is_empty() {
+            self.bot.busqueda.borrow_mut().resultados.clear();
+        }
+        v.set_buscando_bot(false);
+        v.set_encontrado_elegido(0);
+        v.set_encontrado(ModelRc::new(VecModel::from(filas)));
+        v.set_estado_busqueda(estado.into());
+    }
+
+    /// Se ve la fila `n` de los resultados: su miniatura.
+    fn pedir_miniatura(&self, app: &App, n: i32) {
+        let b = self.bot.busqueda.borrow();
+        let fichero = usize::try_from(n).ok().and_then(|n| b.resultados.get(n)).and_then(|r| r.thumbnail_id.clone());
+        drop(b);
+        if let Some(f) = fichero {
+            app.nucleo.descargar(&self.cuenta, &f);
+        }
+    }
+
+    /// Se ha bajado un fichero: si es la miniatura de algún resultado, se decodifica.
+    pub fn miniatura_descargada(&self, app: &App, fichero: &str, ruta: &Result<PathBuf, String>) {
+        let Ok(ruta) = ruta else { return };
+        let b = self.bot.busqueda.borrow();
+        for (n, _) in b.resultados.iter().enumerate().filter(|(_, r)| r.thumbnail_id.as_deref() == Some(fichero)) {
+            let _ = app.imagenes.send(Peticion {
+                cuenta: self.cuenta.clone(),
+                chat: self.chat.clone(),
+                id: format!("{MINIATURA}{}:{n}", b.turno),
+                ruta: ruta.clone(),
+                lado: 72,
+            });
+        }
+    }
+
+    /// La miniatura del resultado `<turno>:<n>` ya está decodificada.
+    pub fn miniatura_encontrada(&self, cual: &str, imagen: Option<Decodificada>) {
+        let Some((turno, n)) = cual.split_once(':') else { return };
+        if turno.parse() != Ok(self.bot.busqueda.borrow().turno) {
+            return;
+        }
+        let (Ok(n), Some(Decodificada::Fija(b))) = (n.parse::<usize>(), imagen) else { return };
+        let filas = self.ventana.get_encontrado();
+        if let Some(mut fila) = filas.row_data(n) {
+            fila.miniatura = Image::from_rgba8(b);
+            fila.con_miniatura = true;
+            filas.set_row_data(n, fila);
+        }
+    }
+
+    /// Envía el resultado `n`, y el cuadro se vacía.
+    fn enviar_encontrado(&self, app: &App, n: i32) {
+        let b = self.bot.busqueda.borrow();
+        let Some(r) = usize::try_from(n).ok().and_then(|n| b.resultados.get(n)) else { return };
+        let params = SendInlineResultParams {
+            chat_id: self.chat.clone(),
+            query_id: b.consulta.clone(),
+            result_id: r.id.clone(),
+            reply_to: self.tomar_respuesta(),
+        };
+        drop(b);
+        app.nucleo.enviar_encontrado(&self.cuenta, params);
+        self.ventana.set_borrador(SharedString::new());
+        self.ventana.set_seguir(true);
+    }
+
     /// El botón «Menú»: enseña todos los comandos, o los quita.
     fn menu(&self) {
         if self.ventana.get_comandos().row_count() > 0 {
@@ -144,9 +305,11 @@ impl Conversacion {
         let Some(boton) = g.mensaje.buttons.get(f as usize).and_then(|x| x.get(c as usize)) else { return };
         // TODO(i18n): con Fluent (§9).
         match &boton.action {
-            ButtonAction::Callback => {
+            ButtonAction::Callback | ButtonAction::Inline => {
                 let texto = format!("Has pulsado «{}»…", crate::texto::una_linea(&boton.text));
                 self.envio.avisar(self, texto, false);
+                // Lo que conteste se tiene que ver, aunque se haya subido para leer el menú.
+                self.ventana.set_seguir(true);
                 app.nucleo.pulsar_boton(&self.cuenta, &self.chat, id, f, c, &boton.text);
             }
             ButtonAction::Url { url } => self.preguntar_web(url),
@@ -155,7 +318,7 @@ impl Conversacion {
                 self.avisar_un_rato("Copiado.".into());
             }
             ButtonAction::Unsupported => {
-                self.avisar_un_rato("Este botón solo funciona en la app oficial.".into());
+                self.avisar_un_rato("Zumby todavía no sabe hacer lo que pide este botón.".into());
             }
         }
     }
@@ -164,6 +327,16 @@ impl Conversacion {
     pub fn respuesta_boton(&self, respuesta: Result<PressButtonResult, String>) {
         match respuesta {
             Err(e) => self.envio.avisar(self, format!("El botón no ha funcionado: {e}"), true),
+            Ok(PressButtonResult { compose: Some(texto), .. }) => {
+                self.avisar_un_rato(String::new());
+                if let Some((bot, _)) = busqueda_en(&texto) {
+                    self.bot.busqueda.borrow_mut().conocidos.insert(bot);
+                }
+                let fin = texto.len() as i32;
+                self.ventana.set_borrador(texto.into());
+                self.ventana.invoke_enfocar_entrada();
+                self.ventana.invoke_seleccionar_entrada(fin, fin);
+            }
             Ok(PressButtonResult { url: Some(url), .. }) => {
                 self.avisar_un_rato(String::new());
                 self.preguntar_web(&url);
@@ -204,7 +377,7 @@ impl Conversacion {
     }
 
     /// Los callbacks de la ventana que son de los bots. `con` da la conversación y la app.
-    pub fn conectar_bot(&self, con: impl Fn(&dyn Fn(&Conversacion, &App)) + Clone + 'static) {
+    pub fn conectar_bot(&self, con: impl Fn(&dyn Fn(&Conversacion, &Rc<App>)) + Clone + 'static) {
         let v = &self.ventana;
         v.on_enlace({
             let con = con.clone();
@@ -216,7 +389,20 @@ impl Conversacion {
         });
         v.on_borrador_cambiado({
             let con = con.clone();
-            move || con(&|c, _| c.filtrar_comandos())
+            move || {
+                con(&|c, app| {
+                    c.filtrar_comandos();
+                    c.mirar_busqueda(app);
+                })
+            }
+        });
+        v.on_ver_encontrado({
+            let con = con.clone();
+            move |n| con(&|c, app| c.pedir_miniatura(app, n))
+        });
+        v.on_enviar_encontrado({
+            let con = con.clone();
+            move |n| con(&|c, app| c.enviar_encontrado(app, n))
         });
         v.on_menu_bot({
             let con = con.clone();
@@ -244,7 +430,20 @@ impl Conversacion {
         v.set_teclado(ModelRc::default());
         v.set_sugerencia_bot(SharedString::new());
         v.set_dialogo_bot(false);
-        v.window().request_redraw();
+        v.set_encontrado(ModelRc::default());
+        v.set_estado_busqueda(SharedString::new());
+        v.set_buscando_bot(false);
+        v.set_seguir(false);
+        v.set_nuevos_abajo(0);
+    }
+}
+
+fn fila_encontrado(r: &InlineResult) -> Encontrado {
+    Encontrado {
+        titulo: crate::texto::una_linea(&r.title).into(),
+        descripcion: crate::texto::una_linea(&r.description).into(),
+        miniatura: Image::default(),
+        con_miniatura: false,
     }
 }
 
@@ -266,6 +465,16 @@ mod tests {
         assert!(encajan("/estado pro").is_empty());
         assert!(encajan("hola").is_empty());
         assert!(encajan("").is_empty());
+    }
+
+    #[test]
+    fn buscar_con_un_bot() {
+        let b = |bot: &str, texto: &str| Some((bot.to_string(), texto.to_string()));
+        assert_eq!(busqueda_en("@DeezBot la gata"), b("deezbot", "la gata"));
+        assert_eq!(busqueda_en("@deezbot "), b("deezbot", ""));
+        assert_eq!(busqueda_en("@deezbot"), None);
+        assert_eq!(busqueda_en("hola @deezbot x"), None);
+        assert_eq!(busqueda_en("@a.b hola"), None);
     }
 
     #[test]

@@ -8,7 +8,7 @@
 
 use tdlib_rs::{enums, types};
 use zumby_protocol::{
-    BotButton, BotKeyboard, ButtonAction, ChatMessage, EntityKind, FormattedText, LinkPreview, MediaFile,
+    BotButton, BotKeyboard, ButtonAction, ChatMessage, EntityKind, FormattedText, InlineResult, LinkPreview, MediaFile,
     MessageContent, TextEntity,
 };
 
@@ -66,12 +66,54 @@ pub fn botones(r: Option<&enums::ReplyMarkup>) -> Vec<Vec<BotButton>> {
             T::Url(u) => ButtonAction::Url { url: u.url.clone() },
             // Sin identificarse en la web con la cuenta de Telegram.
             T::LoginUrl(u) => ButtonAction::Url { url: u.url.clone() },
+            T::SwitchInline(s) if matches!(s.target_chat, enums::TargetChat::Current) => ButtonAction::Inline,
             T::CopyText(c) => ButtonAction::Copy { value: c.text.clone() },
             _ => ButtonAction::Unsupported,
         },
     };
     // Las filas vacías también cuentan: el botón se pulsa por su sitio.
     k.rows.iter().map(|f| f.iter().map(boton).collect()).collect()
+}
+
+/// Un resultado de buscar con un bot. La miniatura va con el id de esta TDLib: no se guarda, y
+/// muchas son de fuera de Telegram y no tienen id remoto.
+pub fn encontrado(r: &enums::InlineQueryResult) -> InlineResult {
+    use enums::InlineQueryResult as R;
+    let mini = |t: Option<&types::Thumbnail>| {
+        use enums::ThumbnailFormat as F;
+        t.filter(|t| matches!(t.format, F::Jpeg | F::Png | F::Webp)).map(|t| t.file.id.to_string())
+    };
+    let hecho = |id: &str, titulo: &str, si_no: &str, description: &str, thumbnail_id| InlineResult {
+        id: id.into(),
+        title: if titulo.trim().is_empty() { si_no.into() } else { titulo.into() },
+        description: description.into(),
+        thumbnail_id,
+    };
+    // TODO(i18n): con Fluent (§9).
+    match r {
+        R::Article(a) => hecho(&a.id, &a.title, "Artículo", &a.description, mini(a.thumbnail.as_ref())),
+        R::Audio(a) => {
+            let x = &a.audio;
+            let caratula = x.album_cover_thumbnail.as_ref().or_else(|| x.external_album_covers.first());
+            hecho(&a.id, &x.title, "Audio", &x.performer, mini(caratula))
+        }
+        R::Video(v) => hecho(&v.id, &v.title, "Vídeo", &v.description, mini(v.video.thumbnail.as_ref())),
+        R::Photo(p) => {
+            let t = p.photo.sizes.first().map(|t| t.photo.id.to_string());
+            hecho(&p.id, &p.title, "Foto", &p.description, t)
+        }
+        R::Document(d) => hecho(&d.id, &d.title, "Documento", &d.description, mini(d.document.thumbnail.as_ref())),
+        R::Animation(a) => hecho(&a.id, &a.title, "GIF", "", mini(a.animation.thumbnail.as_ref())),
+        R::Sticker(s) => hecho(&s.id, &s.sticker.emoji, "Sticker", "Sticker", mini(s.sticker.thumbnail.as_ref())),
+        R::VoiceNote(v) => hecho(&v.id, &v.title, "Nota de voz", "", None),
+        R::Contact(c) => {
+            let nombre = format!("{} {}", c.contact.first_name, c.contact.last_name);
+            hecho(&c.id, nombre.trim(), "Contacto", &c.contact.phone_number, mini(c.thumbnail.as_ref()))
+        }
+        R::Venue(v) => hecho(&v.id, &v.venue.title, "Lugar", &v.venue.address, mini(v.thumbnail.as_ref())),
+        R::Location(l) => hecho(&l.id, &l.title, "Ubicación", "", mini(l.thumbnail.as_ref())),
+        R::Game(g) => hecho(&g.id, &g.game.title, "Juego", &g.game.description, None),
+    }
 }
 
 /// El teclado de un bot. Los botones que piden el teléfono, la ubicación… no se pasan.

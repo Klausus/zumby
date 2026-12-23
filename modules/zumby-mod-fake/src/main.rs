@@ -372,6 +372,18 @@ fn atender(
             despues.push((events::MESSAGE_REACTIONS, json!(evento)));
             Ok(json!({}))
         }
+        methods::INLINE_QUERY => {
+            let p: zumby_protocol::InlineQueryParams = parametros(params)?;
+            std::thread::sleep(Duration::from_millis(200));
+            Ok(json!(bot::buscar(&p)))
+        }
+        methods::SEND_INLINE_RESULT => {
+            let p: zumby_protocol::SendInlineResultParams = parametros(params)?;
+            let texto = FormattedText::plain(format!("Versión {}", p.result_id));
+            let mut enviado = mensaje_nuevo(&p.chat_id, None, MessageContent::plain_text(texto));
+            enviado.reply_to = p.reply_to;
+            Ok(json!(enviado))
+        }
         methods::PRESS_BUTTON => {
             let p: zumby_protocol::PressButtonParams = parametros(params)?;
             Ok(json!(bot::pulsar(salida, &p)?))
@@ -555,6 +567,7 @@ fn contestar(salida: Salida, chat: String, enviado: String, recibido: String) {
                 sender_id: id.into(),
                 sender_name: Some(nombre.into()),
                 typing: activo,
+                activity: Default::default(),
             };
             salida.evento(events::TYPING, json!(escribiendo(true)));
             std::thread::sleep(Duration::from_millis(2500 + 1500 * i as u64));

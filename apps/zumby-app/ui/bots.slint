@@ -1,11 +1,11 @@
 // Piezas de los chats con bots (docs/mockup/Bot.dc.html): los botones debajo de un mensaje, la
 // lista de comandos y el teclado del bot.
 
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, ListView } from "std-widgets.slint";
 import { Estilo } from "comunes.slint";
 
 // Qué hace un botón: avisar al bot, abrir una web, copiar un texto o algo que Zumby no sabe hacer.
-export enum TipoBoton { avisar, web, copiar, no-soportado }
+export enum TipoBoton { avisar, web, copiar, buscar, no-soportado }
 
 export struct BotonBot {
     texto: string,
@@ -24,6 +24,130 @@ export struct Comando {
     // Con la barra: «/ayuda».
     orden: string,
     descripcion: string,
+}
+
+// Un resultado de buscar con un bot.
+export struct Encontrado {
+    titulo: string,
+    descripcion: string,
+    miniatura: image,
+    con-miniatura: bool,
+}
+
+component FilaEncontrado inherits Rectangle {
+    in property <Encontrado> dato;
+    in property <bool> elegido;
+    callback clicked();
+    // La fila se acaba de crear (está a la vista).
+    callback visto();
+    init => {
+        root.visto();
+    }
+    height: 46px;
+    background: root.elegido ? #e3effc : zona.has-hover ? #f3f8fe : transparent;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 12px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        spacing: 10px;
+        Rectangle {
+            width: 36px;
+            border-radius: 4px;
+            background: #e6eef8;
+            clip: true;
+            if root.dato.con-miniatura: Image {
+                width: 36px;
+                height: 36px;
+                source: root.dato.miniatura;
+                image-fit: cover;
+            }
+            if !root.dato.con-miniatura: Text {
+                text: "🔎";
+                font-family: Estilo.fuente-emojis;
+                font-size: 15px;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: root.dato.titulo;
+                color: Estilo.texto;
+                font-size: 12px;
+                font-weight: 600;
+                overflow: elide;
+            }
+
+            if root.dato.descripcion != "": Text {
+                text: root.dato.descripcion;
+                color: Estilo.secundario;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+    }
+
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Lo que encuentra un bot al escribir «@bot texto», encima del cuadro de escribir.
+export component ListaEncontrado inherits Rectangle {
+    in property <[Encontrado]> filas;
+    in property <int> elegido;
+    // Sin filas: «Buscando…», «Sin resultados».
+    in property <string> estado;
+    // Llegando lo nuevo: lo que hay es de la búsqueda anterior.
+    in property <bool> buscando;
+    callback pulsar(int);
+    callback visto(int);
+
+    public function mostrar-elegido() {
+        vista.ensure-row-visible(root.elegido, ScrollBehavior.instant);
+    }
+
+    height: root.filas.length == 0 ? 32px : min(5, root.filas.length) * 46px + 2px;
+    background: #ffffff;
+    border-width: 1px;
+    border-color: Estilo.borde-control;
+    border-radius: 6px;
+    clip: true;
+    vista := ListView {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        opacity: root.buscando ? 0.5 : 1;
+        for f[i] in root.filas: FilaEncontrado {
+            dato: f;
+            elegido: i == root.elegido;
+            clicked => {
+                if (!root.buscando) {
+                    root.pulsar(i);
+                }
+            }
+            visto => {
+                root.visto(i);
+            }
+        }
+    }
+
+    if root.filas.length == 0: Text {
+        x: 12px;
+        width: parent.width - 24px;
+        text: root.estado;
+        color: Estilo.secundario;
+        font-size: 12px;
+        horizontal-alignment: left;
+        overflow: elide;
+    }
 }
 
 component Tecla inherits Rectangle {
@@ -61,6 +185,7 @@ component Tecla inherits Rectangle {
         // Flecha hacia fuera (web), dos hojas (copiar) o prohibido (no se puede desde Zumby).
         commands: root.tipo == TipoBoton.web ? "M 6 3 L 3 3 L 3 13 L 13 13 L 13 10 M 9 2.5 L 13.5 2.5 L 13.5 7 M 13.5 2.5 L 7.5 8.5"
             : root.tipo == TipoBoton.copiar ? "M 5.5 5.5 L 13.5 5.5 L 13.5 13.5 L 5.5 13.5 Z M 10.5 5.5 L 10.5 2.5 L 2.5 2.5 L 2.5 10.5 L 5.5 10.5"
+            : root.tipo == TipoBoton.buscar ? "M 11.5 7 A 4.5 4.5 0 1 1 2.5 7 A 4.5 4.5 0 1 1 11.5 7 M 10.4 10.4 L 14 14"
             : "M 14 8 A 6 6 0 1 1 2 8 A 6 6 0 1 1 14 8 M 3.8 3.8 L 12.2 12.2";
         stroke: #1f5fb8;
         stroke-width: 1.3px;

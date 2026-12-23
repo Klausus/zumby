@@ -20,11 +20,12 @@ use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use zumby_protocol::{
-    Capabilities, ChatInfo, ChatKeyboardEvent, ChatMessage, ChatSummary, CheckCodeParams, CheckPasswordParams,
-    CodeNeededEvent, DownloadFileParams, DownloadFileResult, FormattedText, GetChatInfoParams, GetHistoryParams,
-    LoggedInEvent, LoginParams, MarkReadParams, MediaKind, MessageDeletedEvent, MessageEditedEvent, MessageStatus,
-    Notification, PasswordNeededEvent, PresenceEvent, PressButtonParams, PressButtonResult, QrCodeEvent, ReceiptEvent,
-    SendMediaParams, SendTextParams, TypingEvent, events, methods,
+    Capabilities, ChatInfo, ChatKeyboardEvent, ChatKind, ChatMessage, ChatSummary, CheckCodeParams,
+    CheckPasswordParams, CodeNeededEvent, DownloadFileParams, DownloadFileResult, FormattedText, GetChatInfoParams,
+    GetHistoryParams, InlineQueryParams, InlineResults, LoggedInEvent, LoginParams, MarkReadParams, MediaKind,
+    MessageDeletedEvent, MessageEditedEvent, MessageStatus, Notification, PasswordNeededEvent, PresenceEvent,
+    PressButtonParams, PressButtonResult, QrCodeEvent, ReceiptEvent, SendInlineResultParams, SendMediaParams,
+    SendTextParams, TypingEvent, events, methods,
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 
@@ -112,6 +113,13 @@ pub enum Aviso {
         cuenta: String,
         chat: String,
         respuesta: Result<PressButtonResult, String>,
+    },
+    /// Lo que encuentra un bot ([`Nucleo::buscar_con_bot`]). `turno` es el de la petición.
+    Encontrado {
+        cuenta: String,
+        chat: String,
+        turno: u64,
+        resultados: Result<InlineResults, String>,
     },
     /// Un bot pone, cambia o quita su teclado.
     Teclado {
@@ -777,6 +785,42 @@ impl Nucleo {
         });
     }
 
+    /// Busca con un bot (`@bot texto`). Contesta con `Aviso::Encontrado`, con el mismo `turno`.
+    pub fn buscar_con_bot(&self, cuenta: &str, chat: &str, bot: &str, texto: &str, turno: u64) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let (cuenta, chat) = (cuenta.to_string(), chat.to_string());
+        let params = InlineQueryParams { chat_id: chat.clone(), bot: bot.into(), query: texto.into() };
+        runtime.spawn(async move {
+            let buscar = async {
+                let viva = interno.cuenta(&cuenta)?;
+                let valor = viva.cuenta.llamar(methods::INLINE_QUERY, json!(params)).await?;
+                Ok::<_, NucleoError>(serde_json::from_value(valor).map_err(ModuloError::from)?)
+            };
+            let resultados = buscar.await.map_err(|e| e.to_string());
+            (interno.avisar)(Aviso::Encontrado { cuenta, chat, turno, resultados });
+        });
+    }
+
+    /// Envía un resultado de esa búsqueda. Llega como los demás enviados; si falla, `Aviso::Fallo`.
+    pub fn enviar_encontrado(&self, cuenta: &str, params: SendInlineResultParams) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let (cuenta, chat) = (cuenta.to_string(), params.chat_id.clone());
+        runtime.spawn(async move {
+            let enviar = async {
+                let viva = interno.cuenta(&cuenta)?;
+                let valor = viva.cuenta.llamar(methods::SEND_INLINE_RESULT, json!(params)).await?;
+                let mensaje: ChatMessage = serde_json::from_value(valor).map_err(ModuloError::from)?;
+                guardar_y_avisar(&interno, &cuenta, mensaje, false)
+            };
+            if let Err(e) = enviar.await {
+                // TODO(i18n): con Fluent (§9).
+                (interno.avisar)(Aviso::Fallo { cuenta, chat, error: format!("No se pudo enviar: {e}") });
+            }
+        });
+    }
+
     /// Borra mensajes para todos (se quedan como «Se eliminó este mensaje»: `Aviso::Borrado`)
     /// o solo para ti (se quitan de la base: `Aviso::Quitados`). Si falla, `Aviso::Fallo`.
     pub fn borrar(&self, cuenta: &str, chat: &str, ids: Vec<String>, para_todos: bool) {
@@ -884,6 +928,16 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
         }
         events::MESSAGE_DELETED => {
             let evento: MessageDeletedEvent = serde_json::from_value(params).map_err(json)?;
+            // Los bots borran sus avisos y menús cuando ya no sirven: desaparecen del todo, como
+            // en el móvil. En los demás chats queda la línea «Se eliminó este mensaje».
+            let es_bot = viva.almacen().chat(&evento.chat_id)?.is_some_and(|c| c.kind == ChatKind::Bot);
+            if es_bot {
+                viva.almacen().quitar_mensajes(&evento.chat_id, &evento.message_ids)?;
+                let (chat, ids) = (evento.chat_id, evento.message_ids);
+                (interno.avisar)(Aviso::Quitados { cuenta: cuenta.into(), chat, ids });
+                (interno.avisar)(Aviso::Chats { cuenta: cuenta.into() });
+                return Ok(());
+            }
             for id in &evento.message_ids {
                 viva.almacen().borrar_mensaje(&evento.chat_id, id)?;
             }

@@ -22,13 +22,13 @@ use tdlib_rs::{enums, functions, types};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use zumby_protocol::{
-    self as proto, BotCommand, BotInfo, BotKeyboard, Capabilities, ChatInfo, ChatKeyboardEvent, ChatKind,
+    self as proto, BotCommand, BotInfo, BotKeyboard, Capabilities, ChatActivity, ChatInfo, ChatKeyboardEvent, ChatKind,
     ChatMemberInfo, ChatSummary, CheckCodeParams, CheckPasswordParams, CodeNeededEvent, DownloadFileParams,
-    DownloadFileResult, Encryption, GetChatInfoParams, GetHistoryParams, HelloParams, HelloResult, LoggedInEvent,
-    LoginParams, MarkReadParams, MediaKind, Message, MessageDeletedEvent, MessageEditedEvent, MessageStatus,
-    Notification, PROTOCOL_VERSION, PasswordNeededEvent, PresenceEvent, PresenceStatus, PressButtonParams,
-    PressButtonResult, QrCodeEvent, ReceiptEvent, Response, RpcError, SendMediaParams, SendTextParams, TypingEvent,
-    events, methods,
+    DownloadFileResult, Encryption, GetChatInfoParams, GetHistoryParams, HelloParams, HelloResult, InlineQueryParams,
+    InlineResults, LoggedInEvent, LoginParams, MarkReadParams, MediaKind, Message, MessageDeletedEvent,
+    MessageEditedEvent, MessageStatus, Notification, PROTOCOL_VERSION, PasswordNeededEvent, PresenceEvent,
+    PresenceStatus, PressButtonParams, PressButtonResult, QrCodeEvent, ReceiptEvent, Response, RpcError,
+    SendInlineResultParams, SendMediaParams, SendTextParams, TypingEvent, events, methods,
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 
@@ -97,6 +97,9 @@ struct Estado {
     /// Silencio por defecto de los chats privados, los grupos y los canales.
     silencio_ambito: [bool; 3],
     usuarios: HashMap<i64, (String, bool)>,
+    /// Bots que buscan (`@bot texto`), por su nombre de usuario en minúsculas. `None`: ese nombre no
+    /// es de ninguno (para no preguntarlo otra vez).
+    buscadores: HashMap<String, Option<i64>>,
     /// Presencia de cada usuario (llega con `updateUser` y cambia con `updateUserStatus`).
     presencias: HashMap<i64, PresenceStatus>,
     chats: HashMap<i64, Chat>,
@@ -327,6 +330,14 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
             .map_err(error_td)?;
             Ok(json!({}))
         }
+        methods::INLINE_QUERY => {
+            let p: InlineQueryParams = parametros(params)?;
+            Ok(json!(buscar_con_bot(m, &p).await?))
+        }
+        methods::SEND_INLINE_RESULT => {
+            let p: SendInlineResultParams = parametros(params)?;
+            Ok(json!(enviar_encontrado(m, &p).await?))
+        }
         methods::PRESS_BUTTON => {
             let p: PressButtonParams = parametros(params)?;
             Ok(json!(pulsar_boton(m, &p).await?))
@@ -400,8 +411,9 @@ fn capacidades() -> Capabilities {
         // 3: los mensajes llevan sus reacciones.
         // 4: los mensajes de texto llevan la vista previa de su enlace.
         // 5: los mensajes de los bots llevan sus botones y los comandos se pueden pulsar.
+        // 6: los botones de buscar con el bot ya no son «no soportados».
         bots: true,
-        message_format: 5,
+        message_format: 6,
         ..Capabilities::default()
     }
 }
@@ -720,25 +732,31 @@ async fn enviar(
     espera: Duration,
 ) -> Result<proto::ChatMessage, RpcError> {
     let chat = id_numerico(chat_id)?;
-    let responde = match respuesta {
-        Some(id) => Some(enums::InputMessageReplyTo::Message(types::InputMessageReplyToMessage {
-            message_id: id_numerico(id)?,
-            ..Default::default()
-        })),
-        None => None,
-    };
+    let responde = respuesta_a(respuesta)?;
     let enums::Message::Message(temporal) =
         functions::send_message(chat, None, responde, None, contenido, m.cliente()).await.map_err(error_td)?;
+    esperar_envio(m, temporal.id, espera).await
+}
 
+fn respuesta_a(id: Option<&str>) -> Result<Option<enums::InputMessageReplyTo>, RpcError> {
+    let Some(id) = id else { return Ok(None) };
+    Ok(Some(enums::InputMessageReplyTo::Message(types::InputMessageReplyToMessage {
+        message_id: id_numerico(id)?,
+        ..Default::default()
+    })))
+}
+
+/// Espera a que el servidor confirme el mensaje `temporal`.
+async fn esperar_envio(m: &Arc<Modulo>, temporal: i64, espera: Duration) -> Result<proto::ChatMessage, RpcError> {
     // El mensaje queda «enviándose» con un id temporal; el definitivo llega con
     // `updateMessageSendSucceeded`. Se espera para no guardar el mismo mensaje con dos ids.
     let rx = {
         let mut estado = m.estado();
-        match estado.confirmados.remove(&temporal.id) {
+        match estado.confirmados.remove(&temporal) {
             Some(r) => Err(r),
             None => {
                 let (tx, rx) = oneshot::channel();
-                estado.envios.insert(temporal.id, tx);
+                estado.envios.insert(temporal, tx);
                 Ok(rx)
             }
         }
@@ -748,7 +766,7 @@ async fn enviar(
         Ok(rx) => match tokio::time::timeout(espera, rx).await {
             Ok(Ok(r)) => r,
             _ => {
-                m.estado().envios.remove(&temporal.id);
+                m.estado().envios.remove(&temporal);
                 Err("el servidor no ha confirmado el envío".into())
             }
         },
@@ -775,9 +793,21 @@ async fn pulsar_boton(m: &Arc<Modulo>, p: &PressButtonParams) -> Result<PressBut
         }
         _ => None,
     };
-    let boton = boton.filter(|b| b.text == p.text);
-    let Some(enums::InlineKeyboardButtonType::Callback(c)) = boton.map(|b| b.r#type) else {
-        return Err(RpcError::new(RpcError::INVALID_PARAMS, "ese botón ya no está"));
+    let c = match boton.filter(|b| b.text == p.text).map(|b| b.r#type) {
+        Some(enums::InlineKeyboardButtonType::Callback(c)) => c,
+        // Buscar con el bot: lo que hay que escribir es «@bot » y lo que traiga el botón.
+        Some(enums::InlineKeyboardButtonType::SwitchInline(s)) => {
+            let bot = match &mensaje.sender_id {
+                _ if mensaje.via_bot_user_id != 0 => mensaje.via_bot_user_id,
+                enums::MessageSender::User(u) => u.user_id,
+                enums::MessageSender::Chat(_) => 0,
+            };
+            let enums::User::User(u) = functions::get_user(bot, m.cliente()).await.map_err(error_td)?;
+            let nombre = u.usernames.and_then(|n| n.active_usernames.into_iter().next());
+            let nombre = nombre.ok_or_else(|| RpcError::new(1000, "el bot no tiene nombre de usuario"))?;
+            return Ok(PressButtonResult { compose: Some(format!("@{nombre} {}", s.query)), ..Default::default() });
+        }
+        _ => return Err(RpcError::new(RpcError::INVALID_PARAMS, "ese botón ya no está")),
     };
     let datos = enums::CallbackQueryPayload::Data(types::CallbackQueryPayloadData { data: c.data });
     let respuesta = functions::get_callback_query_answer(chat, id, datos, m.cliente());
@@ -786,12 +816,62 @@ async fn pulsar_boton(m: &Arc<Modulo>, p: &PressButtonParams) -> Result<PressBut
             text: Some(r.text).filter(|t| !t.is_empty()),
             alert: r.show_alert,
             url: Some(r.url).filter(|u| !u.is_empty()),
+            compose: None,
         }),
         // 502: el bot no contesta (muchos no lo hacen, pero hacen lo pedido).
         Ok(Err(e)) if e.code == 502 => Ok(PressButtonResult::default()),
         Ok(Err(e)) => Err(error_td(e)),
         Err(_) => Ok(PressButtonResult::default()),
     }
+}
+
+/// El bot que busca con ese nombre de usuario, si lo es.
+async fn buscador(m: &Modulo, nombre: &str) -> Option<i64> {
+    let nombre = nombre.to_lowercase();
+    if let Some(b) = m.estado().buscadores.get(&nombre) {
+        return *b;
+    }
+    match functions::search_public_chat(nombre.clone(), m.cliente()).await {
+        // El usuario llega antes, con `updateUser`: se espera a procesarlo.
+        Ok(_) => m.barrera().await,
+        // 400: no existe. Con otro error (sin red…) se vuelve a preguntar la próxima vez.
+        Err(e) if e.code != 400 => return None,
+        Err(_) => {}
+    }
+    *m.estado().buscadores.entry(nombre).or_insert(None)
+}
+
+/// Busca con un bot (`@bot texto`).
+async fn buscar_con_bot(m: &Modulo, p: &InlineQueryParams) -> Result<InlineResults, RpcError> {
+    let chat = id_numerico(&p.chat_id)?;
+    let Some(bot) = buscador(m, &p.bot).await else { return Ok(InlineResults::default()) };
+    let enums::InlineQueryResults::InlineQueryResults(r) =
+        functions::get_inline_query_results(bot, chat, None, p.query.clone(), String::new(), m.cliente())
+            .await
+            .map_err(error_td)?;
+    Ok(InlineResults {
+        query_id: r.inline_query_id.to_string(),
+        results: r.results.iter().map(convertir::encontrado).collect(),
+    })
+}
+
+async fn enviar_encontrado(m: &Arc<Modulo>, p: &SendInlineResultParams) -> Result<proto::ChatMessage, RpcError> {
+    let (chat, consulta) = (id_numerico(&p.chat_id)?, id_numerico(&p.query_id)?);
+    let responde = respuesta_a(p.reply_to.as_deref())?;
+    let resultado = p.result_id.clone();
+    let enums::Message::Message(temporal) = functions::send_inline_query_result_message(
+        chat,
+        None,
+        responde,
+        None,
+        consulta,
+        resultado,
+        false,
+        m.cliente(),
+    )
+    .await
+    .map_err(error_td)?;
+    esperar_envio(m, temporal.id, ESPERA_ENVIO).await
 }
 
 /// El teclado que hay en un chat: el del mensaje que dice TDLib (0, ninguno).
@@ -906,6 +986,11 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
             let nombre = if nombre.is_empty() { "Cuenta eliminada".to_string() } else { nombre };
             let bot = matches!(u.r#type, enums::UserType::Bot(_));
             let mut estado = m.estado();
+            if let enums::UserType::Bot(b) = &u.r#type {
+                for nombre in u.usernames.iter().flat_map(|n| &n.active_usernames) {
+                    estado.buscadores.insert(nombre.to_lowercase(), b.is_inline.then_some(u.id));
+                }
+            }
             estado.usuarios.insert(u.id, (nombre, bot));
             estado.presencias.insert(u.id, presencia(&u.status));
         }
@@ -1074,13 +1159,21 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
             m.salida.evento(events::MESSAGE_DELETED, evento);
         }
         U::ChatAction(a) => {
-            let escribiendo = match a.action {
-                enums::ChatAction::Typing => true,
-                enums::ChatAction::Cancel => false,
+            use enums::ChatAction as A;
+            let (typing, activity) = match a.action {
+                A::Typing => (true, ChatActivity::Typing),
+                A::RecordingVoiceNote => (true, ChatActivity::RecordingVoice),
+                A::RecordingVideo | A::RecordingVideoNote => (true, ChatActivity::RecordingVideo),
+                A::UploadingPhoto(_) => (true, ChatActivity::SendingPhoto),
+                A::UploadingVideo(_) | A::UploadingVideoNote(_) => (true, ChatActivity::SendingVideo),
+                A::UploadingVoiceNote(_) => (true, ChatActivity::SendingVoice),
+                A::UploadingDocument(_) => (true, ChatActivity::SendingFile),
+                A::ChoosingSticker => (true, ChatActivity::ChoosingSticker),
+                A::Cancel => (false, ChatActivity::Typing),
                 _ => return,
             };
             let (sender_id, sender_name) = remitente(&m.estado(), &a.sender_id);
-            let evento = TypingEvent { chat_id: a.chat_id.to_string(), sender_id, sender_name, typing: escribiendo };
+            let evento = TypingEvent { chat_id: a.chat_id.to_string(), sender_id, sender_name, typing, activity };
             m.salida.evento(events::TYPING, evento);
         }
         _ => {}

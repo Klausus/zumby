@@ -36,6 +36,8 @@
 //!   --emojis TEXTO        (con --abrir) abre el selector de emojis y busca TEXTO («», sin buscar)
 //!   --escribir TEXTO      (con --abrir) deja TEXTO en el cuadro, sin enviarlo («/», los comandos)
 //!   --boton ID:F:C        (con --abrir) pulsa el botón de la fila F y columna C del mensaje ID
+//!                         (o «ultimo»); con @MS detrás, a los MS milisegundos. Con
+//!                         «encontrado» como ID, envía el resultado F de la búsqueda
 //!   --maximizar           (con --abrir) maximiza la conversación y la restaura, y dice su
 //!                         posición y tamaño en cada paso
 //!   --rueda N             (con --abrir) mueve la rueda del ratón N veces hacia arriba sobre la
@@ -605,7 +607,19 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             if let Some([id, fila, columna]) = boton.as_deref().map(|b| b.splitn(3, ':').collect::<Vec<_>>()).as_deref()
             {
-                c.pulsar_boton(&app, id, fila.parse().unwrap_or(-1), columna.parse().unwrap_or(-1));
+                // La columna puede llevar un retraso en ms: `ultimo:0:0@2500`.
+                let (columna, ms) = columna.split_once('@').unwrap_or((columna, "0"));
+                let (fila, columna) = (fila.parse().unwrap_or(-1), columna.parse().unwrap_or(-1));
+                let (c, app, id) = (Rc::downgrade(&c), debil.clone(), id.to_string());
+                Timer::single_shot(Duration::from_millis(ms.parse().unwrap_or(0)), move || {
+                    let (Some(c), Some(app)) = (c.upgrade(), app.upgrade()) else { return };
+                    if id == "encontrado" {
+                        return c.ventana.invoke_enviar_encontrado(fila);
+                    }
+                    let ultimo = c.ventana.get_mensajes().iter().last().map(|m| m.id.to_string());
+                    let id = if id == "ultimo" { ultimo.unwrap_or_default() } else { id };
+                    c.pulsar_boton(&app, &id, fila, columna);
+                });
             }
             if let Some(id) = &responder {
                 c.ventana.invoke_accion_mensaje(id.as_str().into(), "responder".into());
@@ -840,6 +854,12 @@ impl App {
                 let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
                 if let Some(c) = abierta {
                     c.respuesta_boton(respuesta);
+                }
+            }
+            Aviso::Encontrado { cuenta, chat, turno, resultados } => {
+                let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
+                if let Some(c) = abierta {
+                    c.encontrado(turno, resultados);
                 }
             }
             Aviso::Teclado { cuenta, evento } => {
