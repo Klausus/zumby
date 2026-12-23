@@ -25,7 +25,7 @@ pub enum ModuloError {
     Io(#[from] std::io::Error),
     #[error("el módulo ha cerrado la conexión")]
     Cerrado,
-    #[error("el módulo respondió con un error {}: {}", .0.code, .0.message)]
+    #[error("{}", texto_rpc(.0))]
     Rpc(RpcError),
     #[error("JSON no válido: {0}")]
     Json(#[from] serde_json::Error),
@@ -187,5 +187,15 @@ async fn registros(stderr: ChildStderr, etiqueta: String) {
     let mut lineas = BufReader::new(stderr).lines();
     while let Ok(Some(linea)) = lineas.next_line().await {
         eprintln!("[{etiqueta}] {linea}");
+    }
+}
+
+/// Los errores del servicio (código 1000 o más) ya están escritos para el usuario; los demás son
+/// fallos entre el core y el módulo.
+fn texto_rpc(e: &RpcError) -> String {
+    if e.code >= 1000 {
+        e.message.clone()
+    } else {
+        format!("el módulo respondió con un error {}: {}", e.code, e.message)
     }
 }

@@ -32,8 +32,8 @@ use zumby_protocol::{
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 use zumby_protocol::{
-    FoundChat, JoinChatParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchPublicParams, SetChatOpenParams,
-    SetMutedParams, ViewMessagesParams,
+    FoundChat, JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchPublicParams,
+    SetChatOpenParams, SetMutedParams, ViewMessagesParams,
 };
 
 /// Chats que se cargan de la lista principal (los más recientes).
@@ -396,21 +396,23 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
         methods::JOIN_CHAT => {
             let p: JoinChatParams = parametros(params)?;
             let chat = id_numerico(&p.chat_id)?;
-            if let Err(e) = functions::join_chat(chat, m.cliente()).await {
-                return Err(if e.message.contains("INVITE_REQUEST_SENT") {
-                    RpcError::new(1000, "has pedido entrar; falta que un administrador te acepte")
-                } else {
-                    error_td(e)
-                });
-            }
-            m.barrera().await;
-            let estado = m.estado();
-            let c = estado.chats.get(&chat).ok_or_else(|| RpcError::new(1000, "Telegram no ha dado el canal"))?;
-            Ok(json!(resumen(chat, c, &estado.silencio_ambito)))
+            let entrada = functions::join_chat(chat, m.cliente()).await.map(|()| chat);
+            chat_de_entrada(m, entrada).await
+        }
+        methods::JOIN_INVITE => {
+            let p: JoinInviteParams = parametros(params)?;
+            let entrada = functions::join_chat_by_invite_link(p.link, m.cliente()).await;
+            chat_de_entrada(m, entrada.map(|enums::Chat::Chat(c)| c.id)).await
         }
         methods::LEAVE_CHAT => {
             let p: LeaveChatParams = parametros(params)?;
-            functions::leave_chat(id_numerico(&p.chat_id)?, m.cliente()).await.map_err(error_td)?;
+            let chat = id_numerico(&p.chat_id)?;
+            functions::leave_chat(chat, m.cliente()).await.map_err(error_td)?;
+            // Un grupo básico se queda en la lista con «has salido»: se quita también, solo para ti.
+            let basico = matches!(m.estado().chats.get(&chat).and_then(|c| c.grupo), Some((false, _)));
+            if basico && let Err(e) = functions::delete_chat_history(chat, true, false, m.cliente()).await {
+                eprintln!("[mod-telegram] no se pudo quitar de la lista un grupo del que se ha salido: {}", e.message);
+            }
             // Que los cambios de ese chat (ya fuera de la lista) salgan antes que la respuesta.
             m.barrera().await;
             Ok(Value::Null)
@@ -565,6 +567,9 @@ fn con_bot(consulta: &str) -> Option<String> {
 /// se tienen (Telegram los da aparte).
 async fn buscar_publicos(m: &Arc<Modulo>, consulta: &str) -> Result<Vec<FoundChat>, RpcError> {
     let consulta = consulta.trim();
+    if consulta.starts_with(INVITACION) {
+        return Ok(vec![ver_invitacion(m, consulta).await?]);
+    }
     let mut ids: Vec<i64> = Vec::new();
     if consulta.is_empty() {
         let enums::Chats::Chats(c) = functions::get_recommended_chats(m.cliente()).await.map_err(error_td)?;
@@ -620,6 +625,66 @@ async fn buscar_publicos(m: &Arc<Modulo>, consulta: &str) -> Result<Vec<FoundCha
     Ok(encontrados)
 }
 
+/// Cómo llegan los enlaces de invitación (la app los deja siempre así).
+const INVITACION: &str = "https://t.me/+";
+
+/// De qué chat es un enlace de invitación. Solo mira: no entra.
+async fn ver_invitacion(m: &Arc<Modulo>, enlace: &str) -> Result<FoundChat, RpcError> {
+    let enums::ChatInviteLinkInfo::ChatInviteLinkInfo(i) =
+        functions::check_chat_invite_link(enlace.into(), m.cliente()).await.map_err(error_invitacion)?;
+    m.barrera().await;
+    // Si ya se está dentro, o es público, es un chat como los demás.
+    if i.chat_id != 0
+        && let Some(e) = encontrado(m, i.chat_id).await
+        && (!e.chat.not_joined || i.is_public)
+    {
+        return Ok(e);
+    }
+    if i.subscription_info.is_some() {
+        return Err(RpcError::new(1000, "es de pago (con suscripción) y Zumby no puede entrar"));
+    }
+    let marcas = i.verification_status.as_ref();
+    let kind = match i.r#type {
+        enums::InviteLinkChatType::Channel => ChatKind::Channel,
+        _ => ChatKind::Group,
+    };
+    Ok(FoundChat {
+        chat: ChatSummary {
+            members: u32::try_from(i.member_count).ok().filter(|n| *n > 0),
+            not_joined: true,
+            read_only: true,
+            ..ChatSummary::new("", i.title, kind)
+        },
+        username: None,
+        monthly_users: None,
+        verified: marcas.is_some_and(|v| v.is_verified),
+        suspicious: marcas.is_some_and(|v| v.is_scam || v.is_fake),
+        invite: Some(enlace.into()),
+        needs_approval: i.creates_join_request,
+        description: Some(i.description).filter(|d| !d.is_empty()),
+    })
+}
+
+fn error_invitacion(e: tdlib_rs::types::Error) -> RpcError {
+    if e.message.contains("INVITE_HASH") {
+        return RpcError::new(1000, "el enlace ha caducado o no existe");
+    }
+    error_td(e)
+}
+
+/// Lo que se contesta al entrar en un chat: su resumen o, si falta que lo acepten, `null`.
+async fn chat_de_entrada(m: &Arc<Modulo>, entrada: Result<i64, tdlib_rs::types::Error>) -> Result<Value, RpcError> {
+    let chat = match entrada {
+        Ok(chat) => chat,
+        Err(e) if e.message.contains("INVITE_REQUEST_SENT") => return Ok(Value::Null),
+        Err(e) => return Err(error_invitacion(e)),
+    };
+    m.barrera().await;
+    let estado = m.estado();
+    let c = estado.chats.get(&chat).ok_or_else(|| RpcError::new(1000, "Telegram no ha dado el chat"))?;
+    Ok(json!(resumen(chat, c, &estado.silencio_ambito)))
+}
+
 /// Los datos de un chat encontrado (de lo que ya sabe TDLib, sin preguntar a Telegram).
 async fn encontrado(m: &Arc<Modulo>, id: i64) -> Option<FoundChat> {
     let (mut chat, grupo, usuario, en_lista) = {
@@ -652,6 +717,9 @@ async fn encontrado(m: &Arc<Modulo>, id: i64) -> Option<FoundChat> {
         monthly_users: mensuales,
         verified: marcas.is_some_and(|v| v.is_verified),
         suspicious: marcas.is_some_and(|v| v.is_scam || v.is_fake),
+        invite: None,
+        needs_approval: false,
+        description: None,
     })
 }
 
@@ -1087,6 +1155,11 @@ async fn info_chat(m: &Arc<Modulo>, chat: i64) -> Result<ChatInfo, RpcError> {
             let enums::BasicGroupFullInfo::BasicGroupFullInfo(i) =
                 functions::get_basic_group_full_info(g.basic_group_id, m.cliente()).await.map_err(error_td)?;
             info.member_count = Some(i.members.len() as u32);
+            if let Ok(enums::BasicGroup::BasicGroup(b)) =
+                functions::get_basic_group(g.basic_group_id, m.cliente()).await
+            {
+                info.is_owner = matches!(b.status, enums::ChatMemberStatus::Creator(_));
+            }
             info.description = Some(i.description).filter(|d| !d.is_empty());
             i.members
         }
@@ -1095,6 +1168,7 @@ async fn info_chat(m: &Arc<Modulo>, chat: i64) -> Result<ChatInfo, RpcError> {
                 functions::get_supergroup(g.supergroup_id, m.cliente()).await.map_err(error_td)?;
             info.member_count = u32::try_from(s.member_count).ok().filter(|n| *n > 0);
             let nombre = s.usernames.as_ref().and_then(|n| n.active_usernames.first());
+            info.is_owner = matches!(s.status, enums::ChatMemberStatus::Creator(_));
             info.link = nombre.map(|n| format!("https://t.me/{n}"));
             if g.is_channel
                 && let Ok(enums::SupergroupFullInfo::SupergroupFullInfo(i)) =

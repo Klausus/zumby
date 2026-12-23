@@ -1618,7 +1618,9 @@ export component VentanaConversacion inherits Window {
     callback publicacion-vista(string);
     callback silenciar(bool);
     callback compartir-canal();
-    // true: dejar de seguirlo; false: cancelar.
+    // El grupo lo creaste tú.
+    in property <bool> es-tuyo;
+    // true: dejar de seguirlo (o salir del grupo); false: cancelar.
     callback dejar-canal(bool);
     // Respondiendo a un mensaje: encima del cuadro de escribir, a quién y un trozo; Esc o × lo
     // quitan.
@@ -2009,6 +2011,17 @@ export component VentanaConversacion inherits Window {
                         alignment: center;
                         BotonSecundario {
                             texto: "Siguiendo";
+                            clicked => {
+                                root.dejando-canal = true;
+                            }
+                        }
+                    }
+                    if root.grupo && !root.sin-seguir: VerticalLayout {
+                        alignment: center;
+                        BotonBarra {
+                            texto: "Salir";
+                            // Una puerta con una flecha hacia fuera.
+                            icono: "M 9 2.5 L 3 2.5 L 3 13.5 L 9 13.5 M 6.5 8 L 13.5 8 M 10.8 5.2 L 13.6 8 L 10.8 10.8";
                             clicked => {
                                 root.dejando-canal = true;
                             }
@@ -2808,7 +2821,7 @@ export component VentanaConversacion inherits Window {
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
-                            if root.canal-con-enlace: VerticalLayout {
+                            if root.canal && root.canal-con-enlace: VerticalLayout {
                                 alignment: center;
                                 BotonSecundario {
                                     texto: "Compartir canal";
@@ -3196,6 +3209,8 @@ export component VentanaConversacion inherits Window {
 
             if root.dejando-canal: DialogoDejar {
                 titulo: root.titulo;
+                grupo: root.grupo;
+                tuyo: root.es-tuyo;
                 privado: !root.canal-con-enlace;
                 cerrar(si) => {
                     root.dejar-canal(si);

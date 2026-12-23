@@ -36,11 +36,16 @@ pub mod methods {
     pub const SET_MUTED: &str = "set_muted";
     /// Deja de seguir un canal o sale de un grupo (`LeaveChatParams`).
     pub const LEAVE_CHAT: &str = "leave_chat";
-    /// Busca canales, grupos, bots y personas (públicos, y los que ya tienes) (`SearchPublicParams`); sin texto, los que recomienda el servicio.
+    /// Busca canales, grupos, bots y personas, públicos y los que ya tienes
+    /// (`SearchPublicParams`); sin texto, los que recomienda el servicio. Con un enlace de
+    /// invitación, dice de qué chat es, sin entrar.
     /// Contesta con una lista de [`FoundChat`](crate::FoundChat).
     pub const SEARCH_PUBLIC: &str = "search_public";
-    /// Sigue un canal o entra en un grupo (`JoinChatParams`). Contesta con su `ChatSummary`.
+    /// Sigue un canal o entra en un grupo (`JoinChatParams`). Contesta con su `ChatSummary` o, si
+    /// falta que un administrador lo acepte, con `null`.
     pub const JOIN_CHAT: &str = "join_chat";
+    /// Entra con un enlace de invitación (`JoinInviteParams`). Contesta como `join_chat`.
+    pub const JOIN_INVITE: &str = "join_invite";
     /// Pone o quita una reacción tuya (`ReactParams`). Los cambios llegan con `message_reactions`.
     pub const REACT: &str = "react";
     /// Pulsa un botón de un bot (`PressButtonParams`). Contesta con `PressButtonResult` cuando
@@ -278,6 +283,25 @@ pub struct ChatSummary {
     /// sale en la lista de chats.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_joined: bool,
+}
+
+impl ChatSummary {
+    /// Un chat del que solo se sabe esto.
+    pub fn new(id: impl Into<String>, title: impl Into<String>, kind: ChatKind) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            kind,
+            unread: 0,
+            last_message: None,
+            last_activity: None,
+            encryption: None,
+            muted: false,
+            members: None,
+            read_only: false,
+            not_joined: false,
+        }
+    }
 }
 
 /// Cifrado de un chat (CLAUDE.md §5: se muestra en el pie de la conversación).
@@ -571,6 +595,9 @@ pub struct ChatInfo {
     /// Enlace público de un canal o grupo, para compartirlo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// El canal o el grupo es tuyo.
+    #[serde(default)]
+    pub is_owner: bool,
     /// Si es un bot: su nombre de usuario y sus comandos.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot: Option<BotInfo>,
@@ -854,7 +881,7 @@ pub struct SetMutedParams {
 /// Parámetros de `search_public`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchPublicParams {
-    /// Un nombre, un `@usuario` o el enlace del canal. Vacío: los recomendados.
+    /// Un nombre, un `@usuario`, el enlace del canal o uno de invitación. Vacío: los recomendados.
     #[serde(default)]
     pub query: String,
 }
@@ -875,12 +902,27 @@ pub struct FoundChat {
     /// El servicio lo marca como estafa o imitación.
     #[serde(default)]
     pub suspicious: bool,
+    /// Es privado y se entra con este enlace (`join_invite`). `chat` no tiene id todavía.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<String>,
+    /// Un administrador tiene que aceptar a quien pide entrar.
+    #[serde(default)]
+    pub needs_approval: bool,
+    /// La descripción, de un chat privado (de los demás se pide al abrirlos).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// Parámetros de `join_chat`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinChatParams {
     pub chat_id: String,
+}
+
+/// Parámetros de `join_invite`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinInviteParams {
+    pub link: String,
 }
 
 /// Parámetros de `leave_chat`.

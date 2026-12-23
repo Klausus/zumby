@@ -29,8 +29,8 @@ use zumby_protocol::{
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 use zumby_protocol::{
-    FoundChat, JoinChatParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchPublicParams, SetChatOpenParams,
-    SetMutedParams, ViewMessagesParams,
+    FoundChat, JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchPublicParams,
+    SetChatOpenParams, SetMutedParams, ViewMessagesParams,
 };
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
@@ -122,6 +122,12 @@ pub enum Aviso {
     ChatQuitado {
         cuenta: String,
         chat: String,
+    },
+    /// Se ha entrado con un enlace de invitación ([`Nucleo::unirse_con_enlace`]).
+    Unido {
+        cuenta: String,
+        enlace: String,
+        chat: Box<ChatSummary>,
     },
     /// Chats públicos encontrados ([`Nucleo::buscar_publicos`]). `turno` es el de la petición.
     Publicos {
@@ -644,7 +650,7 @@ impl Nucleo {
                     (interno.avisar)(Aviso::Chats { cuenta });
                 }
                 Err(e) => {
-                    let error = format!("No se pudo dejar de seguir: {e}");
+                    let error = format!("No se pudo salir: {e}");
                     (interno.avisar)(Aviso::Fallo { cuenta, chat, error });
                 }
             }
@@ -652,7 +658,7 @@ impl Nucleo {
     }
 
     /// Busca canales, grupos, bots y personas en el servicio (sin texto, lo que recomienda). Llegan con
-    /// `Aviso::Canales` y el mismo `turno`.
+    /// `Aviso::Publicos` y el mismo `turno`.
     pub fn buscar_publicos(&self, cuenta: &str, texto: &str, turno: u64) {
         let Some(runtime) = &self.runtime else { return };
         let interno = self.interno.clone();
@@ -682,27 +688,54 @@ impl Nucleo {
         Ok(())
     }
 
-    /// Sigue un canal o entra en un grupo. Pasa a la lista con `Aviso::Chats`; si falla, `Aviso::Fallo`.
+    /// Sigue un canal o entra en un grupo. Pasa a la lista con `Aviso::Chats`; si falla o falta que
+    /// lo acepten, `Aviso::Fallo`.
     pub fn unirse(&self, cuenta: &str, chat: &str) {
+        let params = json!(JoinChatParams { chat_id: chat.into() });
+        self.entrar(cuenta, chat, methods::JOIN_CHAT, params, None);
+    }
+
+    /// Entra en un canal o grupo privado con su enlace. Además de `Aviso::Chats`, llega
+    /// `Aviso::Unido`. Los fallos llevan el chat vacío, porque aún no se sabe cuál es.
+    pub fn unirse_con_enlace(&self, cuenta: &str, enlace: &str) {
+        let params = json!(JoinInviteParams { link: enlace.into() });
+        self.entrar(cuenta, "", methods::JOIN_INVITE, params, Some(enlace.to_string()));
+    }
+
+    fn entrar(
+        &self,
+        cuenta: &str,
+        chat: &str,
+        metodo: &'static str,
+        params: serde_json::Value,
+        enlace: Option<String>,
+    ) {
         let Some(runtime) = &self.runtime else { return };
         let interno = self.interno.clone();
         let (cuenta, chat) = (cuenta.to_string(), chat.to_string());
         runtime.spawn(async move {
-            let params = JoinChatParams { chat_id: chat.clone() };
             let hecho = async {
                 let viva = interno.cuenta(&cuenta)?;
-                let valor = viva.cuenta.llamar(methods::JOIN_CHAT, json!(params)).await?;
-                let resumen: ChatSummary = serde_json::from_value(valor).map_err(ModuloError::from)?;
-                viva.almacen().guardar_chats(&[ChatSummary { not_joined: false, ..resumen }])?;
-                Ok::<_, NucleoError>(())
+                let valor = viva.cuenta.llamar(metodo, params).await?;
+                let resumen: Option<ChatSummary> = serde_json::from_value(valor).map_err(ModuloError::from)?;
+                let Some(resumen) = resumen else { return Ok(None) };
+                let resumen = ChatSummary { not_joined: false, ..resumen };
+                viva.almacen().guardar_chats(std::slice::from_ref(&resumen))?;
+                Ok::<_, NucleoError>(Some(resumen))
             };
-            match hecho.await {
-                Ok(()) => (interno.avisar)(Aviso::Chats { cuenta }),
-                Err(e) => {
-                    let error = format!("No se pudo entrar: {e}");
-                    (interno.avisar)(Aviso::Fallo { cuenta, chat, error });
+            // TODO(i18n): con Fluent (§9).
+            let error = match hecho.await {
+                Ok(Some(resumen)) => {
+                    (interno.avisar)(Aviso::Chats { cuenta: cuenta.clone() });
+                    if let Some(enlace) = enlace {
+                        (interno.avisar)(Aviso::Unido { cuenta, enlace, chat: Box::new(resumen) });
+                    }
+                    return;
                 }
-            }
+                Ok(None) => "Has pedido entrar. Falta que un administrador te acepte.".to_string(),
+                Err(e) => format!("No se pudo entrar: {e}"),
+            };
+            (interno.avisar)(Aviso::Fallo { cuenta, chat, error });
         });
     }
 

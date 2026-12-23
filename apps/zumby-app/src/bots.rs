@@ -345,7 +345,7 @@ impl Conversacion {
     pub fn abrir_enlace(&self, app: &App, url: &str) {
         match url.strip_prefix(ENLACE_COMANDO) {
             Some(orden) => self.enviar_al_bot(app, orden, None),
-            None => crate::abrir_enlace(url),
+            None => crate::abrir_web(&self.cuenta, url),
         }
     }
 
@@ -417,7 +417,7 @@ impl Conversacion {
     pub fn cerrar_dialogo_bot(&self, abrir: bool) {
         self.ventana.set_dialogo_bot(false);
         if let Some(url) = self.bot.web.take().filter(|_| abrir) {
-            crate::abrir_enlace(&url);
+            crate::abrir_web(&self.cuenta, &url);
         }
     }
 

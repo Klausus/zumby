@@ -13,7 +13,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use zumby_core::protocolo::{ChatKind, ChatSummary, FoundChat};
 
 use crate::canales::compacto;
-use crate::{App, FiltroCuenta, VentanaDescubrir, conversacion, cuentas, lista};
+use crate::{App, FiltroCuenta, VentanaDescubrir, conversacion, cuentas, enlaces, lista};
 
 /// Se busca pasado este rato desde la última tecla.
 const RETARDO: Duration = Duration::from_millis(400);
@@ -59,6 +59,19 @@ pub fn abrir(app: &Rc<App>, texto: &str) {
     }
     crate::en_srgb(&d.ventana);
     d.ventana.invoke_enfocar();
+}
+
+/// Enseña de qué chat es un enlace de invitación. No se entra hasta pulsar «Unirse».
+pub fn abrir_invitacion(app: &Rc<App>, cuenta: &str, enlace: &str) {
+    abrir(app, "");
+    let d = app.descubrir.borrow().clone();
+    if let Some(d) = d {
+        *d.cuenta.borrow_mut() = cuenta.to_string();
+        d.tipo.borrow_mut().clear();
+        d.pintar_cuentas(app);
+        d.ventana.set_consulta(enlace.into());
+        d.cambiar(app, enlace, Duration::ZERO);
+    }
 }
 
 /// Con la ventana, si está abierta.
@@ -117,7 +130,12 @@ impl Descubrir {
         w.on_seguir(|id: SharedString| {
             con(|app, d| {
                 d.ventana.set_error(SharedString::new());
-                app.nucleo.unirse(&d.cuenta.borrow(), &id);
+                let invitacion =
+                    d.encontrados.borrow().iter().find(|e| e.chat.id == *id).and_then(|e| e.invite.clone());
+                match invitacion {
+                    Some(enlace) => app.nucleo.unirse_con_enlace(&d.cuenta.borrow(), &enlace),
+                    None => app.nucleo.unirse(&d.cuenta.borrow(), &id),
+                }
             })
         });
         Ok(d)
@@ -164,7 +182,7 @@ impl Descubrir {
             format!("Escribe al menos {MINIMO} letras.")
         } else {
             let turno = self.turno.get();
-            let texto = texto.to_string();
+            let texto = enlaces::invitacion(texto).unwrap_or_else(|| texto.to_string());
             self.espera.start(TimerMode::SingleShot, retardo, move || {
                 con(|app, d| {
                     if d.turno.get() == turno {
@@ -195,9 +213,19 @@ impl Descubrir {
                     (true, false) => format!("No se ha encontrado nada con «{consulta}»."),
                 }
             }
+            Err(e) if enlaces::invitacion(&consulta).is_some() => format!("No se puede usar la invitación: {e}."),
             Err(e) => format!("No se pudo buscar: {e}"),
         };
         self.ventana.set_estado(estado.into());
+        self.pintar(app);
+    }
+
+    /// Se ha entrado con un enlace: ya es un chat como los demás.
+    pub fn unido(&self, app: &App, enlace: &str, chat: &ChatSummary) {
+        for e in self.encontrados.borrow_mut().iter_mut().filter(|e| e.invite.as_deref() == Some(enlace)) {
+            e.chat = chat.clone();
+            e.invite = None;
+        }
         self.pintar(app);
     }
 
@@ -242,11 +270,19 @@ impl Descubrir {
         filas.extend(encontrados.iter().filter(|e| entra(&e.chat)).map(|e| {
             let dentro = tuyos.iter().any(|c| c.id == e.chat.id);
             let cuantos = e.monthly_users.or(e.chat.members);
-            crate::PublicoEncontrado {
-                verificado: e.verified,
-                sospechoso: e.suspicious,
-                ..fila(&e.chat, detalle(e.chat.kind, e.username.as_deref(), cuantos), dentro)
+            let mut texto = detalle(e.chat.kind, e.username.as_deref(), cuantos);
+            if e.invite.is_some() {
+                // TODO(i18n): con Fluent (§9).
+                texto = texto.replacen("Canal", "Canal privado", 1).replacen("Grupo", "Grupo privado", 1);
+                if let Some(d) = &e.description {
+                    texto = format!("{texto} · {}", crate::texto::una_linea(d));
+                }
             }
+            let mut f = fila(&e.chat, texto, dentro);
+            if e.needs_approval && !dentro {
+                f.accion = "Pedir entrar".into();
+            }
+            crate::PublicoEncontrado { verificado: e.verified, sospechoso: e.suspicious, ..f }
         }));
         // TODO(i18n): con Fluent (§9).
         let otros = filas.is_empty() && !encontrados.is_empty();
@@ -259,6 +295,11 @@ impl Descubrir {
     /// Abre un canal de la lista, sin seguirlo.
     fn ver(&self, app: &Rc<App>, id: &str) {
         let cuenta = self.cuenta.borrow().clone();
+        let privado = self.encontrados.borrow().iter().any(|e| e.chat.id == id && e.invite.is_some());
+        if privado {
+            // TODO(i18n): con Fluent (§9).
+            return self.fallo("Es privado: para ver los mensajes hay que entrar.");
+        }
         let encontrado = self.encontrados.borrow().iter().find(|e| e.chat.id == id).map(|e| e.chat.clone());
         if let Some(chat) = encontrado
             && let Err(e) = app.nucleo.ver_publico(&cuenta, &chat)

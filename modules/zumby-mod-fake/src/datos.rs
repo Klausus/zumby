@@ -69,8 +69,44 @@ const PUBLICOS: &[Chat] = &[
     ("grupo-1", "Rust principiantes", ChatKind::Group, 0, &[("rustprincipiantes", "Leo Ros"), ("eva", "Eva Pons")], 45),
     // Un bot al que aún no se ha escrito: sin mensajes.
     ("bot-1", "Rust Docs Bot", ChatKind::Bot, 0, &[("rust_docs_bot", "Rust Docs Bot")], 0),
+    // Privado: no sale al buscar, solo con su enlace (`INVITACION`).
+    (PRIVADO, "Excursión al Montseny", ChatKind::Group, 0, &[("nuria", "Núria Sala"), ("pol", "Pol Riera")], 20),
     ("persona-1", "Rustam Ortiz", ChatKind::Direct, 0, &[("rustam_ortiz", "Rustam Ortiz")], 0),
 ];
+
+const PRIVADO: &str = "privado-1";
+/// Enlaces de invitación de prueba: uno en el que se entra y otro en el que te tienen que aceptar.
+pub const INVITACION: &str = "https://t.me/+zumbyPrueba";
+pub const INVITACION_CON_PERMISO: &str = "https://t.me/+zumbyPermiso";
+
+/// De qué chat es un enlace de invitación; `None`, si ha caducado.
+pub fn invitacion(enlace: &str) -> Option<FoundChat> {
+    let con_permiso = enlace == INVITACION_CON_PERMISO;
+    if enlace != INVITACION && !con_permiso {
+        return None;
+    }
+    let mut chat = resumen(buscar(PRIVADO)?);
+    let dentro = sigue(PRIVADO) && !con_permiso;
+    if !dentro {
+        chat = ChatSummary { members: Some(14), read_only: true, ..ChatSummary::new("", chat.title, ChatKind::Group) };
+    }
+    chat.not_joined = !dentro;
+    Some(FoundChat {
+        chat,
+        username: None,
+        monthly_users: None,
+        verified: false,
+        suspicious: false,
+        invite: (!dentro).then(|| enlace.into()),
+        needs_approval: con_permiso,
+        description: Some("Salida del domingo".into()),
+    })
+}
+
+/// Entra con un enlace de invitación.
+pub fn entrar_con(enlace: &str) -> Option<ChatSummary> {
+    (enlace == INVITACION).then(|| seguir(PRIVADO)).flatten()
+}
 
 /// Seguidores de un canal.
 fn seguidores(chat: &str) -> u32 {
@@ -91,6 +127,7 @@ pub fn buscar_publicos(texto: &str) -> Vec<FoundChat> {
         .chain(PUBLICOS)
         .filter(|c| match texto.as_str() {
             "" => !sigue(c.0) && c.2 == ChatKind::Channel && c.0 != "canal-5",
+            _ if c.0 == PRIVADO && !sigue(PRIVADO) => false,
             t => c.1.to_lowercase().contains(t) || c.4[0].0.contains(t),
         })
         .map(|c| FoundChat {
@@ -99,6 +136,9 @@ pub fn buscar_publicos(texto: &str) -> Vec<FoundChat> {
             monthly_users: (c.2 == ChatKind::Bot).then_some(31_200),
             verified: c.0 == "canal-1",
             suspicious: c.0 == "canal-5",
+            invite: None,
+            needs_approval: false,
+            description: None,
         })
         .collect()
 }
@@ -449,6 +489,8 @@ pub fn info(chat: &str) -> zumby_protocol::ChatInfo {
         member_count: Some(total),
         members,
         description: Some("Grupo de prueba".into()),
+        // La sala la has creado tú.
+        is_owner: chat == "8",
         ..Default::default()
     }
 }

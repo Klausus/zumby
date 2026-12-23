@@ -1,5 +1,5 @@
 //! Canales (CLAUDE.md §11): cuántos lo siguen, las visualizaciones de cada publicación, silenciarlo,
-//! compartirlo y dejar de seguirlo. Las publicaciones salen como tarjetas (`FilaMensaje` con `canal`).
+//! compartirlo y dejar de seguirlo (también salir de un grupo). Las publicaciones salen como tarjetas (`FilaMensaje` con `canal`).
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -72,6 +72,7 @@ impl Conversacion {
         let canal = chat.kind == ChatKind::Channel;
         v.set_canal(canal);
         v.set_canal_con_enlace(false);
+        v.set_es_tuyo(false);
         v.set_dejando_canal(false);
         if canal {
             v.set_subtitulo(subtitulo(chat.members, None).into());

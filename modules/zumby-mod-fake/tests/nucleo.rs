@@ -578,6 +578,26 @@ fn descubrir_ver_y_seguir_un_canal() {
     }
     assert!(bot_en_lista());
 
+    // Un enlace de invitación dice de qué chat es, sin entrar; se entra al pedirlo.
+    let enlace = "https://t.me/+zumbyPrueba";
+    let privado = buscar(enlace, 5).remove(0);
+    assert_eq!(privado.invite.as_deref(), Some(enlace));
+    assert!(privado.chat.not_joined && buscar("montseny", 6).is_empty());
+    nucleo.unirse_con_enlace("fake-1", enlace);
+    let Aviso::Unido { chat: grupo, .. } = esperar(&rx, |a| matches!(a, Aviso::Unido { .. })) else { unreachable!() };
+    assert!(nucleo.chats().unwrap().iter().any(|(_, c)| c.id == grupo.id));
+    let ya_dentro = buscar(enlace, 7).remove(0);
+    assert!(ya_dentro.invite.is_none() && !ya_dentro.chat.not_joined);
+    // Con otro enlace tienen que aceptarte, y otro ha caducado.
+    for (enlace, texto) in [("https://t.me/+zumbyPermiso", "Has pedido entrar"), ("https://t.me/+nada", "caducado")] {
+        nucleo.unirse_con_enlace("fake-1", enlace);
+        esperar(&rx, |a| matches!(a, Aviso::Fallo { error, .. } if error.contains(texto)));
+    }
+    // Y se sale.
+    nucleo.dejar_chat("fake-1", &grupo.id);
+    esperar(&rx, |a| matches!(a, Aviso::ChatQuitado { chat, .. } if *chat == grupo.id));
+    assert!(nucleo.chat("fake-1", &grupo.id).unwrap().is_none());
+
     // Al volver a arrancar no queda nada suyo.
     drop(nucleo);
     let (nucleo, rx) = arrancar();

@@ -27,7 +27,7 @@
 //!   --alto PX             (con --abrir) alto de la ventana de conversación, para capturar más
 //!   --pulsar ID           (con --abrir) pulsa el mensaje ID (reproduce la nota, abre el vídeo…)
 //!   --responder ID        (con --abrir) como «Responder» en el mensaje ID (con --enviar, lo envía)
-//!   --accion canal:QUE    (con --abrir 7) «silenciar», «compartir», «dejar» (el diálogo) o «dejar-ya»
+//!   --accion canal:QUE    (con --abrir 7) «silenciar», «compartir», «dejar» (el diálogo) o «dejar-ya» (también en un grupo)
 //!   --pestana N           pestaña de la lista (0 contactos, 1 estados, 2 canales)
 //!   --descubrir TEXTO     abre «Descubrir canales» y busca TEXTO («», los recomendados). Con
 //!                         `--accion descubrir:ver` abre el primero, y con `descubrir:seguir` lo
@@ -978,6 +978,13 @@ impl App {
                         }
                     }
                 }
+            }
+            Aviso::Unido { cuenta, enlace, chat } => {
+                let descubrir = self.descubrir.borrow().clone();
+                if let Some(d) = descubrir {
+                    d.unido(self, &enlace, &chat);
+                }
+                self.abrir_conversacion(&cuenta, &chat.id);
             }
             Aviso::Publicos { turno, resultados, .. } => {
                 let descubrir = self.descubrir.borrow().clone();
@@ -2010,6 +2017,16 @@ pub fn nombre_cuenta(cuenta: &str) -> String {
 
 pub fn etiqueta_cuenta(cuenta: &str) -> (String, Color) {
     cuentas::etiqueta(cuenta)
+}
+
+/// Abre un enlace de una conversación de `cuenta`: las invitaciones de Telegram, en Zumby; lo
+/// demás, en el navegador.
+pub fn abrir_web(cuenta: &str, url: &str) {
+    let app = APP.with(|a| a.borrow().clone());
+    match (enlaces::invitacion(url), app) {
+        (Some(enlace), Some(app)) if !cuenta.starts_with("wa") => descubrir::abrir_invitacion(&app, cuenta, &enlace),
+        _ => abrir_enlace(url),
+    }
 }
 
 /// Abre un enlace en el navegador del sistema. Solo http y https.

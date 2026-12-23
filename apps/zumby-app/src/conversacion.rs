@@ -1205,6 +1205,8 @@ impl Conversacion {
             }
             return;
         }
+        self.ventana.set_canal_con_enlace(info.link.is_some());
+        self.ventana.set_es_tuyo(info.is_owner);
         let recibidos = info.members.len() as u32;
         let total = info.member_count.unwrap_or(recibidos).max(recibidos);
         // En un grupo grande (o si el servicio no da la lista entera) solo se muestra el total:
@@ -1920,7 +1922,7 @@ impl Conversacion {
                     f64::from(yt.desde),
                     modo.unwrap_or_else(video::modo_por_defecto),
                 ),
-                None => crate::abrir_enlace(&url),
+                None => crate::abrir_web(&self.cuenta, &url),
             }
             return;
         }

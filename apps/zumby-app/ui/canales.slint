@@ -57,11 +57,13 @@ export component VistasYHora inherits HorizontalLayout {
     }
 }
 
-// «¿Dejar de seguir este canal?»
+// «¿Dejar de seguir este canal?» o «¿Salir de este grupo?»
 export component DialogoDejar inherits Rectangle {
     in property <string> titulo;
     // Sin enlace público, puede que no se pueda volver.
     in property <bool> privado;
+    in property <bool> grupo;
+    in property <bool> tuyo;
     callback cerrar(bool);
     background: #1b263340;
     TouchArea { }
@@ -82,7 +84,7 @@ export component DialogoDejar inherits Rectangle {
             padding: 16px;
             spacing: 8px;
             Text {
-                text: "¿Dejar de seguir «" + root.titulo + "»?";
+                text: (root.grupo ? "¿Salir de «" : "¿Dejar de seguir «") + root.titulo + "»?";
                 color: Estilo.titulo;
                 font-size: 14px;
                 font-weight: 600;
@@ -90,8 +92,11 @@ export component DialogoDejar inherits Rectangle {
             }
 
             Text {
-                text: "El canal se quita de Zumby y de tus demás dispositivos, y se borra lo que hay guardado aquí."
-                    + (root.privado ? " Es un canal privado: para volver necesitarás otra invitación." : "");
+                text: (root.grupo ? "El grupo" : "El canal")
+                    + " se quita de Zumby y de tus demás dispositivos, y se borra lo que hay guardado aquí."
+                    + (root.grupo ? " Los demás pueden ver que has salido." : "")
+                    + (root.privado ? " Es privado: para volver puedes necesitar otra invitación." : "")
+                    + (root.tuyo ? " Lo creaste tú: si no vuelves en unos días, puede pasar a ser de otra persona." : "");
                 color: Estilo.secundario;
                 font-size: 12px;
                 wrap: word-wrap;
@@ -109,7 +114,7 @@ export component DialogoDejar inherits Rectangle {
                 }
 
                 BotonSecundario {
-                    texto: "Dejar de seguir";
+                    texto: root.grupo ? "Salir del grupo" : "Dejar de seguir";
                     peligro: true;
                     clicked => {
                         root.cerrar(true);

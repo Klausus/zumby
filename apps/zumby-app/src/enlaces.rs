@@ -45,6 +45,31 @@ pub fn youtube(url: &str) -> Option<YouTube> {
     Some(YouTube { id: id.into(), desde })
 }
 
+/// Si es una invitación a un canal o grupo privado de Telegram (`t.me/+…`, `t.me/joinchat/…` o
+/// `tg://join?invite=…`), el enlace con su forma de siempre. `t.me/+34600…` es un teléfono.
+pub fn invitacion(url: &str) -> Option<String> {
+    let url = url.trim();
+    let codigo = if let Some(c) = url.strip_prefix("tg://join?invite=") {
+        c
+    } else {
+        let sin_web = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(url);
+        let (servidor, ruta) = sin_web.split_once('/')?;
+        let servidor = servidor.to_ascii_lowercase();
+        if !["t.me", "www.t.me", "telegram.me", "telegram.dog"].contains(&servidor.as_str()) {
+            return None;
+        }
+        ruta.strip_prefix('+').filter(|c| !solo_cifras(c)).or_else(|| ruta.strip_prefix("joinchat/"))?
+    };
+    let codigo = codigo.split(['/', '?', '#', '&']).next().unwrap_or_default();
+    let vale = !codigo.is_empty() && codigo.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    vale.then(|| format!("https://t.me/+{codigo}"))
+}
+
+fn solo_cifras(texto: &str) -> bool {
+    let codigo = texto.split(['/', '?', '#']).next().unwrap_or_default();
+    codigo.chars().all(|c| c.is_ascii_digit())
+}
+
 /// "90", "90s" o "1h2m3s" en segundos (0 si no se entiende).
 fn segundos(texto: &str) -> u32 {
     let (mut total, mut numero) = (0u32, 0u32);
@@ -74,6 +99,24 @@ mod tests {
         assert_eq!(dominio("https://www.ejemplo.dev/a/b?c"), "ejemplo.dev");
         assert_eq!(dominio("http://ejemplo.dev:8080"), "ejemplo.dev");
         assert_eq!(dominio("https://youtube.com@malo.dev/watch"), "malo.dev");
+    }
+
+    #[test]
+    fn invitaciones_de_telegram() {
+        let si = Some("https://t.me/+AbC-1_x".to_string());
+        for url in [
+            "https://t.me/+AbC-1_x",
+            "t.me/+AbC-1_x?a=b",
+            "http://telegram.me/joinchat/AbC-1_x/",
+            "tg://join?invite=AbC-1_x",
+        ] {
+            assert_eq!(invitacion(url), si, "{url}");
+        }
+        for url in
+            ["https://t.me/+34600112233", "https://t.me/rustaldia", "https://t.me/+", "https://malo.dev/+AbC", "hola"]
+        {
+            assert_eq!(invitacion(url), None, "{url}");
+        }
     }
 
     #[test]

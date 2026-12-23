@@ -40,8 +40,8 @@ use zumby_protocol::{
 use zumby_protocol::{ChatKind, DeleteParams, EditParams, MessageActions, MessageDeletedEvent, MessageRef};
 use zumby_protocol::{EntityKind, MessageEditedEvent, MessageReactionsEvent, ReactParams, Reaction, TextEntity};
 use zumby_protocol::{
-    JoinChatParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchPublicParams, SetMutedParams,
-    ViewMessagesParams,
+    JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchPublicParams,
+    SetMutedParams, ViewMessagesParams,
 };
 
 /// La salida es compartida: responden el bucle principal y los hilos que simulan al contacto.
@@ -452,7 +452,19 @@ fn atender(
         }
         methods::SEARCH_PUBLIC => {
             let p: SearchPublicParams = parametros(params)?;
+            if p.query.starts_with("https://t.me/+") {
+                let chat = datos::invitacion(&p.query);
+                return Ok(json!([chat.ok_or_else(|| RpcError::new(1000, "el enlace ha caducado o no existe"))?]));
+            }
             Ok(json!(datos::buscar_publicos(&p.query)))
+        }
+        methods::JOIN_INVITE => {
+            let p: JoinInviteParams = parametros(params)?;
+            if p.link == datos::INVITACION_CON_PERMISO {
+                return Ok(Value::Null);
+            }
+            let chat = datos::entrar_con(&p.link);
+            Ok(json!(chat.ok_or_else(|| RpcError::new(1000, "el enlace ha caducado o no existe"))?))
         }
         methods::JOIN_CHAT => {
             let p: JoinChatParams = parametros(params)?;
@@ -464,8 +476,8 @@ fn atender(
         }
         methods::LEAVE_CHAT => {
             let p: LeaveChatParams = parametros(params)?;
-            if datos::tipo(&p.chat_id) != Some(ChatKind::Channel) {
-                return Err(RpcError::new(1000, "solo se puede dejar de seguir el canal"));
+            if !matches!(datos::tipo(&p.chat_id), Some(ChatKind::Channel | ChatKind::Group)) {
+                return Err(RpcError::new(1000, "solo se puede salir de un canal o de un grupo"));
             }
             datos::dejar(p.chat_id);
             Ok(Value::Null)
