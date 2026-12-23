@@ -553,6 +553,13 @@ fn usuario_de(consulta: &str) -> Option<&str> {
     vale.then_some(usuario)
 }
 
+/// La segunda búsqueda, para encontrar más bots. No hace falta con un `@usuario`, un enlace o si ya
+/// se buscan bots.
+fn con_bot(consulta: &str) -> Option<String> {
+    let directo = consulta.starts_with('@') || consulta.contains(['/', '_']);
+    (!directo && !consulta.to_lowercase().contains("bot")).then(|| format!("{consulta} bot"))
+}
+
 /// Canales, grupos, bots y personas que se llaman así o, sin texto, los canales que recomienda
 /// Telegram. Primero el que se llama exactamente así, después los públicos y después los que ya
 /// se tienen (Telegram los da aparte).
@@ -582,6 +589,13 @@ async fn buscar_publicos(m: &Arc<Modulo>, consulta: &str) -> Result<Vec<FoundCha
                 Err(e) if ids.is_empty() => return Err(error_td(e)),
                 Err(_) => {}
             }
+        }
+        // Con una palabra suelta Telegram da pocos resultados y casi ningún bot; con «bot» detrás salen
+        // más. Si falla, se queda lo de antes.
+        if let Some(q) = con_bot(consulta)
+            && let Ok(enums::Chats::Chats(c)) = functions::search_public_chats(q, m.cliente()).await
+        {
+            ids.extend(c.chat_ids);
         }
         let mut vistos = std::collections::HashSet::new();
         ids.retain(|id| vistos.insert(*id));
@@ -1684,6 +1698,14 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn segunda_busqueda_de_bots() {
+        assert_eq!(super::con_bot("spotify").as_deref(), Some("spotify bot"));
+        for t in ["@spotify", "https://t.me/spotify", "spotify_down", "Spotify Bot"] {
+            assert_eq!(super::con_bot(t), None, "{t}");
+        }
+    }
 
     #[test]
     fn usuario_de_lo_que_se_busca() {
