@@ -9,8 +9,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use zumby_protocol::{
-    ChatKind, ChatMessage, ChatSummary, EntityKind, FormattedText, LinkPreview, MediaFile, MessageContent,
-    MessageStatus, PresenceEvent, PresenceStatus, Reaction, TextEntity,
+    ChatKind, ChatMessage, ChatSummary, EntityKind, FormattedText, FoundChannel, LinkPreview, MediaFile,
+    MessageContent, MessageStatus, PresenceEvent, PresenceStatus, Reaction, TextEntity,
 };
 
 pub const NOMBRE_PROPIO: &str = "Joan";
@@ -52,6 +52,78 @@ const CHATS: &[Chat] = &[
     ),
 ];
 
+/// Canales públicos que no se siguen (`search_channels`); al seguirlos salen en la lista.
+const PUBLICOS: &[Chat] = &[
+    ("canal-1", "Rust al día", ChatKind::Channel, 0, &[("rustaldia", "Rust al día")], 40),
+    (
+        "canal-2",
+        "Rust en español: noticias",
+        ChatKind::Channel,
+        0,
+        &[("rustnoticias", "Rust en español: noticias")],
+        25,
+    ),
+    ("canal-3", "Cocina fácil", ChatKind::Channel, 0, &[("cocinafacil", "Cocina fácil")], 60),
+    ("canal-4", "Fotografía de montaña", ChatKind::Channel, 0, &[("fotomontana", "Fotografía de montaña")], 30),
+    ("canal-5", "Rust GRATIS premium", ChatKind::Channel, 0, &[("rustgratis", "Rust GRATIS premium")], 5),
+];
+
+/// Seguidores de un canal.
+fn seguidores(chat: &str) -> u32 {
+    match chat {
+        "canal-1" => 12_430,
+        "canal-2" => 3_120,
+        "canal-3" => 1_250_000,
+        "canal-4" => 86_400,
+        "canal-5" => 412,
+        _ => SEGUIDORES,
+    }
+}
+
+/// Canales públicos en los que está `texto` (o su usuario); sin texto, unos recomendados.
+pub fn buscar_canales(texto: &str) -> Vec<FoundChannel> {
+    let texto = texto.trim().trim_start_matches('@').to_lowercase();
+    PUBLICOS
+        .iter()
+        .chain(CHATS.iter().filter(|c| c.2 == ChatKind::Channel))
+        .filter(|c| match texto.as_str() {
+            "" => !sigue(c.0) && c.0 != "canal-5",
+            t => c.1.to_lowercase().contains(t) || c.4[0].0.contains(t),
+        })
+        // Como Telegram: los que ya se siguen no salen.
+        .filter(|c| !sigue(c.0))
+        .map(|c| FoundChannel {
+            chat: ChatSummary { not_joined: true, ..resumen(c) },
+            username: Some(c.4[0].0.into()),
+            verified: c.0 == "canal-1",
+            suspicious: c.0 == "canal-5",
+        })
+        .collect()
+}
+
+/// ¿Está en la lista de chats?
+fn sigue(chat: &str) -> bool {
+    if PUBLICOS.iter().any(|c| c.0 == chat) {
+        SEGUIDOS.lock().unwrap().iter().any(|c| c == chat)
+    } else {
+        !DEJADOS.lock().unwrap().iter().any(|c| c == chat)
+    }
+}
+
+pub fn seguir(chat: &str) -> Option<ChatSummary> {
+    let c = buscar(chat).filter(|c| c.2 == ChatKind::Channel)?;
+    DEJADOS.lock().unwrap().retain(|d| d != chat);
+    if !sigue(chat) {
+        SEGUIDOS.lock().unwrap().push(chat.into());
+    }
+    Some(resumen(c))
+}
+
+pub fn dejar(chat: String) {
+    SEGUIDOS.lock().unwrap().retain(|c| *c != chat);
+    DEJADOS.lock().unwrap().push(chat);
+}
+
 /// Participantes de la sala «Rust en español» (los demás grupos tienen los suyos y tú).
 const MIEMBROS_SALA: u32 = 1340;
 
@@ -66,7 +138,7 @@ fn todos() -> impl Iterator<Item = &'static Chat> {
 }
 
 fn buscar(chat: &str) -> Option<&'static Chat> {
-    todos().find(|c| c.0 == chat)
+    todos().chain(PUBLICOS).find(|c| c.0 == chat)
 }
 
 /// Reacciones de algunos mensajes del historial (en los grupos, de más gente).
@@ -100,7 +172,9 @@ pub fn vistas(chat: &str, id: &str) -> Option<u32> {
 
 /// Chats silenciados y dejados en esta sesión.
 pub static SILENCIADOS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-pub static DEJADOS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static DEJADOS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// De los `PUBLICOS`, los que se han seguido.
+static SEGUIDOS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Tipo de un chat.
 pub fn tipo(chat: &str) -> Option<ChatKind> {
@@ -158,7 +232,8 @@ fn multimedia(n: u32) -> Option<MessageContent> {
         height: alto,
         ..MediaFile::default()
     };
-    Some(match 400 - n {
+    // Con `--historial-extra` hay más de 400: esos son de solo texto.
+    Some(match 400_u32.checked_sub(n)? {
         // Enlaces con la imagen en grande: YouTube (se ve en Zumby), TikTok (vertical) y una web.
         13 => MessageContent::Text {
             text: FormattedText::plain("Jajaja pues esto te va a gustar: https://youtu.be/M7lc1UVf-VE?t=30"),
@@ -276,39 +351,37 @@ fn base() -> i64 {
 }
 
 pub fn chats() -> Vec<ChatSummary> {
-    let silenciados = SILENCIADOS.lock().unwrap().clone();
-    let dejados = DEJADOS.lock().unwrap().clone();
-    todos()
-        .filter(|c| !dejados.iter().any(|d| d == c.0))
-        .map(|&(id, titulo, tipo, no_leidos, participantes, _)| {
-            let ultimo = mensaje(id, total(id));
-            ChatSummary {
-                id: id.into(),
-                title: titulo.into(),
-                kind: tipo,
-                unread: no_leidos,
-                last_message: Some(ultimo.content.text().chars().take(100).collect()),
-                last_activity: Some(ultimo.date),
-                // Para ver los dos pies: los chats individuales, de extremo a extremo.
-                encryption: Some(if tipo == ChatKind::Direct {
-                    zumby_protocol::Encryption::EndToEnd
-                } else {
-                    zumby_protocol::Encryption::ClientServer
-                }),
-                muted: silenciados.iter().any(|s| s == id),
-                // Los grupos, con el número que da `get_chat_info` (los participantes y tú); el
-                // canal, uno grande.
-                members: match tipo {
-                    ChatKind::Group if id == "8" => Some(MIEMBROS_SALA),
-                    ChatKind::Group => Some(participantes.len() as u32 + 1),
-                    ChatKind::Channel => Some(SEGUIDORES),
-                    _ => None,
-                },
-                // En el canal no puedes escribir (no eres administrador).
-                read_only: tipo == ChatKind::Channel,
-            }
-        })
-        .collect()
+    todos().chain(PUBLICOS).filter(|c| sigue(c.0)).map(resumen).collect()
+}
+
+fn resumen(&(id, titulo, tipo, no_leidos, participantes, _): &Chat) -> ChatSummary {
+    let ultimo = mensaje(id, total(id));
+    ChatSummary {
+        id: id.into(),
+        title: titulo.into(),
+        kind: tipo,
+        unread: no_leidos,
+        last_message: Some(ultimo.content.text().chars().take(100).collect()),
+        last_activity: Some(ultimo.date),
+        // Para ver los dos pies: los chats individuales, de extremo a extremo.
+        encryption: Some(if tipo == ChatKind::Direct {
+            zumby_protocol::Encryption::EndToEnd
+        } else {
+            zumby_protocol::Encryption::ClientServer
+        }),
+        muted: SILENCIADOS.lock().unwrap().iter().any(|s| s == id),
+        // Los grupos, con el número que da `get_chat_info` (los participantes y tú); el
+        // canal, uno grande.
+        members: match tipo {
+            ChatKind::Group if id == "8" => Some(MIEMBROS_SALA),
+            ChatKind::Group => Some(participantes.len() as u32 + 1),
+            ChatKind::Channel => Some(seguidores(id)),
+            _ => None,
+        },
+        // En el canal no puedes escribir (no eres administrador).
+        read_only: tipo == ChatKind::Channel,
+        not_joined: false,
+    }
 }
 
 /// Los `limite` mensajes anteriores a `antes` (o los últimos), en orden cronológico.
@@ -341,9 +414,15 @@ pub fn info(chat: &str) -> zumby_protocol::ChatInfo {
     }
     if tipo == ChatKind::Channel {
         return zumby_protocol::ChatInfo {
-            member_count: Some(SEGUIDORES),
-            description: Some("La actualidad de la tecnología, sin ruido.".into()),
-            link: Some("https://ejemplo.dev/noticiastech".into()),
+            member_count: Some(seguidores(chat)),
+            description: Some(match chat {
+                "7" => "La actualidad de la tecnología, sin ruido.".into(),
+                _ => "Un canal público de prueba.".into(),
+            }),
+            link: Some(match chat {
+                "7" => "https://ejemplo.dev/noticiastech".into(),
+                _ => format!("https://ejemplo.dev/{}", participantes[0].0),
+            }),
             ..Default::default()
         };
     }

@@ -682,6 +682,12 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - `message_format` no cambia: las visualizaciones de lo ya guardado llegan al verlo.
      - Pruebas: `--abrir 7 --accion canal:silenciar|compartir|dejar|dejar-ya` («compartir» cambia el portapapeles de verdad). **Sin probar con canales reales** (silenciar, dejar de seguir).
      - Pendiente: comentarios.
+   - **Descubrir canales (23/12/2026):** botón debajo de la pestaña Canales (y de los chats en el modo lite) → `ui/descubrir.slint` y `src/descubrir.rs`. Sin escribir, los **recomendados** por el servicio; escribiendo, busca por nombre, `@nombre` o enlace `t.me` (Telegram pide 4 letras como mínimo). «✓ Verificado» y «Posible estafa», si lo dice el servicio. Los que ya se siguen salen los primeros (Telegram no los devuelve).
+     - **Lo que se escribe ahí se manda al servicio; el buscador de la lista, no** (solo filtra lo que ya sigues).
+     - **Pulsar un canal lo abre sin seguirlo**, con «Seguir» en la cabecera. `ChatSummary.not_joined` (columna `sin_seguir`, migración 13): no sale en la lista ni cuenta como no leído, y se olvida al volver a arrancar (`olvidar_sin_seguir`).
+     - Protocolo: `search_channels {query}` → `FoundChannel` (`chat`, `username`, `verified`, `suspicious`) y `join_chat`. Telegram: `getRecommendedChats`, `searchPublicChat` (el nombre exacto, primero) y `searchPublicChats`; solo canales, ni grupos ni bots.
+     - `zumby-mod-fake`: 5 canales públicos de prueba. Pruebas: `--descubrir TEXTO`, `--accion descubrir:ver|seguir|ver-y-seguir` y `--pestana 2`. **Sin probar con Telegram real.**
+     - Pendiente: enlaces de invitación privados (`t.me/+…`) y grupos públicos.
    - **Álbumes (23/12/2026):** varias fotos o vídeos enviados juntos salen en **un mosaico**, en todos los chats (`src/albumes.rs`; filas de 1 a 3 que llenan el ancho).
      - El servicio los manda como mensajes sueltos con el mismo `ChatMessage.album` (Telegram, `media_album_id`; columna `album`, migración 12; `message_format` 7). El mosaico va en la fila de la primera foto y las demás filas miden 0 (`oculto`): `Conversacion::juntar_album` lo rehace cada vez que entra, cambia o se quita una. Cada foto se abre, se descarga y se suelta de memoria por separado.
      - Eliminar borra el álbum entero (lo dice el diálogo). Responder y reaccionar van a la primera foto.

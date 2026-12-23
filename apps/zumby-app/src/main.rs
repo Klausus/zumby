@@ -28,6 +28,10 @@
 //!   --pulsar ID           (con --abrir) pulsa el mensaje ID (reproduce la nota, abre el vídeo…)
 //!   --responder ID        (con --abrir) como «Responder» en el mensaje ID (con --enviar, lo envía)
 //!   --accion canal:QUE    (con --abrir 7) «silenciar», «compartir», «dejar» (el diálogo) o «dejar-ya»
+//!   --pestana N           pestaña de la lista (0 contactos, 1 estados, 2 canales)
+//!   --descubrir TEXTO     abre «Descubrir canales» y busca TEXTO («», los recomendados). Con
+//!                         `--accion descubrir:ver` abre el primero, y con `descubrir:seguir` lo
+//!                         sigue (`descubrir:ver-y-seguir`, las dos cosas); con --captura, la guarda (y la del canal, `RUTA-canal.png`)
 //!   --accion ID:QUE       (con --abrir) «editar», «eliminar» o «citado» (ir al mensaje al que
 //!                         responde) en el mensaje ID (o «ultimo»); con --enviar, guarda
 //!                         la edición; con --borrar todos|mi, confirma el borrado; con
@@ -69,6 +73,7 @@ mod canales;
 mod conversacion;
 mod corrector;
 mod cuentas;
+mod descubrir;
 mod emojis;
 mod emoticonos;
 mod enlaces;
@@ -151,6 +156,8 @@ struct Opciones {
     /// "zumby", "sistema" o "ninguno" (para probar; se elegirá en Ajustes).
     avisos: Option<String>,
     ajustes: Option<i32>,
+    descubrir: Option<String>,
+    pestana: Option<i32>,
 }
 
 fn opciones() -> Opciones {
@@ -186,6 +193,8 @@ fn opciones() -> Opciones {
         salir_tras: None,
         avisos: None,
         ajustes: None,
+        descubrir: None,
+        pestana: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -226,6 +235,8 @@ fn opciones() -> Opciones {
             "--avisos" => o.avisos = args.next(),
             "--modo" => o.modo = args.next(),
             "--ajustes" => o.ajustes = args.next().and_then(|s| s.parse().ok()),
+            "--pestana" => o.pestana = args.next().and_then(|n| n.parse().ok()),
+            "--descubrir" => o.descubrir = args.next(),
             "--salir-tras" => o.salir_tras = args.next().and_then(|s| s.parse().ok()),
             otro => eprintln!("[zumby] opción desconocida: {otro}"),
         }
@@ -281,6 +292,8 @@ pub struct App {
     lite: RefCell<Option<Rc<lite::Lite>>>,
     /// El visor de fotos, si está abierto.
     pub visor: RefCell<Option<Rc<visor::Visor>>>,
+    /// La ventana de buscar canales, si está abierta.
+    pub descubrir: RefCell<Option<Rc<descubrir::Descubrir>>>,
     /// Presencia de los contactos (no se guarda: llega de los módulos al conectar).
     pub presencias: RefCell<lista::Presencias>,
     /// Junta los avisos de presencia (al conectar llegan cientos) en un solo repintado de la lista.
@@ -444,6 +457,10 @@ fn conectar_principal(app: &Rc<App>) {
         let con = con.clone();
         move || con(&|app| app.abrir_ajustes(None))
     });
+    p.on_descubrir({
+        let con = con.clone();
+        move |texto| con(&|app| descubrir::abrir(app, &texto))
+    });
     p.on_modulo({
         let con = con.clone();
         move |cuenta| con(&|app| app.pulsar_modulo(&cuenta))
@@ -542,6 +559,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         desarrollo,
         lite: RefCell::default(),
         visor: RefCell::default(),
+        descubrir: RefCell::default(),
         presencias: RefCell::default(),
         repintar_lista: Timer::default(),
         reloj_presencia: Timer::default(),
@@ -795,6 +813,45 @@ fn main() -> Result<(), Box<dyn Error>> {
         });
         t
     });
+    if let Some(n) = op.pestana {
+        app.principal.invoke_cambiar_pestana(n);
+    }
+    let _descubrir = op.descubrir.map(|texto| {
+        let debil = Rc::downgrade(&app);
+        let captura = op.captura.clone();
+        let accion = op.accion.clone();
+        let t = Timer::default();
+        t.start(slint::TimerMode::SingleShot, Duration::from_millis(1500), move || {
+            let Some(app) = debil.upgrade() else { return };
+            descubrir::abrir(&app, &texto);
+            let (debil, accion) = (Rc::downgrade(&app), accion.clone());
+            Timer::single_shot(Duration::from_secs(2), move || {
+                let Some(d) = debil.upgrade().and_then(|app| app.descubrir.borrow().clone()) else { return };
+                match accion.as_deref() {
+                    Some("descubrir:ver") => d.probar(false),
+                    Some("descubrir:seguir") => d.probar(true),
+                    Some("descubrir:ver-y-seguir") => {
+                        d.probar(false);
+                        d.probar(true);
+                    }
+                    _ => {}
+                }
+            });
+            let Some(ruta) = captura.clone() else { return };
+            let debil = Rc::downgrade(&app);
+            Timer::single_shot(Duration::from_secs(5), move || {
+                let Some(app) = debil.upgrade() else { return };
+                if let Some(d) = app.descubrir.borrow().as_ref() {
+                    guardar_captura(d.ventana.window(), &ruta);
+                }
+                if let Some(c) = app.conversaciones.borrow().values().next() {
+                    let nombre = format!("{}-canal.png", ruta.file_stem().unwrap_or_default().to_string_lossy());
+                    guardar_captura(c.ventana.window(), &ruta.with_file_name(nombre));
+                }
+            });
+        });
+        t
+    });
     let _salida = op.salir_tras.map(|s| {
         let t = Timer::default();
         t.start(slint::TimerMode::SingleShot, Duration::from_secs(s), || {
@@ -854,14 +911,14 @@ impl App {
                 // Los permisos de las conversaciones abiertas (te hacen administrador de un canal…).
                 let abiertas: Vec<_> =
                     self.conversaciones.borrow().values().filter(|c| c.cuenta == cuenta).cloned().collect();
-                if !abiertas.is_empty()
-                    && let Ok(chats) = self.nucleo.chats()
-                {
-                    for c in abiertas {
-                        if let Some((_, chat)) = chats.iter().find(|(k, ch)| *k == cuenta && ch.id == c.chat) {
-                            c.poner_permisos(chat);
-                        }
+                for c in abiertas {
+                    if let Ok(Some(chat)) = self.nucleo.chat(&cuenta, &c.chat) {
+                        c.poner_permisos(&chat);
                     }
+                }
+                let descubrir = self.descubrir.borrow().clone();
+                if let Some(d) = descubrir {
+                    d.pintar(self);
                 }
             }
             Aviso::Reacciones { cuenta, chat, id } => {
@@ -914,7 +971,18 @@ impl App {
                 let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
                 match abierta {
                     Some(c) => c.envio.avisar(&c, error, true),
-                    None => eprintln!("[zumby] {error}"),
+                    None => {
+                        eprintln!("[zumby] {error}");
+                        if let Some(d) = self.descubrir.borrow().as_ref() {
+                            d.fallo(&error);
+                        }
+                    }
+                }
+            }
+            Aviso::Canales { turno, resultados, .. } => {
+                let descubrir = self.descubrir.borrow().clone();
+                if let Some(d) = descubrir {
+                    d.recibidos(self, turno, resultados);
                 }
             }
             Aviso::Confirmados { cuenta, chat, ids, estado } => {
@@ -1609,6 +1677,22 @@ impl App {
 
     pub fn prefs(&self) -> std::cell::Ref<'_, lista::Preferencias> {
         self.prefs.borrow()
+    }
+
+    /// Las cuentas que no están en pausa (ni su servicio desactivado).
+    pub fn cuentas_encendidas(&self) -> Vec<String> {
+        let prefs = self.prefs.borrow();
+        self.guardadas
+            .borrow()
+            .iter()
+            .filter(|c| !c.pausada && !prefs.servicios_desactivados.contains(c.servicio.clave()))
+            .map(|c| c.id.clone())
+            .collect()
+    }
+
+    /// La cuenta por la que se filtra la lista.
+    pub fn filtro_de_cuenta(&self) -> Option<String> {
+        self.vista.borrow().filtro.clone()
     }
 
     /// Abre Ajustes (o la trae delante), en la sección pedida si se da.

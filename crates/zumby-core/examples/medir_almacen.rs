@@ -41,6 +41,7 @@ fn main() {
             muted: false,
             members: None,
             read_only: false,
+            not_joined: false,
         })
         .collect();
     a.guardar_chats(&lista).unwrap();

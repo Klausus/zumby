@@ -145,6 +145,10 @@ const MIGRACIONES: &[&str] = &[
     CREATE INDEX mensajes_en_orden ON mensajes
         (chat, fecha, (CASE WHEN id GLOB '*[^0-9]*' THEN 0 ELSE CAST(id AS INTEGER) END));
 ",
+    r"
+    -- Canal que se está viendo sin seguirlo: no sale en la lista y se olvida al arrancar.
+    ALTER TABLE chats ADD COLUMN sin_seguir INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 /// Un mensaje guardado, con lo que añade el core.
@@ -231,13 +235,13 @@ impl Almacen {
         {
             let mut sentencia = tx.prepare_cached(
                 "INSERT INTO chats (id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad, cifrado, silenciado,
-                     miembros, solo_lectura)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                     miembros, solo_lectura, sin_seguir)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT (id) DO UPDATE SET titulo = ?2, tipo = ?3, no_leidos = ?4,
                      ultimo_mensaje = coalesce(?5, ultimo_mensaje),
                      ultima_actividad = max(coalesce(?6, 0), coalesce(ultima_actividad, 0)),
                      cifrado = coalesce(?7, cifrado), silenciado = ?8, miembros = coalesce(?9, miembros),
-                     solo_lectura = ?10",
+                     solo_lectura = ?10, sin_seguir = ?11",
             )?;
             for c in chats {
                 sentencia.execute(params![
@@ -250,7 +254,8 @@ impl Almacen {
                     c.encryption.map(cifrado_a_texto),
                     c.muted,
                     c.members,
-                    c.read_only
+                    c.read_only,
+                    c.not_joined
                 ])?;
             }
         }
@@ -258,11 +263,23 @@ impl Almacen {
         Ok(())
     }
 
-    /// Los chats, del más reciente al más antiguo.
+    /// Los chats, del más reciente al más antiguo (sin los canales que no se siguen).
     pub fn chats(&self) -> Result<Vec<ChatSummary>, AlmacenError> {
+        Ok(self.todos_los_chats()?.into_iter().filter(|c| !c.not_joined).collect())
+    }
+
+    /// Olvida los canales que se vieron sin seguirlos.
+    pub fn olvidar_sin_seguir(&mut self) -> Result<(), AlmacenError> {
+        for c in self.todos_los_chats()?.into_iter().filter(|c| c.not_joined) {
+            self.quitar_chat(&c.id)?;
+        }
+        Ok(())
+    }
+
+    fn todos_los_chats(&self) -> Result<Vec<ChatSummary>, AlmacenError> {
         let mut sentencia = self.db.prepare_cached(
             "SELECT id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad, cifrado, silenciado, miembros,
-                 solo_lectura
+                 solo_lectura, sin_seguir
              FROM chats
              ORDER BY ultima_actividad IS NULL, ultima_actividad DESC, titulo",
         )?;
@@ -278,6 +295,7 @@ impl Almacen {
                 muted: f.get(7)?,
                 members: f.get(8)?,
                 read_only: f.get(9)?,
+                not_joined: f.get(10)?,
             })
         })?;
         Ok(filas.collect::<Result<_, _>>()?)
@@ -290,7 +308,7 @@ impl Almacen {
     }
 
     pub fn chat(&self, id: &str) -> Result<Option<ChatSummary>, AlmacenError> {
-        Ok(self.chats()?.into_iter().find(|c| c.id == id))
+        Ok(self.todos_los_chats()?.into_iter().find(|c| c.id == id))
     }
 
     /// ¿Hay algún mensaje guardado del chat?
@@ -827,6 +845,7 @@ mod tests {
             muted: false,
             members: None,
             read_only: false,
+            not_joined: false,
         }
     }
 
@@ -913,6 +932,22 @@ mod tests {
         assert_eq!(ids(a.historial("1", None, 10).unwrap()), ["7", "8", "9", "10"]);
         assert_eq!(ids(a.historial("1", Some("9"), 10).unwrap()), ["7", "8"]);
         assert_eq!(a.mensaje("1", "7").unwrap().unwrap().mensaje.album.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn canales_que_no_se_siguen() {
+        let mut a = Almacen::en_memoria().unwrap();
+        let sin_seguir = ChatSummary { not_joined: true, ..chat("2", "Canal") };
+        a.guardar_chats(&[chat("1", "Ana"), sin_seguir.clone(), ChatSummary { id: "3".into(), ..sin_seguir }]).unwrap();
+        a.guardar_mensaje(&texto("2", "9", 100, "hola")).unwrap();
+        let ids = |a: &Almacen| a.chats().unwrap().into_iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids(&a), ["1"]);
+        assert!(a.chat("2").unwrap().unwrap().not_joined);
+        // Al seguirlo sale en la lista; el otro se olvida, con sus mensajes.
+        a.guardar_chats(&[chat("3", "Canal")]).unwrap();
+        a.olvidar_sin_seguir().unwrap();
+        assert_eq!(ids(&a).len(), 2);
+        assert!(a.chat("2").unwrap().is_none() && a.mensaje("2", "9").unwrap().is_none());
     }
 
     #[test]

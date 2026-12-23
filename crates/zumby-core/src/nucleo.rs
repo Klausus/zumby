@@ -29,7 +29,8 @@ use zumby_protocol::{
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 use zumby_protocol::{
-    LeaveChatParams, MessageViews, MessageViewsEvent, SetChatOpenParams, SetMutedParams, ViewMessagesParams,
+    FoundChannel, JoinChatParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchChannelsParams,
+    SetChatOpenParams, SetMutedParams, ViewMessagesParams,
 };
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
@@ -121,6 +122,12 @@ pub enum Aviso {
     ChatQuitado {
         cuenta: String,
         chat: String,
+    },
+    /// Canales encontrados ([`Nucleo::buscar_canales`]). `turno` es el de la petición.
+    Canales {
+        cuenta: String,
+        turno: u64,
+        resultados: Result<Vec<FoundChannel>, String>,
     },
     /// Lo que contesta un bot al pulsar un botón suyo ([`Nucleo::pulsar_boton`]).
     Boton {
@@ -306,7 +313,8 @@ impl Interno {
         let carpeta_cuenta = self.carpeta.join("cuentas").join(&d.id);
         let carpeta_modulo = carpeta_cuenta.join("modulo");
         std::fs::create_dir_all(&carpeta_modulo)?;
-        let almacen = Almacen::abrir(&carpeta_cuenta.join("zumby.sqlite"), &self.clave)?;
+        let mut almacen = Almacen::abrir(&carpeta_cuenta.join("zumby.sqlite"), &self.clave)?;
+        almacen.olvidar_sin_seguir()?;
         let config = ConfigCuenta {
             id: d.id.clone(),
             binario: d.binario,
@@ -637,6 +645,61 @@ impl Nucleo {
                 }
                 Err(e) => {
                     let error = format!("No se pudo dejar de seguir: {e}");
+                    (interno.avisar)(Aviso::Fallo { cuenta, chat, error });
+                }
+            }
+        });
+    }
+
+    /// Busca canales públicos en el servicio (sin texto, los que recomienda). Llegan con
+    /// `Aviso::Canales` y el mismo `turno`.
+    pub fn buscar_canales(&self, cuenta: &str, texto: &str, turno: u64) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let cuenta = cuenta.to_string();
+        let params = SearchChannelsParams { query: texto.into() };
+        runtime.spawn(async move {
+            let buscar = async {
+                let viva = interno.cuenta(&cuenta)?;
+                let valor = viva.cuenta.llamar(methods::SEARCH_CHANNELS, json!(params)).await?;
+                Ok::<_, NucleoError>(serde_json::from_value(valor).map_err(ModuloError::from)?)
+            };
+            let resultados = buscar.await.map_err(|e| e.to_string());
+            (interno.avisar)(Aviso::Canales { cuenta, turno, resultados });
+        });
+    }
+
+    /// Prepara un canal encontrado para abrirlo sin seguirlo: se guarda aparte de la lista y se
+    /// olvida al volver a arrancar. Si ya se sigue, no cambia nada.
+    pub fn ver_canal(&self, cuenta: &str, canal: &ChatSummary) -> Result<(), NucleoError> {
+        let viva = self.interno.cuenta(cuenta)?;
+        if viva.almacen().chat(&canal.id)?.is_some_and(|c| !c.not_joined) {
+            return Ok(());
+        }
+        viva.almacen().guardar_chats(&[ChatSummary { not_joined: true, ..canal.clone() }])?;
+        // Mientras no esté abierto, el servicio no manda sus novedades: se piden cada vez.
+        viva.al_dia.lock().unwrap_or_else(|e| e.into_inner()).remove(&canal.id);
+        Ok(())
+    }
+
+    /// Sigue un canal en el servicio. Pasa a la lista con `Aviso::Chats`; si falla, `Aviso::Fallo`.
+    pub fn seguir_canal(&self, cuenta: &str, chat: &str) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let (cuenta, chat) = (cuenta.to_string(), chat.to_string());
+        runtime.spawn(async move {
+            let params = JoinChatParams { chat_id: chat.clone() };
+            let hecho = async {
+                let viva = interno.cuenta(&cuenta)?;
+                let valor = viva.cuenta.llamar(methods::JOIN_CHAT, json!(params)).await?;
+                let resumen: ChatSummary = serde_json::from_value(valor).map_err(ModuloError::from)?;
+                viva.almacen().guardar_chats(&[ChatSummary { not_joined: false, ..resumen }])?;
+                Ok::<_, NucleoError>(())
+            };
+            match hecho.await {
+                Ok(()) => (interno.avisar)(Aviso::Chats { cuenta }),
+                Err(e) => {
+                    let error = format!("No se pudo seguir el canal: {e}");
                     (interno.avisar)(Aviso::Fallo { cuenta, chat, error });
                 }
             }

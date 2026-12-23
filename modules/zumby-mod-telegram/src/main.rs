@@ -32,7 +32,8 @@ use zumby_protocol::{
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 use zumby_protocol::{
-    LeaveChatParams, MessageViews, MessageViewsEvent, SetChatOpenParams, SetMutedParams, ViewMessagesParams,
+    FoundChannel, JoinChatParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchChannelsParams,
+    SetChatOpenParams, SetMutedParams, ViewMessagesParams,
 };
 
 /// Chats que se cargan de la lista principal (los más recientes).
@@ -388,6 +389,25 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
             silenciar(m, id_numerico(&p.chat_id)?, p.muted).await?;
             Ok(Value::Null)
         }
+        methods::SEARCH_CHANNELS => {
+            let p: SearchChannelsParams = parametros(params)?;
+            Ok(json!(buscar_canales(m, &p.query).await?))
+        }
+        methods::JOIN_CHAT => {
+            let p: JoinChatParams = parametros(params)?;
+            let chat = id_numerico(&p.chat_id)?;
+            if let Err(e) = functions::join_chat(chat, m.cliente()).await {
+                return Err(if e.message.contains("INVITE_REQUEST_SENT") {
+                    RpcError::new(1000, "has pedido entrar; falta que un administrador te acepte")
+                } else {
+                    error_td(e)
+                });
+            }
+            m.barrera().await;
+            let estado = m.estado();
+            let c = estado.chats.get(&chat).ok_or_else(|| RpcError::new(1000, "Telegram no ha dado el canal"))?;
+            Ok(json!(resumen(chat, c, &estado.silencio_ambito)))
+        }
         methods::LEAVE_CHAT => {
             let p: LeaveChatParams = parametros(params)?;
             functions::leave_chat(id_numerico(&p.chat_id)?, m.cliente()).await.map_err(error_td)?;
@@ -521,6 +541,70 @@ async fn lista_chats(m: &Arc<Modulo>) -> Result<Vec<ChatSummary>, RpcError> {
     Ok(lista)
 }
 
+/// Lo que se busca si es un enlace (`https://t.me/rustaldia/12`) o un `@usuario`: el usuario. Sirve
+/// también una palabra que podría serlo.
+fn usuario_de(consulta: &str) -> Option<&str> {
+    let sin_web = consulta.trim_start_matches("https://").trim_start_matches("http://");
+    let enlace = ["t.me/", "telegram.me/"].iter().find_map(|w| sin_web.strip_prefix(w));
+    let resto = enlace.map_or(consulta, |e| e.strip_prefix("s/").unwrap_or(e));
+    let usuario = resto.trim_start_matches('@');
+    let usuario = if enlace.is_some() { usuario.split(['/', '?']).next().unwrap_or_default() } else { usuario };
+    let vale = usuario.len() >= 4 && usuario.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    vale.then_some(usuario)
+}
+
+/// Canales públicos que se llaman así o, sin texto, los que recomienda Telegram.
+async fn buscar_canales(m: &Arc<Modulo>, consulta: &str) -> Result<Vec<FoundChannel>, RpcError> {
+    let consulta = consulta.trim();
+    let mut ids: Vec<i64> = Vec::new();
+    if consulta.is_empty() {
+        let enums::Chats::Chats(c) = functions::get_recommended_chats(m.cliente()).await.map_err(error_td)?;
+        ids = c.chat_ids;
+    } else {
+        let usuario = usuario_de(consulta);
+        // El que se llama exactamente así, el primero. Si no hay ninguno, da un error: no importa.
+        if let Some(u) = usuario
+            && let Ok(enums::Chat::Chat(c)) = functions::search_public_chat(u.into(), m.cliente()).await
+        {
+            ids.push(c.id);
+        }
+        let texto = usuario.unwrap_or(consulta).to_string();
+        let enums::Chats::Chats(c) = functions::search_public_chats(texto, m.cliente()).await.map_err(error_td)?;
+        for id in c.chat_ids {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    // Los chats llegan como actualizaciones, antes que la respuesta: se espera a procesarlas.
+    m.barrera().await;
+    let mut canales = Vec::new();
+    for id in ids {
+        // Solo canales: ni grupos, ni bots, ni personas.
+        let supergrupo = {
+            let estado = m.estado();
+            estado.chats.get(&id).filter(|c| c.tipo == ChatKind::Channel).and_then(|c| c.grupo).map(|g| g.1)
+        };
+        let Some(supergrupo) = supergrupo else { continue };
+        let Ok(enums::Supergroup::Supergroup(s)) = functions::get_supergroup(supergrupo, m.cliente()).await else {
+            continue;
+        };
+        let estado = m.estado();
+        let Some(c) = estado.chats.get(&id) else { continue };
+        let mut chat = resumen(id, c, &estado.silencio_ambito);
+        chat.not_joined = matches!(s.status, enums::ChatMemberStatus::Left | enums::ChatMemberStatus::Banned(_));
+        chat.members = chat.members.or(u32::try_from(s.member_count).ok().filter(|n| *n > 0));
+        let marcas = s.verification_status.as_ref();
+        canales.push(FoundChannel {
+            chat,
+            username: s.usernames.and_then(|n| n.active_usernames.into_iter().next()),
+            verified: marcas.is_some_and(|v| v.is_verified),
+            suspicious: marcas.is_some_and(|v| v.is_scam || v.is_fake),
+        });
+    }
+    Ok(canales)
+}
+
 /// Eventos de presencia de los chats individuales de la lista principal que cumplen `filtro`
 /// (sin el propio: «Mensajes guardados»).
 fn presencias_de(estado: &Estado, filtro: impl Fn(i64, &Chat) -> bool) -> Vec<PresenceEvent> {
@@ -577,6 +661,7 @@ fn resumen(id: i64, c: &Chat, ambitos: &[bool; 3]) -> ChatSummary {
         members: c.miembros,
         // Canales en los que no eres administrador y grupos en los que no te dejan escribir.
         read_only: c.grupo.is_some() && !c.puede_grupo.unwrap_or(c.permiso_basico),
+        not_joined: false,
     }
 }
 
@@ -1563,6 +1648,22 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usuario_de_lo_que_se_busca() {
+        for t in [
+            "rustaldia",
+            "@rustaldia",
+            "https://t.me/rustaldia",
+            "t.me/s/rustaldia/12?x=1",
+            "http://telegram.me/rustaldia/",
+        ] {
+            assert_eq!(usuario_de(t), Some("rustaldia"), "{t}");
+        }
+        for t in ["rust al día", "abc", "https://t.me/+AbCdEf", "cocina fácil", "https://ejemplo.dev/rust"] {
+            assert_eq!(usuario_de(t), None, "{t}");
+        }
+    }
 
     #[test]
     fn base64_y_hex() {

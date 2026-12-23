@@ -146,7 +146,7 @@ component Pestana inherits Rectangle {
     }
 }
 
-component FichaFiltro inherits Rectangle {
+export component FichaFiltro inherits Rectangle {
     in property <string> texto;
     in property <bool> activa;
     callback clicked();
@@ -171,8 +171,43 @@ component FichaFiltro inherits Rectangle {
     }
 }
 
+// Debajo de los canales: buscar otros en el servicio (con lo que se haya escrito en el buscador).
+export component BotonDescubrir inherits Rectangle {
+    in property <string> busqueda;
+    callback clicked();
+    height: 56px;
+    Rectangle {
+        x: 12px;
+        width: parent.width - 24px;
+        height: 32px;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: #9fbbe0;
+        background: zona.has-hover ? #eef5fd : #ffffff;
+        Text {
+            width: parent.width - 16px;
+            text: root.busqueda != "" ? "Buscar «" + root.busqueda + "» en otros canales" : "Descubrir canales";
+            color: #1f4f8a;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+
+        zona := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.clicked();
+            }
+        }
+    }
+}
+
 // Cuadro de texto con el aspecto de los mockups (sin el estilo del sistema).
-component Entrada inherits Rectangle {
+export component Entrada inherits Rectangle {
+    public function enfocar() {
+        entrada.focus();
+    }
     in property <string> aviso;
     in-out property <string> texto <=> entrada.text;
     in property <length> tamano-letra: 12px;
@@ -254,6 +289,8 @@ export component MainWindow inherits Window {
     callback modo-lite();
     // Pulsar un módulo de la barra de abajo (p. ej. una cuenta sin vincular).
     callback modulo(string);
+    // Buscar canales en el servicio.
+    callback descubrir(string);
 
     init => {
         Palette.color-scheme = ColorScheme.light;
@@ -740,6 +777,13 @@ export component MainWindow inherits Window {
                             }
                         }
                     }
+                }
+            }
+
+            if root.pestana == 2: BotonDescubrir {
+                busqueda: buscador.texto;
+                clicked => {
+                    root.descubrir(buscador.texto);
                 }
             }
 

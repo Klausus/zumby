@@ -39,7 +39,10 @@ use zumby_protocol::{
 };
 use zumby_protocol::{ChatKind, DeleteParams, EditParams, MessageActions, MessageDeletedEvent, MessageRef};
 use zumby_protocol::{EntityKind, MessageEditedEvent, MessageReactionsEvent, ReactParams, Reaction, TextEntity};
-use zumby_protocol::{LeaveChatParams, MessageViews, MessageViewsEvent, SetMutedParams, ViewMessagesParams};
+use zumby_protocol::{
+    JoinChatParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchChannelsParams, SetMutedParams,
+    ViewMessagesParams,
+};
 
 /// La salida es compartida: responden el bucle principal y los hilos que simulan al contacto.
 #[derive(Clone)]
@@ -447,12 +450,21 @@ fn atender(
             }
             Ok(Value::Null)
         }
+        methods::SEARCH_CHANNELS => {
+            let p: SearchChannelsParams = parametros(params)?;
+            Ok(json!(datos::buscar_canales(&p.query)))
+        }
+        methods::JOIN_CHAT => {
+            let p: JoinChatParams = parametros(params)?;
+            let chat = datos::seguir(&p.chat_id).ok_or_else(|| RpcError::new(1000, "no es un canal"))?;
+            Ok(json!(chat))
+        }
         methods::LEAVE_CHAT => {
             let p: LeaveChatParams = parametros(params)?;
             if datos::tipo(&p.chat_id) != Some(ChatKind::Channel) {
                 return Err(RpcError::new(1000, "solo se puede dejar de seguir el canal"));
             }
-            datos::DEJADOS.lock().unwrap().push(p.chat_id);
+            datos::dejar(p.chat_id);
             Ok(Value::Null)
         }
         methods::SET_CHAT_OPEN | methods::LOGOUT | methods::MARK_READ | methods::SET_TYPING => Ok(Value::Null),

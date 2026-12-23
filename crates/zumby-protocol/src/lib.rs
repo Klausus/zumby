@@ -36,6 +36,11 @@ pub mod methods {
     pub const SET_MUTED: &str = "set_muted";
     /// Deja de seguir un canal o sale de un grupo (`LeaveChatParams`).
     pub const LEAVE_CHAT: &str = "leave_chat";
+    /// Busca canales públicos (`SearchChannelsParams`); sin texto, los que recomienda el servicio.
+    /// Contesta con una lista de [`FoundChannel`](crate::FoundChannel).
+    pub const SEARCH_CHANNELS: &str = "search_channels";
+    /// Sigue un canal (`JoinChatParams`). Contesta con su `ChatSummary`.
+    pub const JOIN_CHAT: &str = "join_chat";
     /// Pone o quita una reacción tuya (`ReactParams`). Los cambios llegan con `message_reactions`.
     pub const REACT: &str = "react";
     /// Pulsa un botón de un bot (`PressButtonParams`). Contesta con `PressButtonResult` cuando
@@ -269,6 +274,9 @@ pub struct ChatSummary {
     /// escribir a los miembros. La interfaz quita el cuadro de escribir.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// Un canal que se está viendo sin seguirlo: no sale en la lista de chats.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_joined: bool,
 }
 
 /// Cifrado de un chat (CLAUDE.md §5: se muestra en el pie de la conversación).
@@ -840,6 +848,35 @@ pub struct MessageViewsEvent {
 pub struct SetMutedParams {
     pub chat_id: String,
     pub muted: bool,
+}
+
+/// Parámetros de `search_channels`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchChannelsParams {
+    /// Un nombre, un `@usuario` o el enlace del canal. Vacío: los recomendados.
+    #[serde(default)]
+    pub query: String,
+}
+
+/// Un canal encontrado con `search_channels`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoundChannel {
+    /// `not_joined`, si no se sigue.
+    pub chat: ChatSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// El servicio ha comprobado que es quien dice ser.
+    #[serde(default)]
+    pub verified: bool,
+    /// El servicio lo marca como estafa o imitación.
+    #[serde(default)]
+    pub suspicious: bool,
+}
+
+/// Parámetros de `join_chat`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinChatParams {
+    pub chat_id: String,
 }
 
 /// Parámetros de `leave_chat`.

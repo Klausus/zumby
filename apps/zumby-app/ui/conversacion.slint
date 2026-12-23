@@ -1608,6 +1608,10 @@ export component VentanaConversacion inherits Window {
     // servicio; `canal-con-enlace`, tiene uno público para compartirlo.
     in property <bool> canal;
     in property <bool> silenciado;
+    // Se está viendo sin seguirlo (desde «Descubrir canales»).
+    in property <bool> sin-seguir;
+    callback seguir-canal();
+    callback descubrir(string);
     in property <bool> canal-con-enlace;
     in-out property <bool> dejando-canal;
     property <bool> con-columna: !root.lite && !root.canal;
@@ -1837,6 +1841,9 @@ export component VentanaConversacion inherits Window {
                 ajustes => {
                     root.ajustes();
                 }
+                descubrir(t) => {
+                    root.descubrir(t);
+                }
             }
             if root.lite: Rectangle {
                 width: 1px;
@@ -1965,7 +1972,16 @@ export component VentanaConversacion inherits Window {
                             }
                         }
                     }
-                    if root.canal: VerticalLayout {
+                    if root.canal && root.sin-seguir: VerticalLayout {
+                        alignment: center;
+                        BotonPrincipal {
+                            texto: "Seguir";
+                            clicked => {
+                                root.seguir-canal();
+                            }
+                        }
+                    }
+                    if root.canal && !root.sin-seguir: VerticalLayout {
                         alignment: center;
                         BotonBarra {
                             texto: root.silenciado ? "Silenciado" : "Silenciar";
@@ -1979,7 +1995,7 @@ export component VentanaConversacion inherits Window {
                         }
                     }
                     // Quien lo administra no puede dejarlo sin más.
-                    if root.canal && root.solo-lectura: VerticalLayout {
+                    if root.canal && root.solo-lectura && !root.sin-seguir: VerticalLayout {
                         alignment: center;
                         BotonSecundario {
                             texto: "Siguiendo";

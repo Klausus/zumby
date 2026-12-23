@@ -116,6 +116,10 @@ impl Lite {
             let con = con.clone();
             move || con(&|_, app| app.abrir_ajustes(None))
         });
+        v.on_descubrir({
+            let con = con.clone();
+            move |texto| con(&|_, app| crate::descubrir::abrir(app, &texto))
+        });
         v.on_modulo({
             let con = con.clone();
             move |cuenta| con(&|_, app| app.pulsar_modulo(&cuenta))
@@ -525,6 +529,7 @@ mod tests {
             muted: false,
             members: None,
             read_only: false,
+            not_joined: false,
         };
         ("fake-1".into(), c)
     }

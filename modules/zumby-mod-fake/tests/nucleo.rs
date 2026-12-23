@@ -526,6 +526,63 @@ fn bot_con_botones_y_teclado() {
 }
 
 #[test]
+fn descubrir_ver_y_seguir_un_canal() {
+    let datos = carpeta("descubrir");
+    let clave = Clave::generar().unwrap();
+    let arrancar = || {
+        let (tx, rx) = mpsc::channel();
+        let nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&[])], move |a| {
+            let _ = tx.send(a);
+        })
+        .unwrap();
+        esperar(&rx, |a| matches!(a, Aviso::Estado { estado: EstadoCuenta::Conectada { .. }, .. }));
+        (nucleo, rx)
+    };
+    let (nucleo, rx) = arrancar();
+    let buscar = |texto: &str, turno| {
+        nucleo.buscar_canales("fake-1", texto, turno);
+        match esperar(&rx, |a| matches!(a, Aviso::Canales { turno: t, .. } if *t == turno)) {
+            Aviso::Canales { resultados, .. } => resultados.unwrap(),
+            _ => unreachable!(),
+        }
+    };
+    assert_eq!(buscar("", 1).len(), 4);
+    let encontrados = buscar("@rustal", 2);
+    assert_eq!((encontrados.len(), encontrados[0].username.as_deref()), (1, Some("rustaldia")));
+    let canal = encontrados[0].chat.clone();
+    assert!(canal.not_joined && encontrados[0].verified);
+
+    // Verlo sin seguirlo: tiene mensajes, pero no sale en la lista.
+    let en_lista = |n: &Nucleo| n.chats().unwrap().iter().any(|(_, c)| c.id == canal.id);
+    nucleo.ver_canal("fake-1", &canal).unwrap();
+    nucleo.ponerse_al_dia("fake-1", &canal.id);
+    esperar(&rx, |a| matches!(a, Aviso::AlDia { chat, nuevos, .. } if *chat == canal.id && *nuevos > 0));
+    assert!(!en_lista(&nucleo));
+    assert!(!nucleo.historial("fake-1", &canal.id, None, 10).unwrap().is_empty());
+
+    // Al volver a arrancar no queda nada suyo.
+    drop(nucleo);
+    let (nucleo, rx) = arrancar();
+    assert!(nucleo.chat("fake-1", &canal.id).unwrap().is_none());
+
+    nucleo.ver_canal("fake-1", &canal).unwrap();
+    nucleo.seguir_canal("fake-1", &canal.id);
+    let limite = Instant::now() + Duration::from_secs(5);
+    while !en_lista(&nucleo) && Instant::now() < limite {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(en_lista(&nucleo));
+    // Verlo otra vez no lo saca de la lista.
+    nucleo.ver_canal("fake-1", &canal).unwrap();
+    assert!(en_lista(&nucleo));
+    nucleo.seguir_canal("fake-1", "1");
+    esperar(&rx, |a| matches!(a, Aviso::Fallo { chat, .. } if chat == "1"));
+
+    drop(nucleo);
+    let _ = std::fs::remove_dir_all(datos);
+}
+
+#[test]
 fn canal_vistas_silenciar_y_dejar() {
     let datos = carpeta("canal");
     let (tx, rx) = mpsc::channel();

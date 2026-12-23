@@ -342,6 +342,7 @@ mod tests {
             muted: false,
             members: None,
             read_only: false,
+            not_joined: false,
         }
     }
 

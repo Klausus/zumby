@@ -1,0 +1,232 @@
+// «Descubrir canales»: buscar canales públicos en el servicio, verlos sin seguirlos y seguirlos.
+import { ListView } from "std-widgets.slint";
+import { BarraTitulo, BotonSecundario, Estilo, MarcoVentana } from "comunes.slint";
+import { Entrada, FichaFiltro, FiltroCuenta } from "principal.slint";
+
+export struct CanalEncontrado {
+    id: string,
+    titulo: string,
+    // «@rustaldia · 12,4 mil seguidores».
+    detalle: string,
+    iniciales: string,
+    fondo: color,
+    tinta: color,
+    siguiendo: bool,
+    // El servicio dice que es el de verdad, o que es una estafa o una imitación.
+    verificado: bool,
+    sospechoso: bool,
+}
+
+export component VentanaDescubrir inherits Window {
+    title: "Zumby · Descubrir canales";
+    no-frame: true;
+    background: transparent;
+    preferred-width: 440px;
+    preferred-height: 560px;
+    min-width: 360px;
+    min-height: 320px;
+    default-font-family: Estilo.fuente;
+    default-font-size: 13px;
+
+    in-out property <string> consulta;
+    in property <[FiltroCuenta]> cuentas;
+    in property <[CanalEncontrado]> canales;
+    // Lo que se ve es lo que recomienda el servicio (sin buscar nada).
+    in property <bool> recomendados;
+    // «Buscando…», «No hay ningún canal…».
+    in property <string> estado;
+    in property <string> error;
+
+    callback arrastrar();
+    callback minimizar();
+    callback cerrar();
+    callback buscar(string);
+    callback filtrar(string);
+    callback ver(string);
+    callback seguir(string);
+
+    public function enfocar() {
+        buscador.enfocar();
+    }
+
+    MarcoVentana {
+        FocusScope {
+            key-pressed(evento) => {
+                if (evento.text == Key.Escape) {
+                    root.cerrar();
+                    return accept;
+                }
+                reject
+            }
+            VerticalLayout {
+                padding: 1px;
+                BarraTitulo {
+                    titulo: "Descubrir canales";
+                    arrastrar => {
+                        root.arrastrar();
+                    }
+                    minimizado => {
+                        root.minimizar();
+                    }
+                    cerrado => {
+                        root.cerrar();
+                    }
+                }
+
+                VerticalLayout {
+                    vertical-stretch: 0;
+                    alignment: start;
+                    padding: 12px;
+                    spacing: 8px;
+                    Rectangle {
+                        height: 32px;
+                        border-radius: 4px;
+                        border-width: 1px;
+                        border-color: buscador.enfocada ? Estilo.acento : Estilo.borde-control;
+                        background: #ffffff;
+                        buscador := Entrada {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            aviso: "Nombre, @nombre o enlace del canal";
+                            texto <=> root.consulta;
+                            editado(t) => {
+                                root.buscar(t);
+                            }
+                        }
+                    }
+
+                    if root.cuentas.length > 1: HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        for c in root.cuentas: FichaFiltro {
+                            texto: c.texto;
+                            activa: c.activo;
+                            clicked => {
+                                root.filtrar(c.id);
+                            }
+                        }
+                    }
+
+                    if root.error != "": Text {
+                        text: root.error;
+                        color: #a42a25;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+
+                    if root.recomendados: Text {
+                        text: "Recomendados para ti";
+                        color: Estilo.cabecera-grupo;
+                        font-size: 12px;
+                        font-weight: 600;
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: #e1e9f3;
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    if root.canales.length == 0 || root.estado != "": Text {
+                        x: 24px;
+                        y: root.canales.length == 0 ? (parent.height - self.height) / 2 : parent.height - self.height - 12px;
+                        width: parent.width - 48px;
+                        text: root.estado;
+                        color: Estilo.secundario-2;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    ListView {
+                        for c in root.canales: Rectangle {
+                            height: 56px;
+                            background: zona.has-hover ? #eef5fd : transparent;
+                            zona := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.ver(c.id);
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 14px;
+                                spacing: 10px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 38px;
+                                        height: 38px;
+                                        border-radius: 19px;
+                                        background: c.fondo;
+                                        Text {
+                                            text: c.iniciales;
+                                            color: c.tinta;
+                                            font-weight: 600;
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    HorizontalLayout {
+                                        spacing: 5px;
+                                        Text {
+                                            text: c.titulo;
+                                            color: Estilo.texto;
+                                            font-weight: 600;
+                                            max-width: self.preferred-width;
+                                            overflow: elide;
+                                        }
+
+                                        if c.verificado: Text {
+                                            text: "✓ Verificado";
+                                            color: Estilo.acento;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                        }
+                                        if c.sospechoso: Text {
+                                            text: "Posible estafa";
+                                            color: #a42a25;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                        Rectangle { }
+                                    }
+
+                                    Text {
+                                        text: c.detalle;
+                                        color: Estilo.secundario;
+                                        font-size: 12px;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    if c.siguiendo: Text {
+                                        text: "Siguiendo";
+                                        color: #2a7a37;
+                                        font-size: 12px;
+                                    }
+                                    if !c.siguiendo: BotonSecundario {
+                                        texto: "Seguir";
+                                        clicked => {
+                                            root.seguir(c.id);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

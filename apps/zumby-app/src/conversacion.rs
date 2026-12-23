@@ -1151,6 +1151,7 @@ impl Conversacion {
     pub fn poner_permisos(&self, chat: &ChatSummary) {
         // TODO(i18n): con Fluent (§9).
         let aviso = match chat.kind {
+            ChatKind::Channel if chat.not_joined => "Estás viendo este canal sin seguirlo.",
             ChatKind::Channel => "Solo los administradores pueden publicar. Puedes reaccionar.",
             _ => "Solo los administradores pueden escribir en este grupo.",
         };
@@ -1165,6 +1166,7 @@ impl Conversacion {
         v.set_aviso_solo_lectura(aviso.into());
         v.set_solo_lectura(chat.read_only);
         v.set_silenciado(chat.muted);
+        v.set_sin_seguir(chat.not_joined);
     }
 
     /// Cambia la presencia del contacto (por `Aviso::Presencia`).

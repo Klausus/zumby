@@ -4,7 +4,7 @@
 
 import { ListView, LineEdit } from "std-widgets.slint";
 import { Avatar, Estilo, Etiqueta, IconoGrupo, IconoBot, Punto } from "comunes.slint";
-import { EstadoModulo } from "principal.slint";
+import { EstadoModulo, BotonDescubrir } from "principal.slint";
 
 export struct FilaLite {
     cuenta: string,
@@ -75,6 +75,7 @@ export component PanelLite inherits Rectangle {
     callback elegir(string, string);
     callback modo-clasico();
     callback ajustes();
+    callback descubrir(string);
     width: 310px;
     background: #fbfdff;
 
@@ -272,6 +273,13 @@ export component PanelLite inherits Rectangle {
                         root.elegir(c.cuenta, c.id);
                     }
                 }
+            }
+        }
+
+        BotonDescubrir {
+            busqueda: root.busqueda;
+            clicked => {
+                root.descubrir(root.busqueda);
             }
         }
     }

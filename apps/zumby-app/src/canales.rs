@@ -88,6 +88,10 @@ impl Conversacion {
             let con = con.clone();
             move |silenciar| con(&|c, app| app.nucleo.silenciar(&c.cuenta, &c.chat, silenciar))
         });
+        v.on_seguir_canal({
+            let con = con.clone();
+            move || con(&|c, app| app.nucleo.seguir_canal(&c.cuenta, &c.chat))
+        });
         v.on_compartir_canal({
             let con = con.clone();
             move || con(&|c, _| c.compartir_canal())
