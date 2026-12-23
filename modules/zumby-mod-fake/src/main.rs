@@ -39,6 +39,7 @@ use zumby_protocol::{
 };
 use zumby_protocol::{ChatKind, DeleteParams, EditParams, MessageActions, MessageDeletedEvent, MessageRef};
 use zumby_protocol::{EntityKind, MessageEditedEvent, MessageReactionsEvent, ReactParams, Reaction, TextEntity};
+use zumby_protocol::{LeaveChatParams, MessageViews, MessageViewsEvent, SetMutedParams, ViewMessagesParams};
 
 /// La salida es compartida: responden el bucle principal y los hilos que simulan al contacto.
 #[derive(Clone)]
@@ -418,7 +419,43 @@ fn atender(
             despues.push((events::MESSAGE_DELETED, json!(evento)));
             Ok(json!({}))
         }
-        methods::LOGOUT | methods::MARK_READ | methods::SET_TYPING => Ok(Value::Null),
+        methods::VIEW_MESSAGES => {
+            let p: ViewMessagesParams = parametros(params)?;
+            let vista = |id: &String| {
+                datos::vistas(&p.chat_id, id).map(|v| MessageViews { message_id: id.clone(), views: v + 1 })
+            };
+            let vistas: Vec<MessageViews> = p.message_ids.iter().filter_map(vista).collect();
+            // Y alguien más la ve justo después.
+            if let Some(v) = vistas.last() {
+                let e = MessageViewsEvent {
+                    chat_id: p.chat_id.clone(),
+                    message_id: v.message_id.clone(),
+                    views: v.views + 5,
+                };
+                despues.push((events::MESSAGE_VIEWS, json!(e)));
+            }
+            Ok(json!(vistas))
+        }
+        methods::SET_MUTED => {
+            let p: SetMutedParams = parametros(params)?;
+            datos::SILENCIADOS.lock().unwrap().retain(|c| *c != p.chat_id);
+            if p.muted {
+                datos::SILENCIADOS.lock().unwrap().push(p.chat_id.clone());
+            }
+            if let Some(c) = datos::chats().into_iter().find(|c| c.id == p.chat_id) {
+                despues.push((events::CHAT_UPDATED, json!(c)));
+            }
+            Ok(Value::Null)
+        }
+        methods::LEAVE_CHAT => {
+            let p: LeaveChatParams = parametros(params)?;
+            if datos::tipo(&p.chat_id) != Some(ChatKind::Channel) {
+                return Err(RpcError::new(1000, "solo se puede dejar de seguir el canal"));
+            }
+            datos::DEJADOS.lock().unwrap().push(p.chat_id);
+            Ok(Value::Null)
+        }
+        methods::SET_CHAT_OPEN | methods::LOGOUT | methods::MARK_READ | methods::SET_TYPING => Ok(Value::Null),
         methods::LIST_CHATS => {
             for p in datos::presencias() {
                 despues.push((events::PRESENCE, json!(p)));
@@ -541,6 +578,7 @@ fn mensaje_nuevo(chat: &str, autor: Option<(&str, &str)>, content: MessageConten
         forwarded: false,
         status: autor.is_none().then_some(MessageStatus::Sent),
         reactions: Vec::new(),
+        views: None,
         buttons: Vec::new(),
         content,
     };

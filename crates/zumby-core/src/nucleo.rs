@@ -28,6 +28,9 @@ use zumby_protocol::{
     SendTextParams, TypingEvent, events, methods,
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
+use zumby_protocol::{
+    LeaveChatParams, MessageViews, MessageViewsEvent, SetChatOpenParams, SetMutedParams, ViewMessagesParams,
+};
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
 use crate::clave::Clave;
@@ -107,6 +110,17 @@ pub enum Aviso {
         cuenta: String,
         chat: String,
         id: String,
+    },
+    /// Han cambiado las visualizaciones de publicaciones de un canal (ya guardadas).
+    Vistas {
+        cuenta: String,
+        chat: String,
+        vistas: Vec<(String, u32)>,
+    },
+    /// El chat ya no está: se ha dejado de seguir el canal ([`Nucleo::dejar_chat`]).
+    ChatQuitado {
+        cuenta: String,
+        chat: String,
     },
     /// Lo que contesta un bot al pulsar un botón suyo ([`Nucleo::pulsar_boton`]).
     Boton {
@@ -271,6 +285,9 @@ struct Interno {
     eventos: mpsc::UnboundedSender<Evento>,
     /// Descargas en curso (cuenta, fichero): no se pide dos veces lo mismo.
     descargando: Mutex<std::collections::HashSet<(String, String)>>,
+    /// Chats abiertos (cuenta, chat) y en cuántas ventanas: al pasar de pestaña a ventana hay un
+    /// momento con dos.
+    abiertos: Mutex<HashMap<(String, String), u32>>,
 }
 
 impl Interno {
@@ -340,6 +357,7 @@ impl Nucleo {
             .build()?;
         let (tx, rx) = mpsc::unbounded_channel();
         let interno = Arc::new(Interno {
+            abiertos: Mutex::default(),
             cuentas: RwLock::new(HashMap::new()),
             avisar: Arc::new(avisar),
             carpeta: carpeta.to_path_buf(),
@@ -538,6 +556,90 @@ impl Nucleo {
         self.en_segundo_plano(cuenta, async move {
             interno.cuenta(&id)?.cuenta.llamar(methods::MARK_READ, json!(params)).await?;
             Ok(())
+        });
+    }
+
+    /// El usuario ha abierto o cerrado la conversación: el módulo lo sabe (y se le repite si se
+    /// reinicia), porque algunos servicios solo mandan todas las novedades de los chats abiertos.
+    pub fn chat_abierto(&self, cuenta: &str, chat: &str, abierto: bool) {
+        {
+            let mut abiertos = self.interno.abiertos.lock().unwrap_or_else(|e| e.into_inner());
+            let clave = (cuenta.to_string(), chat.to_string());
+            let cuantas = abiertos.entry(clave.clone()).or_default();
+            *cuantas = if abierto { *cuantas + 1 } else { cuantas.saturating_sub(1) };
+            let cambia = *cuantas == u32::from(abierto);
+            if *cuantas == 0 {
+                abiertos.remove(&clave);
+            }
+            if !cambia {
+                return;
+            }
+        }
+        let (Some(runtime), Ok(viva)) = (&self.runtime, self.interno.cuenta(cuenta)) else { return };
+        let params = SetChatOpenParams { chat_id: chat.into(), open: abierto };
+        // Si falla (sin conexión), se repite al sincronizar.
+        runtime.spawn(async move {
+            let _ = viva.cuenta.llamar(methods::SET_CHAT_OPEN, json!(params)).await;
+        });
+    }
+
+    /// Se están viendo estas publicaciones de un canal: cuentan como vistas, y llegan las
+    /// visualizaciones que tienen (`Aviso::Vistas`).
+    pub fn ver_mensajes(&self, cuenta: &str, chat: &str, ids: Vec<String>) {
+        let (Some(runtime), Ok(viva)) = (&self.runtime, self.interno.cuenta(cuenta)) else { return };
+        let interno = self.interno.clone();
+        let (cuenta, chat) = (cuenta.to_string(), chat.to_string());
+        let params = ViewMessagesParams { chat_id: chat.clone(), message_ids: ids };
+        runtime.spawn(async move {
+            // Sin conexión no pasa nada: se quedan las que había guardadas.
+            let Ok(valor) = viva.cuenta.llamar(methods::VIEW_MESSAGES, json!(params)).await else { return };
+            let vistas: Vec<MessageViews> = serde_json::from_value(valor).unwrap_or_default();
+            poner_vistas(&interno, &cuenta, &viva, chat, vistas);
+        });
+    }
+
+    /// Silencia un chat en el servicio, o deja de silenciarlo. El cambio llega con `Aviso::Chats`.
+    pub fn silenciar(&self, cuenta: &str, chat: &str, silenciado: bool) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let (cuenta, chat) = (cuenta.to_string(), chat.to_string());
+        runtime.spawn(async move {
+            let params = SetMutedParams { chat_id: chat.clone(), muted: silenciado };
+            let hecho = async {
+                interno.cuenta(&cuenta)?.cuenta.llamar(methods::SET_MUTED, json!(params)).await?;
+                Ok::<_, NucleoError>(())
+            };
+            if let Err(e) = hecho.await {
+                // TODO(i18n): con Fluent (§9).
+                (interno.avisar)(Aviso::Fallo { cuenta, chat, error: format!("No se pudo cambiar: {e}") });
+            }
+        });
+    }
+
+    /// Deja de seguir un canal (o sale de un grupo): se quita también de aquí, con lo guardado, y
+    /// llega `Aviso::ChatQuitado`. Si falla, `Aviso::Fallo` y todo se queda como estaba.
+    pub fn dejar_chat(&self, cuenta: &str, chat: &str) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let (cuenta, chat) = (cuenta.to_string(), chat.to_string());
+        runtime.spawn(async move {
+            let params = LeaveChatParams { chat_id: chat.clone() };
+            let hecho = async {
+                let viva = interno.cuenta(&cuenta)?;
+                viva.cuenta.llamar(methods::LEAVE_CHAT, json!(params)).await?;
+                viva.almacen().quitar_chat(&chat)?;
+                Ok::<_, NucleoError>(())
+            };
+            match hecho.await {
+                Ok(()) => {
+                    (interno.avisar)(Aviso::ChatQuitado { cuenta: cuenta.clone(), chat });
+                    (interno.avisar)(Aviso::Chats { cuenta });
+                }
+                Err(e) => {
+                    let error = format!("No se pudo dejar de seguir: {e}");
+                    (interno.avisar)(Aviso::Fallo { cuenta, chat, error });
+                }
+            }
         });
     }
 
@@ -962,6 +1064,11 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
                 (interno.avisar)(Aviso::Reacciones { cuenta: cuenta.into(), chat: e.chat_id, id: e.message_id });
             }
         }
+        events::MESSAGE_VIEWS => {
+            let e: MessageViewsEvent = serde_json::from_value(params).map_err(json)?;
+            let vistas = vec![MessageViews { message_id: e.message_id, views: e.views }];
+            poner_vistas(interno, cuenta, &viva, e.chat_id, vistas);
+        }
         events::CHAT_KEYBOARD => {
             let evento: ChatKeyboardEvent = serde_json::from_value(params).map_err(json)?;
             (interno.avisar)(Aviso::Teclado { cuenta: cuenta.into(), evento });
@@ -1000,6 +1107,20 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
         otro => eprintln!("[nucleo] {cuenta}: evento sin atender: {otro}"),
     }
     Ok(())
+}
+
+/// Guarda las visualizaciones que cambian y avisa de ellas.
+fn poner_vistas(interno: &Interno, cuenta: &str, viva: &CuentaViva, chat: String, vistas: Vec<MessageViews>) {
+    let almacen = viva.almacen();
+    let cambian: Vec<(String, u32)> = vistas
+        .into_iter()
+        .filter(|v| almacen.poner_vistas(&chat, &v.message_id, v.views).unwrap_or(false))
+        .map(|v| (v.message_id, v.views))
+        .collect();
+    drop(almacen);
+    if !cambian.is_empty() {
+        (interno.avisar)(Aviso::Vistas { cuenta: cuenta.into(), chat, vistas: cambian });
+    }
 }
 
 /// Guarda un mensaje y avisa. Si es nuevo y recibido, suma un no leído al chat.
@@ -1123,6 +1244,15 @@ async fn sincronizar(interno: Arc<Interno>, cuenta: String) {
         let chats: Vec<ChatSummary> = serde_json::from_value(valor).map_err(ModuloError::from)?;
         viva.almacen().guardar_chats(&chats)?;
         (interno.avisar)(Aviso::Chats { cuenta: cuenta.clone() });
+
+        // Los que ya están abiertos (el módulo acaba de arrancar y no lo sabe).
+        let abiertos: Vec<String> = {
+            let abiertos = interno.abiertos.lock().unwrap_or_else(|e| e.into_inner());
+            abiertos.keys().filter(|(c, _)| *c == cuenta).map(|(_, chat)| chat.clone()).collect()
+        };
+        for chat_id in abiertos {
+            let _ = viva.cuenta.llamar(methods::SET_CHAT_OPEN, json!(SetChatOpenParams { chat_id, open: true })).await;
+        }
 
         // Los chats más recientes, al día (los demás, al abrirlos).
         for chat in chats.iter().take(CHATS_CON_HISTORIAL) {

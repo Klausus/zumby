@@ -295,6 +295,13 @@ impl Lite {
         self.refrescar_lista(app);
     }
 
+    /// Cierra la pestaña de un chat, si la hay, y pasa a la de al lado.
+    pub fn cerrar_chat(&self, app: &Rc<App>, cuenta: &str, chat: &str) {
+        if let Some(i) = self.indice(cuenta, chat) {
+            self.cerrar_pestana(app, i);
+        }
+    }
+
     /// Quita la pestaña de un chat, si la hay (p. ej. al cerrar la sesión de su cuenta).
     pub fn quitar(&self, app: &App, cuenta: &str, chat: &str) {
         let Some(i) = self.indice(cuenta, chat) else { return };

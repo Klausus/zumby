@@ -352,6 +352,7 @@ mod tests {
             forwarded: false,
             status: None,
             reactions: Vec::new(),
+            views: None,
             buttons: Vec::new(),
             content: MessageContent::plain_text(FormattedText::plain(texto)),
         }

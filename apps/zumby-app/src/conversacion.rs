@@ -187,6 +187,8 @@ pub struct Conversacion {
     salto: RefCell<Option<Salto>>,
     fin_destacado: Timer,
     /// Comandos y teclado del bot.
+    /// Lo propio de los canales.
+    pub canal: crate::canales::Canal,
     pub bot: crate::bots::Bot,
 }
 
@@ -268,6 +270,7 @@ impl Conversacion {
         ventana.set_grupo(chat.kind == ChatKind::Group);
         ventana.set_bot(chat.kind == ChatKind::Bot);
         Self::limpiar_bot(&ventana);
+        Self::limpiar_canal(&ventana, chat);
         let (pie, cifrado) = pie(&crate::nombre_cuenta(cuenta), crate::cuentas::servicio(cuenta), chat.encryption);
         ventana.set_pie(pie.into());
         ventana.set_cifrado(cifrado);
@@ -320,6 +323,7 @@ impl Conversacion {
             reaccionando: RefCell::new(None),
             salto: RefCell::new(None),
             bot: Default::default(),
+            canal: Default::default(),
             fin_destacado: Timer::default(),
         });
         c.poner_permisos(chat);
@@ -341,10 +345,10 @@ impl Conversacion {
         eprintln!("[zumby] conversación «{}» abierta en {:.1?}", chat.title, t.elapsed());
 
         c.conectar(app);
-        // Participantes del grupo, la bio del contacto o los comandos del bot.
-        if chat.kind != ChatKind::Channel {
-            app.nucleo.pedir_info(cuenta, &chat.id);
-        }
+        app.nucleo.chat_abierto(cuenta, &chat.id, true);
+        // Participantes del grupo, la bio del contacto, los comandos del bot o los seguidores del
+        // canal.
+        app.nucleo.pedir_info(cuenta, &chat.id);
         app.nucleo.marcar_leido(cuenta, &chat.id);
         // Lo que llegó con la app cerrada (los chats más recientes ya lo tienen al sincronizar).
         app.nucleo.ponerse_al_dia(cuenta, &chat.id);
@@ -380,6 +384,7 @@ impl Conversacion {
         self.guardar_borrador(app);
         self.cerrar_video();
         self.escribiendo.stop();
+        app.nucleo.chat_abierto(&self.cuenta, &self.chat, false);
         self.animaciones.borrow_mut().clear();
     }
 
@@ -443,6 +448,10 @@ impl Conversacion {
             move || con(&|c, app| app.cerrar_conversacion(&c.cuenta, &c.chat))
         });
         self.conectar_bot({
+            let con = con.clone();
+            move |f: &dyn Fn(&Self, &Rc<App>)| con(&|c, app| f(c, app))
+        });
+        self.conectar_canal({
             let con = con.clone();
             move |f: &dyn Fn(&Self, &Rc<App>)| con(&|c, app| f(c, app))
         });
@@ -949,7 +958,7 @@ impl Conversacion {
                     .map(|e| Reaccion {
                         ver: crate::texto::emoji(&e).into(),
                         mia: puestas.contains(&e),
-                        cuenta: 0,
+                        cuenta: SharedString::new(),
                         emoji: e.into(),
                     })
                     .collect();
@@ -1119,7 +1128,7 @@ impl Conversacion {
     pub fn poner_permisos(&self, chat: &ChatSummary) {
         // TODO(i18n): con Fluent (§9).
         let aviso = match chat.kind {
-            ChatKind::Channel => "Solo los administradores pueden publicar en este canal.",
+            ChatKind::Channel => "Solo los administradores pueden publicar. Puedes reaccionar.",
             _ => "Solo los administradores pueden escribir en este grupo.",
         };
         let v = &self.ventana;
@@ -1132,6 +1141,7 @@ impl Conversacion {
         }
         v.set_aviso_solo_lectura(aviso.into());
         v.set_solo_lectura(chat.read_only);
+        v.set_silenciado(chat.muted);
     }
 
     /// Cambia la presencia del contacto (por `Aviso::Presencia`).
@@ -1157,6 +1167,10 @@ impl Conversacion {
         self.poner_teclado(info.keyboard.clone());
         if self.tipo == ChatKind::Bot {
             self.poner_bot(&info.bot.clone().unwrap_or_default(), info.description.as_deref());
+            return;
+        }
+        if self.tipo == ChatKind::Channel {
+            self.poner_canal(info);
             return;
         }
         if self.tipo == ChatKind::Direct {
@@ -1431,7 +1445,11 @@ impl Conversacion {
                     if let MessageContent::Photo { caption, .. } = otro {
                         info.pie = caption.text.clone();
                     }
-                    let (tipo, medio, datos) = multimedia_de(otro);
+                    let (tipo, medio, mut datos) = multimedia_de(otro);
+                    // En un canal, las fotos llenan la tarjeta.
+                    if let (ChatKind::Channel, MessageContent::Photo { file, .. }) = (self.tipo, otro) {
+                        (datos.ancho, datos.alto) = encajar(file, ANCHO_PUBLICACION, 340.0, (240.0, 180.0));
+                    }
                     info.medio = Some(medio);
                     multimedia = datos;
                     (tipo, StyledText::default(), false)
@@ -1483,6 +1501,7 @@ impl Conversacion {
             estado: if m.outgoing && !g.borrado { m.status.map_or(0, |e| e.numero() as i32) } else { 0 },
             borrado: g.borrado,
             destacado: false,
+            vistas: m.views.map(crate::canales::compacto).unwrap_or_default().into(),
             previa,
             botones: crate::bots::filas(if g.borrado { &[] } else { &m.buttons }),
             reacciones: ModelRc::new(VecModel::from(
@@ -1492,7 +1511,7 @@ impl Conversacion {
                     .map(|r| Reaccion {
                         emoji: r.emoji.as_str().into(),
                         ver: crate::texto::emoji(&r.emoji).into(),
-                        cuenta: r.count.min(i32::MAX as u32) as i32,
+                        cuenta: crate::canales::compacto(r.count).into(),
                         mia: r.chosen,
                     })
                     .collect::<Vec<_>>(),
@@ -1508,7 +1527,7 @@ impl Conversacion {
     }
 
     /// Cambia la fila del mensaje `id` (si sigue en la lista).
-    fn cambiar_fila(&self, id: &str, cambio: impl FnOnce(&mut Mensaje)) {
+    pub fn cambiar_fila(&self, id: &str, cambio: impl FnOnce(&mut Mensaje)) {
         let Some(i) = self.filas.borrow().iter().position(|f| f.id == id) else { return };
         if let Some(mut fila) = self.modelo.row_data(i) {
             cambio(&mut fila);
@@ -2230,6 +2249,9 @@ const MAX_ANIMACION: u64 = 20 << 20;
 
 /// Vídeos sin miniatura: hasta este tamaño se descargan para sacar un fotograma.
 const MAX_VIDEO_PARA_MINIATURA: u64 = 20 << 20;
+
+/// Ancho de las fotos de un canal: el de dentro de su tarjeta (`FilaMensaje`).
+const ANCHO_PUBLICACION: f32 = 456.0;
 
 /// Barras de la onda de una nota de voz.
 const BARRAS_ONDA: usize = 32;

@@ -5,7 +5,7 @@
 //! arranque el módulo.
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use zumby_protocol::{
@@ -71,8 +71,16 @@ fn buscar(chat: &str) -> Option<&'static Chat> {
 
 /// Reacciones de algunos mensajes del historial (en los grupos, de más gente).
 fn reacciones_de(chat: &str, n: u32) -> Vec<Reaction> {
-    let grupo = matches!(tipo(chat), Some(ChatKind::Group | ChatKind::Channel));
+    let grupo = tipo(chat) == Some(ChatKind::Group);
     let r = |emoji: &str, count: u32, chosen: bool| Reaction { emoji: emoji.into(), count, chosen };
+    if tipo(chat) == Some(ChatKind::Channel) {
+        // Las de un canal son de mucha gente, y a veces de muchos tipos (no caben en una línea).
+        let varias = ["❤️", "👍", "🔥", "🎉", "😂", "😮", "🙏", "👏", "🤔"];
+        let cuantas = [2, 1, 0, 9, 3][n as usize % 5];
+        return (0..cuantas)
+            .map(|i| r(varias[i], (12_400 >> (i + n as usize % 4)) as u32, i == 1 && n.is_multiple_of(4)))
+            .collect();
+    }
     match n % 13 {
         3 => vec![r("👍", if grupo { 4 } else { 1 }, false)],
         8 => vec![r("❤️", 2, true), r("😂", if grupo { 3 } else { 1 }, false)],
@@ -80,6 +88,19 @@ fn reacciones_de(chat: &str, n: u32) -> Vec<Reaction> {
         _ => Vec::new(),
     }
 }
+
+/// Seguidores del canal.
+const SEGUIDORES: u32 = 48_213;
+
+/// Visualizaciones de una publicación del canal: las más antiguas tienen más.
+pub fn vistas(chat: &str, id: &str) -> Option<u32> {
+    let n: u32 = id.parse().ok()?;
+    (tipo(chat) == Some(ChatKind::Channel)).then(|| 2_140 + total(chat).saturating_sub(n) * 1_737)
+}
+
+/// Chats silenciados y dejados en esta sesión.
+pub static SILENCIADOS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+pub static DEJADOS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Tipo de un chat.
 pub fn tipo(chat: &str) -> Option<ChatKind> {
@@ -255,7 +276,10 @@ fn base() -> i64 {
 }
 
 pub fn chats() -> Vec<ChatSummary> {
+    let silenciados = SILENCIADOS.lock().unwrap().clone();
+    let dejados = DEJADOS.lock().unwrap().clone();
     todos()
+        .filter(|c| !dejados.iter().any(|d| d == c.0))
         .map(|&(id, titulo, tipo, no_leidos, participantes, _)| {
             let ultimo = mensaje(id, total(id));
             ChatSummary {
@@ -271,13 +295,13 @@ pub fn chats() -> Vec<ChatSummary> {
                 } else {
                     zumby_protocol::Encryption::ClientServer
                 }),
-                muted: false,
+                muted: silenciados.iter().any(|s| s == id),
                 // Los grupos, con el número que da `get_chat_info` (los participantes y tú); el
                 // canal, uno grande.
                 members: match tipo {
                     ChatKind::Group if id == "8" => Some(MIEMBROS_SALA),
                     ChatKind::Group => Some(participantes.len() as u32 + 1),
-                    ChatKind::Channel => Some(1200),
+                    ChatKind::Channel => Some(SEGUIDORES),
                     _ => None,
                 },
                 // En el canal no puedes escribir (no eres administrador).
@@ -314,6 +338,14 @@ pub fn info(chat: &str) -> zumby_protocol::ChatInfo {
     }
     if chat == crate::bot::CHAT {
         return crate::bot::info();
+    }
+    if tipo == ChatKind::Channel {
+        return zumby_protocol::ChatInfo {
+            member_count: Some(SEGUIDORES),
+            description: Some("La actualidad de la tecnología, sin ruido.".into()),
+            link: Some("https://ejemplo.dev/noticiastech".into()),
+            ..Default::default()
+        };
     }
     if tipo != ChatKind::Group {
         return Default::default();
@@ -518,6 +550,36 @@ fn imagen(id: &str, ancho: u32, alto: u32) -> MediaFile {
     }
 }
 
+/// Las últimas publicaciones del canal, como en el mockup (0 es la última).
+fn publicacion(desde_el_final: u32) -> Option<MessageContent> {
+    Some(match desde_el_final {
+        0 => {
+            let text = tramos(&[
+                ("Consejo del día:", Some(EntityKind::Bold)),
+                (
+                    " activa la verificación en dos pasos en todas tus cuentas de mensajería. Te explicamos cómo hacerlo en dos minutos.",
+                    None,
+                ),
+            ]);
+            let preview = Some(Box::new(LinkPreview {
+                url: "https://noticiastech.ejemplo.dev/dos-pasos".into(),
+                site_name: Some("noticiastech.ejemplo.dev".into()),
+                title: Some("Verificación en dos pasos, paso a paso".into()),
+                image: MEDIOS.get().map(|_| imagen("foto.png", 96, 96)),
+                ..LinkPreview::default()
+            }));
+            MessageContent::Text { text, preview }
+        }
+        1 if MEDIOS.get().is_some() => MessageContent::Photo {
+            file: imagen("foto.png", 960, 540),
+            caption: FormattedText::plain(
+                "Resumen de la semana: nuevos portátiles con más batería, una actualización importante de seguridad y la feria de videojuegos de este fin de semana.",
+            ),
+        },
+        _ => return None,
+    })
+}
+
 /// El mensaje número `n` (de 1 a total) del chat.
 fn mensaje(chat: &str, n: u32) -> ChatMessage {
     let &(_, _, tipo, _, participantes, total) = buscar(chat).expect("chat conocido");
@@ -555,8 +617,14 @@ fn mensaje(chat: &str, n: u32) -> ChatMessage {
         forwarded: false,
         status: propio.then_some(MessageStatus::Read),
         reactions: reacciones_de(chat, n),
+        views: vistas(chat, &n.to_string()),
         buttons: Vec::new(),
-        content: (if chat == "1" { multimedia(n) } else { None }).unwrap_or_else(|| con_previa_de_ejemplo(texto)),
+        content: (match chat {
+            "1" => multimedia(n),
+            "7" => publicacion(total - n),
+            _ => None,
+        })
+        .unwrap_or_else(|| con_previa_de_ejemplo(texto)),
     }
 }
 

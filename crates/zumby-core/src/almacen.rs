@@ -38,7 +38,7 @@ pub enum AlmacenError {
 
 /// Columnas que lee `leer_mensaje`, en su orden.
 const COLUMNAS: &str = "id, chat, autor, nombre_autor, propio, fecha, editado, respuesta_a, reenviado, borrado,
-                        contenido, estado, reacciones, botones";
+                        contenido, estado, reacciones, botones, vistas";
 
 /// Migraciones, en orden. La versión de la base es `PRAGMA user_version` (= cuántas se han aplicado).
 const MIGRACIONES: &[&str] = &[
@@ -125,6 +125,10 @@ const MIGRACIONES: &[&str] = &[
     r"
     -- Botones de un bot debajo del mensaje (JSON, `Vec<Vec<BotButton>>`); NULL si no tiene.
     ALTER TABLE mensajes ADD COLUMN botones TEXT;
+",
+    r"
+    -- Visualizaciones de una publicación de un canal (NULL: no se sabe).
+    ALTER TABLE mensajes ADD COLUMN vistas INTEGER;
 ",
 ];
 
@@ -464,6 +468,31 @@ impl Almacen {
         Ok(cambiados > 0)
     }
 
+    /// Cambia las visualizaciones de una publicación. Solo suben: un dato atrasado (la respuesta a
+    /// `view_messages` puede llegar después de un cambio en directo) no pisa al bueno. Devuelve
+    /// `false` si no cambia nada.
+    pub fn poner_vistas(&self, chat: &str, id: &str, vistas: u32) -> Result<bool, AlmacenError> {
+        let cambiados = self.db.execute(
+            "UPDATE mensajes SET vistas = ?3 WHERE chat = ?1 AND id = ?2 AND coalesce(vistas, 0) < ?3",
+            params![chat, id, vistas],
+        )?;
+        Ok(cambiados > 0)
+    }
+
+    /// Quita un chat con todos sus mensajes (al dejar de seguir un canal).
+    pub fn quitar_chat(&mut self, chat: &str) -> Result<(), AlmacenError> {
+        let tx = self.db.transaction()?;
+        for sql in [
+            "DELETE FROM mensajes WHERE chat = ?1",
+            "DELETE FROM huecos WHERE chat = ?1",
+            "DELETE FROM chats WHERE id = ?1",
+        ] {
+            tx.execute(sql, [chat])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Cambia los botones de un mensaje de un bot. Devuelve `false` si no estaba o ya eran esos.
     pub fn poner_botones(&self, chat: &str, id: &str, botones: &[Vec<BotButton>]) -> Result<bool, AlmacenError> {
         let cambiados = self.db.execute(
@@ -597,14 +626,14 @@ fn guardar_en(tx: &rusqlite::Transaction, m: &ChatMessage) -> Result<Guardado, A
         .is_some();
     tx.prepare_cached(
         "INSERT INTO mensajes (chat, id, autor, nombre_autor, propio, fecha, editado, respuesta_a,
-                               reenviado, contenido, texto, estado, reacciones, botones)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                               reenviado, contenido, texto, estado, reacciones, botones, vistas)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT (chat, id) DO UPDATE SET autor = ?3, nombre_autor = ?4, propio = ?5, fecha = ?6,
              editado = ?7, respuesta_a = ?8, reenviado = ?9, contenido = ?10,
              texto = CASE WHEN borrado THEN '' ELSE ?11 END,
              -- El estado solo avanza (un «leído» que ya llegó no vuelve a «enviado»).
              estado = CASE WHEN ?12 IS NULL THEN estado ELSE max(coalesce(estado, 0), ?12) END,
-             reacciones = ?13, botones = ?14",
+             reacciones = ?13, botones = ?14, vistas = CASE WHEN ?15 IS NULL THEN vistas ELSE max(coalesce(vistas, 0), ?15) END",
     )?
     .execute(params![
         m.chat_id,
@@ -621,6 +650,7 @@ fn guardar_en(tx: &rusqlite::Transaction, m: &ChatMessage) -> Result<Guardado, A
         m.status.map(MessageStatus::numero),
         lista_json(&m.reactions)?,
         lista_json(&m.buttons)?,
+        m.views,
     ])?;
     tx.prepare_cached(
         "UPDATE chats SET ultimo_mensaje = ?2, ultima_actividad = ?3
@@ -664,6 +694,7 @@ fn leer_mensaje(f: &rusqlite::Row) -> rusqlite::Result<Fila> {
             status: f.get::<_, Option<i64>>(11)?.and_then(MessageStatus::de_numero),
             // Si no se entiende, sin reacciones (no es motivo para perder el mensaje).
             reactions: f.get::<_, Option<String>>(12)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
+            views: f.get(14)?,
             buttons: f.get::<_, Option<String>>(13)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             content: MessageContent::Unsupported { description: String::new() },
         },
@@ -758,6 +789,7 @@ mod tests {
             forwarded: false,
             status: None,
             reactions: Vec::new(),
+            views: None,
             buttons: Vec::new(),
             content: MessageContent::plain_text(FormattedText { text: t.into(), entities: vec![] }),
         }
@@ -847,6 +879,25 @@ mod tests {
         assert!(a.historial("1", Some("1"), 4).unwrap().is_empty());
         assert!(a.historial("1", Some("no-existe"), 4).unwrap().is_empty());
         assert!(a.historial("otro", None, 4).unwrap().is_empty());
+    }
+
+    #[test]
+    fn vistas_y_quitar_un_chat() {
+        let mut a = Almacen::en_memoria().unwrap();
+        a.guardar_chats(&[chat("1", "Canal"), chat("2", "Otro")]).unwrap();
+        a.guardar_mensaje(&ChatMessage { views: Some(10), ..texto("1", "1", 100, "noticia") }).unwrap();
+        a.guardar_mensaje(&texto("2", "1", 100, "noticia aparte")).unwrap();
+        let vistas = |a: &Almacen| a.mensaje("1", "1").unwrap().unwrap().mensaje.views;
+        assert!(!a.poner_vistas("1", "1", 10).unwrap());
+        assert!(a.poner_vistas("1", "1", 12).unwrap());
+        assert!(!a.poner_vistas("1", "1", 11).unwrap());
+        // Al volver a guardarlo sin el dato no se pierde.
+        a.guardar_mensaje(&texto("1", "1", 100, "noticia")).unwrap();
+        assert_eq!(vistas(&a), Some(12));
+
+        a.quitar_chat("1").unwrap();
+        assert!(a.chat("1").unwrap().is_none() && a.mensaje("1", "1").unwrap().is_none());
+        assert_eq!(a.buscar("noticia", 10).unwrap().len(), 1);
     }
 
     #[test]

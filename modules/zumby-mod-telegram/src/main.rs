@@ -31,6 +31,9 @@ use zumby_protocol::{
     SendInlineResultParams, SendMediaParams, SendTextParams, TypingEvent, events, methods,
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
+use zumby_protocol::{
+    LeaveChatParams, MessageViews, MessageViewsEvent, SetChatOpenParams, SetMutedParams, ViewMessagesParams,
+};
 
 /// Chats que se cargan de la lista principal (los más recientes).
 const MAX_CHATS: usize = 200;
@@ -366,6 +369,32 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
             Ok(Value::Null)
         }
         methods::SET_TYPING => Ok(Value::Null),
+        methods::SET_CHAT_OPEN => {
+            let p: SetChatOpenParams = parametros(params)?;
+            let chat = id_numerico(&p.chat_id)?;
+            if p.open {
+                functions::open_chat(chat, m.cliente()).await.map_err(error_td)?;
+            } else {
+                functions::close_chat(chat, m.cliente()).await.map_err(error_td)?;
+            }
+            Ok(Value::Null)
+        }
+        methods::VIEW_MESSAGES => {
+            let p: ViewMessagesParams = parametros(params)?;
+            Ok(json!(ver_publicaciones(m, &p).await?))
+        }
+        methods::SET_MUTED => {
+            let p: SetMutedParams = parametros(params)?;
+            silenciar(m, id_numerico(&p.chat_id)?, p.muted).await?;
+            Ok(Value::Null)
+        }
+        methods::LEAVE_CHAT => {
+            let p: LeaveChatParams = parametros(params)?;
+            functions::leave_chat(id_numerico(&p.chat_id)?, m.cliente()).await.map_err(error_td)?;
+            // Que los cambios de ese chat (ya fuera de la lista) salgan antes que la respuesta.
+            m.barrera().await;
+            Ok(Value::Null)
+        }
         methods::GET_CHAT_INFO => {
             let p: GetChatInfoParams = parametros(params)?;
             Ok(json!(info_chat(m, id_numerico(&p.chat_id)?).await?))
@@ -413,6 +442,7 @@ fn capacidades() -> Capabilities {
         // 5: los mensajes de los bots llevan sus botones y los comandos se pueden pulsar.
         // 6: los botones de buscar con el bot ya no son «no soportados».
         bots: true,
+        channels: true,
         message_format: 6,
         ..Capabilities::default()
     }
@@ -886,6 +916,33 @@ async fn teclado_de(m: &Modulo, chat: i64, mensaje: i64) -> Option<BotKeyboard> 
 }
 
 /// Participantes (y descripción) de un grupo; de un chat individual, la bio.
+/// Marca publicaciones de un canal como vistas y devuelve las visualizaciones que tienen. Después,
+/// con el chat abierto, TDLib avisa de los cambios (`updateMessageInteractionInfo`).
+async fn ver_publicaciones(m: &Modulo, p: &ViewMessagesParams) -> Result<Vec<MessageViews>, RpcError> {
+    let chat = id_numerico(&p.chat_id)?;
+    let ids = p.message_ids.iter().map(|id| id_numerico(id)).collect::<Result<Vec<_>, _>>()?;
+    let origen = Some(enums::MessageSource::ChatHistory);
+    functions::view_messages(chat, ids.clone(), origen, false, m.cliente()).await.map_err(error_td)?;
+    let enums::Messages::Messages(lista) = functions::get_messages(chat, ids, m.cliente()).await.map_err(error_td)?;
+    Ok(lista
+        .messages
+        .iter()
+        .flatten()
+        .filter_map(|x| Some(MessageViews { message_id: x.id.to_string(), views: convertir::vistas(x)? }))
+        .collect())
+}
+
+/// Silencia un chat (para siempre) o deja de silenciarlo; el resto de sus ajustes no cambia.
+async fn silenciar(m: &Modulo, chat: i64, silenciado: bool) -> Result<(), RpcError> {
+    let enums::Chat::Chat(c) = functions::get_chat(chat, m.cliente()).await.map_err(error_td)?;
+    let ajustes = types::ChatNotificationSettings {
+        use_default_mute_for: false,
+        mute_for: if silenciado { i32::MAX } else { 0 },
+        ..c.notification_settings
+    };
+    functions::set_chat_notification_settings(chat, ajustes, m.cliente()).await.map_err(error_td)
+}
+
 async fn info_chat(m: &Arc<Modulo>, chat: i64) -> Result<ChatInfo, RpcError> {
     let enums::Chat::Chat(c) = functions::get_chat(chat, m.cliente()).await.map_err(error_td)?;
     let mut info = ChatInfo { keyboard: teclado_de(m, chat, c.reply_markup_message_id).await, ..ChatInfo::default() };
@@ -901,6 +958,15 @@ async fn info_chat(m: &Arc<Modulo>, chat: i64) -> Result<ChatInfo, RpcError> {
             let enums::Supergroup::Supergroup(s) =
                 functions::get_supergroup(g.supergroup_id, m.cliente()).await.map_err(error_td)?;
             info.member_count = u32::try_from(s.member_count).ok().filter(|n| *n > 0);
+            let nombre = s.usernames.as_ref().and_then(|n| n.active_usernames.first());
+            info.link = nombre.map(|n| format!("https://t.me/{n}"));
+            if g.is_channel
+                && let Ok(enums::SupergroupFullInfo::SupergroupFullInfo(i)) =
+                    functions::get_supergroup_full_info(g.supergroup_id, m.cliente()).await
+            {
+                info.description = Some(i.description).filter(|d| !d.is_empty());
+                info.member_count = info.member_count.or(u32::try_from(i.member_count).ok().filter(|n| *n > 0));
+            }
             // En los canales y en algunos grupos la lista no se puede ver: se deja vacía. En los
             // grandes no se pide: la app solo muestra el total.
             if g.is_channel || s.member_count > PARTICIPANTES {
@@ -1111,9 +1177,18 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
         }
         U::MessageSendSucceeded(s) => confirmar_envio(m, s.old_message_id, Ok(s.message)),
         U::MessageSendFailed(f) => confirmar_envio(m, f.old_message_id, Err(f.error.message)),
-        // Reacciones (y vistas, reenvíos…): solo interesan las reacciones; el núcleo descarta lo
-        // que no cambia.
+        // Reacciones y, en los canales, visualizaciones; el núcleo descarta lo que no cambia.
         U::MessageInteractionInfo(u) => {
+            let canal = m.estado().chats.get(&u.chat_id).is_some_and(|c| c.tipo == ChatKind::Channel);
+            let vistas = u.interaction_info.as_ref().map_or(0, |i| i.view_count.max(0) as u32);
+            if canal && vistas > 0 {
+                let evento = MessageViewsEvent {
+                    chat_id: u.chat_id.to_string(),
+                    message_id: u.message_id.to_string(),
+                    views: vistas,
+                };
+                m.salida.evento(events::MESSAGE_VIEWS, evento);
+            }
             let evento = MessageReactionsEvent {
                 chat_id: u.chat_id.to_string(),
                 message_id: u.message_id.to_string(),

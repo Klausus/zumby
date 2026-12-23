@@ -27,6 +27,7 @@
 //!   --alto PX             (con --abrir) alto de la ventana de conversación, para capturar más
 //!   --pulsar ID           (con --abrir) pulsa el mensaje ID (reproduce la nota, abre el vídeo…)
 //!   --responder ID        (con --abrir) como «Responder» en el mensaje ID (con --enviar, lo envía)
+//!   --accion canal:QUE    (con --abrir 7) «silenciar», «compartir», «dejar» (el diálogo) o «dejar-ya»
 //!   --accion ID:QUE       (con --abrir) «editar», «eliminar» o «citado» (ir al mensaje al que
 //!                         responde) en el mensaje ID (o «ultimo»); con --enviar, guarda
 //!                         la edición; con --borrar todos|mi, confirma el borrado; con
@@ -63,6 +64,7 @@ mod ajustes;
 mod animacion;
 mod avisos;
 mod bots;
+mod canales;
 mod conversacion;
 mod corrector;
 mod cuentas;
@@ -632,7 +634,19 @@ fn main() -> Result<(), Box<dyn Error>> {
             if let Some((id, que)) = accion.as_deref().and_then(|a| a.split_once(':')) {
                 let ultimo = c.ventana.get_mensajes().iter().last().map(|m| m.id.to_string()).unwrap_or_default();
                 let id = if id == "ultimo" { ultimo.as_str() } else { id };
-                if que == "citado" {
+                if id == "canal" {
+                    // Cuando el módulo ha contestado con los datos del canal.
+                    let (v, que) = (c.ventana.as_weak(), que.to_string());
+                    Timer::single_shot(Duration::from_millis(1500), move || {
+                        let Some(v) = v.upgrade() else { return };
+                        match que.as_str() {
+                            "silenciar" => v.invoke_silenciar(true),
+                            "compartir" => v.invoke_compartir_canal(),
+                            "dejar" => v.set_dejando_canal(true),
+                            _ => v.invoke_dejar_canal(true),
+                        }
+                    });
+                } else if que == "citado" {
                     // Cuando la lista ya ha bajado al final.
                     let (v, id) = (c.ventana.as_weak(), id.to_string());
                     Timer::single_shot(Duration::from_millis(900), move || {
@@ -855,6 +869,16 @@ impl App {
                     c.recargar(self, &id);
                 }
             }
+            Aviso::Vistas { cuenta, chat, vistas } => {
+                let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
+                if let Some(c) = abierta {
+                    c.vistas_recibidas(&vistas);
+                }
+            }
+            Aviso::ChatQuitado { cuenta, chat } => match self.lite().filter(|l| l.tiene(&cuenta, &chat)) {
+                Some(l) => l.cerrar_chat(self, &cuenta, &chat),
+                None => self.cerrar_conversacion(&cuenta, &chat),
+            },
             Aviso::Boton { cuenta, chat, respuesta } => {
                 let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
                 if let Some(c) = abierta {
@@ -1840,6 +1864,7 @@ impl App {
         let quitada = self.conversaciones.borrow_mut().remove(&clave);
         let Some(c) = quitada else { return };
         c.guardar_borrador(self);
+        self.nucleo.chat_abierto(cuenta, chat, false);
         let _ = c.ventana.hide();
         // Se suelta fuera del callback que la está cerrando.
         Timer::single_shot(Duration::ZERO, move || drop(c));

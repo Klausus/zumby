@@ -1,0 +1,121 @@
+// Lo propio de los canales (CLAUDE.md §11, `docs/mockup/Canales.dc.html`): el botón de reaccionar y
+// las visualizaciones de cada publicación, y la confirmación de dejar de seguir.
+import { Estilo, BotonSecundario } from "comunes.slint";
+
+// «+»: elegir una reacción.
+export component BotonReaccionar inherits Rectangle {
+    callback clicked();
+    width: 30px;
+    height: 22px;
+    border-radius: 11px;
+    border-width: 1px;
+    border-color: zona.has-hover ? Estilo.acento : #b9cbe2;
+    background: zona.has-hover ? #eef5fd : #ffffff;
+    accessible-role: button;
+    accessible-label: "Reaccionar";
+    Path {
+        width: 9px;
+        height: 9px;
+        viewbox-width: 9;
+        viewbox-height: 9;
+        commands: "M 4.5 0.5 L 4.5 8.5 M 0.5 4.5 L 8.5 4.5";
+        stroke: Estilo.secundario-2;
+        stroke-width: 1.4px;
+    }
+
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Un ojo con las veces que se ha visto (si se sabe) y la hora.
+export component VistasYHora inherits HorizontalLayout {
+    in property <string> vistas;
+    in property <string> hora;
+    in property <bool> editado;
+    height: 22px;
+    spacing: 4px;
+    if root.vistas != "": Path {
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: "M 1 8 C 1 8 3.6 3 8 3 C 12.4 3 15 8 15 8 C 15 8 12.4 13 8 13 C 3.6 13 1 8 1 8 Z M 10 8 A 2 2 0 1 1 6 8 A 2 2 0 1 1 10 8 Z";
+        stroke: Estilo.secundario-2;
+        stroke-width: 1.2px;
+        fill: transparent;
+    }
+    Text {
+        text: (root.vistas != "" ? root.vistas + " · " : "") + (root.editado ? "editado " : "") + root.hora;
+        color: Estilo.secundario;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+}
+
+// «¿Dejar de seguir este canal?»
+export component DialogoDejar inherits Rectangle {
+    in property <string> titulo;
+    // Sin enlace público, puede que no se pueda volver.
+    in property <bool> privado;
+    callback cerrar(bool);
+    background: #1b263340;
+    TouchArea { }
+
+    Rectangle {
+        width: min(parent.width - 40px, 380px);
+        height: cuerpo.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: #ffffff;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Estilo.borde-ventana;
+        drop-shadow-blur: 14px;
+        drop-shadow-offset-y: 3px;
+        drop-shadow-color: #00000040;
+        cuerpo := VerticalLayout {
+            padding: 16px;
+            spacing: 8px;
+            Text {
+                text: "¿Dejar de seguir «" + root.titulo + "»?";
+                color: Estilo.titulo;
+                font-size: 14px;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+
+            Text {
+                text: "El canal se quita de Zumby y de tus demás dispositivos, y se borra lo que hay guardado aquí."
+                    + (root.privado ? " Es un canal privado: para volver necesitarás otra invitación." : "");
+                color: Estilo.secundario;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                padding-top: 6px;
+                spacing: 8px;
+                alignment: end;
+                BotonSecundario {
+                    texto: "Cancelar";
+                    clicked => {
+                        root.cerrar(false);
+                    }
+                }
+
+                BotonSecundario {
+                    texto: "Dejar de seguir";
+                    peligro: true;
+                    clicked => {
+                        root.cerrar(true);
+                    }
+                }
+            }
+        }
+    }
+}

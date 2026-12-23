@@ -33,9 +33,17 @@ pub fn mensaje(
         forwarded: m.forward_info.is_some(),
         status: None,
         reactions: reacciones(m.interaction_info.as_ref()),
+        views: vistas(m),
         buttons: botones(m.reply_markup.as_ref()),
         content: contenido(&m.content),
     }
+}
+
+/// Las visualizaciones de una publicación de un canal (las reenviadas a un grupo también las traen,
+/// pero son las del original).
+pub fn vistas(m: &types::Message) -> Option<u32> {
+    let vistas = m.interaction_info.as_ref().filter(|_| m.is_channel_post)?.view_count;
+    u32::try_from(vistas).ok().filter(|n| *n > 0)
 }
 
 /// Las reacciones con emoji (las de emojis personalizados y las de pago no se pasan).

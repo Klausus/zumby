@@ -674,7 +674,15 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - **Lo que borra un bot desaparece**, como en el móvil; en los demás chats queda «Se eliminó este mensaje».
      - **Qué está haciendo el otro:** `TypingEvent.activity`: «está enviando un vídeo…», «está grabando una nota de voz…» (en todos los chats).
      - Pendiente: botones de compartir con otro chat, los comandos de los bots de un grupo en la lista de `/`, y las mini apps en `zumby-web`.
-   - Pendiente: canales (visualizaciones) y estados.
+   - **Canales (23/12/2026):** como `Canales.dc.html`, en la ventana de conversación de siempre (`canal` en `ui/conversacion.slint`; lo propio, en `ui/canales.slint` y `src/canales.rs`).
+     - Cada publicación, en una tarjeta centrada, sin autor: reacciones (en varias líneas si no caben, con `FlexboxLayout`), «+» para reaccionar y, a la derecha, **las visualizaciones** y la hora. Sin columna de imágenes (el avatar va en la cabecera). «Canal · 48,2 mil seguidores · descripción». Los números grandes, recortados (`compacto`), también en las reacciones de los demás chats.
+     - **Silenciar** (en el servicio, no solo en Zumby), **«Siguiendo»** (dejar de seguir, con confirmación: se quita en todos los dispositivos y se borra lo guardado; quien administra el canal no tiene el botón) y **«Compartir canal»** (copia el enlace público, si lo tiene).
+     - **Protocolo:** `ChatMessage.views`, `ChatInfo.link`; métodos `view_messages` (cuentan como vistas y contesta con las visualizaciones), `set_chat_open`, `set_muted` y `leave_chat`; evento `message_views`. En la base, columna `vistas` (migración 11). Las publicaciones que se ven se mandan juntas cada 400 ms y una sola vez por ventana.
+     - **`set_chat_open` (todos los chats):** TDLib solo manda todas las novedades de canales y supergrupos (ediciones, borrados, reacciones, visualizaciones) de los chats abiertos (`openChat`), y hasta ahora no se le decía. El núcleo lo repite al reconectar.
+     - `message_format` no cambia: las visualizaciones de lo ya guardado llegan al verlo.
+     - Pruebas: `--abrir 7 --accion canal:silenciar|compartir|dejar|dejar-ya` («compartir» cambia el portapapeles de verdad). **Sin probar con canales reales** (silenciar, dejar de seguir).
+     - Pendiente: los álbumes (varias fotos en una publicación) salen como tarjetas sueltas; descubrir canales; comentarios.
+   - Pendiente: estados.
 8. **Módulo Signal.**
 9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.
 

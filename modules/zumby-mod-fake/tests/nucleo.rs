@@ -524,3 +524,52 @@ fn bot_con_botones_y_teclado() {
     drop(nucleo);
     let _ = std::fs::remove_dir_all(datos);
 }
+
+#[test]
+fn canal_vistas_silenciar_y_dejar() {
+    let datos = carpeta("canal");
+    let (tx, rx) = mpsc::channel();
+    let nucleo = Nucleo::arrancar(&datos, &Clave::generar().unwrap(), vec![cuenta(&[])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+    esperar(&rx, |a| matches!(a, Aviso::Estado { estado: EstadoCuenta::Conectada { .. }, .. }));
+    let vistas = |id: &str| nucleo.mensaje("fake-1", "7", id).unwrap().and_then(|g| g.mensaje.views);
+    let limite = Instant::now() + Duration::from_secs(10);
+    while vistas("30").is_none() && Instant::now() < limite {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // Verlas las cuenta, y después llega el cambio en directo.
+    let antes = vistas("29").unwrap();
+    let ultima = vistas("30").unwrap();
+    nucleo.chat_abierto("fake-1", "7", true);
+    nucleo.ver_mensajes("fake-1", "7", vec!["29".into(), "30".into()]);
+    // La respuesta y el cambio en directo pueden llegar en cualquier orden.
+    let limite = Instant::now() + Duration::from_secs(5);
+    while (vistas("29"), vistas("30")) != (Some(antes + 1), Some(ultima + 6)) && Instant::now() < limite {
+        esperar(&rx, |a| matches!(a, Aviso::Vistas { .. }));
+    }
+    assert_eq!((vistas("29"), vistas("30")), (Some(antes + 1), Some(ultima + 6)));
+
+    let silenciado = || nucleo.chat("fake-1", "7").unwrap().unwrap().muted;
+    for estado in [true, false] {
+        nucleo.silenciar("fake-1", "7", estado);
+        let limite = Instant::now() + Duration::from_secs(5);
+        while silenciado() != estado && Instant::now() < limite {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(silenciado(), estado);
+    }
+
+    // Si el servicio no deja, el chat se queda como estaba.
+    nucleo.dejar_chat("fake-1", "1");
+    esperar(&rx, |a| matches!(a, Aviso::Fallo { chat, .. } if chat == "1"));
+    assert!(nucleo.chat("fake-1", "1").unwrap().is_some());
+    nucleo.dejar_chat("fake-1", "7");
+    esperar(&rx, |a| matches!(a, Aviso::ChatQuitado { chat, .. } if chat == "7"));
+    assert!(nucleo.chat("fake-1", "7").unwrap().is_none() && vistas("30").is_none());
+
+    drop(nucleo);
+    let _ = std::fs::remove_dir_all(datos);
+}

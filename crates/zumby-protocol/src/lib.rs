@@ -26,6 +26,16 @@ pub mod methods {
     pub const SEND_MEDIA: &str = "send_media";
     pub const MARK_READ: &str = "mark_read";
     pub const SET_TYPING: &str = "set_typing";
+    /// El usuario tiene abierto (o ha cerrado) el chat (`SetChatOpenParams`). Algunos servicios
+    /// solo mandan todas las novedades de los chats abiertos (Telegram, en canales y grupos grandes).
+    pub const SET_CHAT_OPEN: &str = "set_chat_open";
+    /// Publicaciones de un canal que se están viendo (`ViewMessagesParams`): cuentan como vistas.
+    /// Contesta con las visualizaciones que tiene cada una (`Vec<MessageViews>`).
+    pub const VIEW_MESSAGES: &str = "view_messages";
+    /// Silencia o deja de silenciar un chat en el servicio (`SetMutedParams`).
+    pub const SET_MUTED: &str = "set_muted";
+    /// Deja de seguir un canal o sale de un grupo (`LeaveChatParams`).
+    pub const LEAVE_CHAT: &str = "leave_chat";
     /// Pone o quita una reacción tuya (`ReactParams`). Los cambios llegan con `message_reactions`.
     pub const REACT: &str = "react";
     /// Pulsa un botón de un bot (`PressButtonParams`). Contesta con `PressButtonResult` cuando
@@ -69,6 +79,8 @@ pub mod events {
     pub const MESSAGE: &str = "message";
     pub const MESSAGE_EDITED: &str = "message_edited";
     pub const MESSAGE_DELETED: &str = "message_deleted";
+    /// Cambian las visualizaciones de una publicación de un canal (`MessageViewsEvent`).
+    pub const MESSAGE_VIEWS: &str = "message_views";
     /// Cambian las reacciones de un mensaje (`MessageReactionsEvent`).
     pub const MESSAGE_REACTIONS: &str = "message_reactions";
     /// El bot pone, cambia o quita su teclado (`ChatKeyboardEvent`).
@@ -303,6 +315,9 @@ pub struct ChatMessage {
     /// Reacciones (cada emoji con cuántos lo han puesto), en el orden del servicio.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reactions: Vec<Reaction>,
+    /// Cuántas veces se ha visto una publicación de un canal. `None`: no se sabe o no es de un canal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub views: Option<u32>,
     /// Botones debajo del mensaje (bots), por filas.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buttons: Vec<Vec<BotButton>>,
@@ -538,9 +553,12 @@ pub struct ChatInfo {
     /// Algunos participantes (los más recientes o activos; como mucho unos 50).
     #[serde(default)]
     pub members: Vec<ChatMemberInfo>,
-    /// Descripción del grupo o bio del contacto.
+    /// Descripción del grupo o canal, o bio del contacto.
     #[serde(default)]
     pub description: Option<String>,
+    /// Enlace público de un canal o grupo, para compartirlo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
     /// Si es un bot: su nombre de usuario y sus comandos.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot: Option<BotInfo>,
@@ -783,6 +801,48 @@ pub struct MessageReactionsEvent {
     pub message_id: String,
     #[serde(default)]
     pub reactions: Vec<Reaction>,
+}
+
+/// Parámetros de `set_chat_open`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetChatOpenParams {
+    pub chat_id: String,
+    pub open: bool,
+}
+
+/// Parámetros de `view_messages`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewMessagesParams {
+    pub chat_id: String,
+    pub message_ids: Vec<String>,
+}
+
+/// Visualizaciones de una publicación.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageViews {
+    pub message_id: String,
+    pub views: u32,
+}
+
+/// Evento `message_views`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageViewsEvent {
+    pub chat_id: String,
+    pub message_id: String,
+    pub views: u32,
+}
+
+/// Parámetros de `set_muted`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetMutedParams {
+    pub chat_id: String,
+    pub muted: bool,
+}
+
+/// Parámetros de `leave_chat`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeaveChatParams {
+    pub chat_id: String,
 }
 
 /// Parámetros de `edit`: el texto nuevo (en un mensaje con multimedia, el pie).

@@ -84,6 +84,7 @@ pub fn del_historial(contestado: bool) -> ChatMessage {
         forwarded: false,
         status: (!contestado).then_some(MessageStatus::Read),
         reactions: Vec::new(),
+        views: None,
         buttons: botones,
         content: MessageContent::plain_text(texto),
     }

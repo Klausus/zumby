@@ -6,6 +6,7 @@
 
 import { ListView, Button, Palette } from "std-widgets.slint";
 import { EntradaTexto } from "entrada.slint";
+import { BotonReaccionar, VistasYHora, DialogoDejar } from "canales.slint";
 import { ListaEncontrado, Encontrado, BotonesMensaje, ListaComandos, TecladoBot, FilaBotones, FilaTeclas, Comando } from "bots.slint";
 import { SelectorEmojis, FilaEmojis } from "emojis.slint";
 import { BotonVentana, Etiqueta, Avatar, BarraTitulo, MarcoVentana, Estilo, Punto, AvatarGrupo, Participante, BotonPrincipal, BotonBarra, BotonSecundario, Candado, IconoGrupo, IconoBot } from "comunes.slint";
@@ -23,7 +24,8 @@ export struct Reaccion {
     // Como lo da el servicio (es lo que se le devuelve) y como se dibuja (con U+FE0F).
     emoji: string,
     ver: string,
-    cuenta: int,
+    // Cuántas: «3», «12,4 mil».
+    cuenta: string,
     // La has puesto tú.
     mia: bool,
 }
@@ -88,6 +90,8 @@ export struct Mensaje {
     borrado: bool,
     // Se acaba de saltar a él desde una cita: fondo amarillo un momento.
     destacado: bool,
+    // En un canal, cuántas veces se ha visto («48,2 mil»); vacío, no se sabe.
+    vistas: string,
     previa: Previa,
     reacciones: [Reaccion],
     // Los de un bot, debajo del mensaje.
@@ -901,12 +905,16 @@ component BotonFormato inherits Rectangle {
 }
 
 component FilaMensaje inherits Rectangle {
-    background: root.mensaje.destacado ? #fff1b8 : #fff1b800;
+    background: root.mensaje.destacado && !root.canal ? #fff1b8 : #fff1b800;
     animate background {
         duration: 250ms;
     }
     in property <Mensaje> mensaje;
     in property <bool> grupo;
+    // Publicación de un canal: en una tarjeta centrada, con sus visualizaciones y sin autor.
+    in property <bool> canal;
+    property <length> margen: root.canal ? max(12px, (root.width - 500px) / 2) : 0px;
+    callback publicacion-vista(string);
     // Se puede escribir en el chat (no en los de solo lectura): responder y editar.
     in property <bool> puede-escribir;
     property <bool> puede-responder: root.puede-escribir && !root.mensaje.borrado;
@@ -934,6 +942,24 @@ component FilaMensaje inherits Rectangle {
         if (root.mensaje.necesita-medio) {
             root.necesita-medio(root.mensaje.id);
         }
+        if (root.canal) {
+            root.publicacion-vista(root.mensaje.id);
+        }
+    }
+
+    if root.canal: Rectangle {
+        x: root.margen;
+        // Debajo del separador de día, si lo hay.
+        y: root.mensaje.dia != "" ? 30px : 5px;
+        width: root.width - 2 * root.margen;
+        height: root.height - self.y - 5px;
+        background: root.mensaje.destacado ? #fff1b8 : #ffffff;
+        animate background {
+            duration: 250ms;
+        }
+        border-width: 1px;
+        border-color: #d5e1ef;
+        border-radius: 8px;
     }
 
     // Clic derecho en cualquier parte del mensaje: «Responder». El texto y los vídeos tienen su
@@ -971,11 +997,11 @@ component FilaMensaje inherits Rectangle {
         }
 
         VerticalLayout {
-            padding-left: 10px;
+            padding-left: root.canal ? root.margen + 10px : 10px;
             // Los propios dejan sitio a la derecha para ✓ y ✓✓.
-            padding-right: root.mensaje.propio ? 38px : 10px;
-            padding-top: root.mensaje.cabecera ? 9px : 1px;
-            padding-bottom: 1px;
+            padding-right: root.canal ? root.margen + 22px : root.mensaje.propio ? 38px : 10px;
+            padding-top: root.canal ? (root.mensaje.dia != "" ? 0px : 14px) : root.mensaje.cabecera ? 9px : 1px;
+            padding-bottom: root.canal ? 13px : 1px;
             spacing: 2px;
 
             // Separador de día.
@@ -993,6 +1019,7 @@ component FilaMensaje inherits Rectangle {
                 }
 
                 Text {
+                    height: 16px;
                     text: root.mensaje.dia;
                     color: Estilo.secundario-2;
                     font-size: 11px;
@@ -1008,8 +1035,13 @@ component FilaMensaje inherits Rectangle {
                 }
             }
 
+            // Entre el separador de día y lo de dentro de la tarjeta.
+            if root.canal && root.mensaje.dia != "": Rectangle {
+                height: 11px;
+            }
+
             // "Ana García dice: (12:41)". En los grupos, el nombre en negrita y con el color de cada uno.
-            if root.mensaje.cabecera: HorizontalLayout {
+            if root.mensaje.cabecera && !root.canal: HorizontalLayout {
                 spacing: 0;
                 alignment: start;
                 Text {
@@ -1045,7 +1077,7 @@ component FilaMensaje inherits Rectangle {
                 texto: root.mensaje.cuerpo;
                 propio: root.mensaje.propio;
                 grande: root.mensaje.solo-emojis;
-                editado: root.mensaje.editado;
+                editado: root.mensaje.editado && !root.canal;
                 puede-responder: root.puede-responder;
                 puede-editar: root.puede-editar;
                 puede-eliminar: root.puede-eliminar;
@@ -1196,7 +1228,7 @@ component FilaMensaje inherits Rectangle {
             }
 
             // Reacciones: pulsar una la pone o la quita.
-            if root.mensaje.reacciones.length > 0: HorizontalLayout {
+            if root.mensaje.reacciones.length > 0 && !root.canal: HorizontalLayout {
                 padding-left: 12px;
                 padding-top: 2px;
                 padding-bottom: 1px;
@@ -1209,11 +1241,44 @@ component FilaMensaje inherits Rectangle {
                     }
                 }
             }
+
+            // En un canal: las reacciones (en varias líneas si no caben), «+» y, a la derecha, las
+            // visualizaciones y la hora.
+            if root.canal: HorizontalLayout {
+                padding-left: 12px;
+                padding-top: 6px;
+                spacing: 8px;
+                FlexboxLayout {
+                    horizontal-stretch: 1;
+                    spacing: 4px;
+                    for r in root.mensaje.reacciones: FichaReaccion {
+                        reaccion: r;
+                        clicked => {
+                            root.reaccion(root.mensaje.id, r.emoji, !r.mia);
+                        }
+                    }
+                    if !root.mensaje.borrado: BotonReaccionar {
+                        clicked => {
+                            root.accion(root.mensaje.id, "reaccionar");
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    width: vistas.preferred-width;
+                    alignment: end;
+                    vistas := VistasYHora {
+                        vistas: root.mensaje.vistas;
+                        hora: root.mensaje.hora;
+                        editado: root.mensaje.editado;
+                    }
+                }
+            }
         }
     }
 
     // ✓ / ✓✓ abajo a la derecha, a la altura de la última línea.
-    if root.mensaje.propio && root.mensaje.estado > 0: Marcas {
+    if !root.canal && root.mensaje.propio && root.mensaje.estado > 0: Marcas {
         // Sin pisar la barra de desplazamiento de la lista.
         x: root.width - self.width - 18px;
         y: root.height - self.height - 4px;
@@ -1411,6 +1476,18 @@ export component VentanaConversacion inherits Window {
     // escribir, zumbidos ni adjuntos; en su lugar, `aviso-solo-lectura`.
     in property <bool> solo-lectura;
     in property <string> aviso-solo-lectura;
+    // Es un canal: publicaciones en tarjetas, sin columna de imágenes. `silenciado`, en su
+    // servicio; `canal-con-enlace`, tiene uno público para compartirlo.
+    in property <bool> canal;
+    in property <bool> silenciado;
+    in property <bool> canal-con-enlace;
+    in-out property <bool> dejando-canal;
+    property <bool> con-columna: !root.lite && !root.canal;
+    callback publicacion-vista(string);
+    callback silenciar(bool);
+    callback compartir-canal();
+    // true: dejar de seguirlo; false: cancelar.
+    callback dejar-canal(bool);
     // Respondiendo a un mensaje: encima del cuadro de escribir, a quién y un trozo; Esc o × lo
     // quitan.
     in property <bool> respondiendo;
@@ -1652,6 +1729,10 @@ export component VentanaConversacion inherits Window {
             }
             Rectangle {
             vertical-stretch: 1;
+            // Detrás de las tarjetas de un canal.
+            if root.canal: Rectangle {
+                background: #f3f7fc;
+            }
             VerticalLayout {
             // Cabecera de la conversación.
             Rectangle {
@@ -1662,8 +1743,8 @@ export component VentanaConversacion inherits Window {
                     padding-top: 10px;
                     padding-bottom: 10px;
                     spacing: 14px;
-                    // En el modo lite no hay columna de imágenes: el avatar va en la cabecera.
-                    if root.lite: VerticalLayout {
+                    // Sin columna de imágenes (modo lite, canales), el avatar va en la cabecera.
+                    if !root.con-columna: VerticalLayout {
                         alignment: center;
                         Rectangle {
                             width: 38px;
@@ -1691,7 +1772,7 @@ export component VentanaConversacion inherits Window {
                             spacing: 8px;
                             alignment: start;
                             // Presencia (§5).
-                            if !root.grupo && !root.bot: VerticalLayout {
+                            if !root.grupo && !root.bot && !root.canal: VerticalLayout {
                                 alignment: center;
                                 Punto {
                                     relleno: root.relleno-presencia;
@@ -1756,6 +1837,29 @@ export component VentanaConversacion inherits Window {
                             }
                         }
                     }
+                    if root.canal: VerticalLayout {
+                        alignment: center;
+                        BotonBarra {
+                            texto: root.silenciado ? "Silenciado" : "Silenciar";
+                            marcado: root.silenciado;
+                            // Campana (tachada si está silenciado).
+                            icono: "M 4 11 L 4 7 A 4 4 0 0 1 12 7 L 12 11 L 13.2 12.2 L 2.8 12.2 L 4 11 M 6.8 14 A 1.3 1.3 0 0 0 9.2 14"
+                                + (root.silenciado ? " M 2 2 L 14 14" : "");
+                            clicked => {
+                                root.silenciar(!root.silenciado);
+                            }
+                        }
+                    }
+                    // Quien lo administra no puede dejarlo sin más.
+                    if root.canal && root.solo-lectura: VerticalLayout {
+                        alignment: center;
+                        BotonSecundario {
+                            texto: "Siguiendo";
+                            clicked => {
+                                root.dejando-canal = true;
+                            }
+                        }
+                    }
                     if root.bot && !root.solo-lectura: VerticalLayout {
                         alignment: center;
                         BotonBarra {
@@ -1788,7 +1892,7 @@ export component VentanaConversacion inherits Window {
             HorizontalLayout {
                 vertical-stretch: 1;
 
-                if !root.lite && root.imagenes-izquierda: ColumnaImagenes {
+                if root.con-columna && root.imagenes-izquierda: ColumnaImagenes {
                     grupo: root.grupo;
                     iniciales-contacto: root.iniciales-contacto;
                     fondo-contacto: root.fondo-contacto;
@@ -1801,7 +1905,7 @@ export component VentanaConversacion inherits Window {
                     bot: root.bot;
                 }
 
-                if !root.lite && root.imagenes-izquierda: Rectangle {
+                if root.con-columna && root.imagenes-izquierda: Rectangle {
                     width: 1px;
                     background: #e1e9f3;
                 }
@@ -1849,7 +1953,11 @@ export component VentanaConversacion inherits Window {
                         for m in root.mensajes: FilaMensaje {
                             mensaje: m;
                             grupo: root.grupo;
+                            canal: root.canal;
                             puede-escribir: !root.solo-lectura;
+                            publicacion-vista(id) => {
+                                root.publicacion-vista(id);
+                            }
                             accion(id, a) => {
                                 root.accion-mensaje(id, a);
                             }
@@ -2546,16 +2654,25 @@ export component VentanaConversacion inherits Window {
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
+                            if root.canal-con-enlace: VerticalLayout {
+                                alignment: center;
+                                BotonSecundario {
+                                    texto: "Compartir canal";
+                                    clicked => {
+                                        root.compartir-canal();
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
-                if !root.lite: Rectangle {
+                if root.con-columna: Rectangle {
                     width: 1px;
                     background: #e1e9f3;
                 }
 
-                if !root.lite && !root.imagenes-izquierda: ColumnaImagenes {
+                if root.con-columna && !root.imagenes-izquierda: ColumnaImagenes {
                     grupo: root.grupo;
                     iniciales-contacto: root.iniciales-contacto;
                     fondo-contacto: root.fondo-contacto;
@@ -2920,6 +3037,14 @@ export component VentanaConversacion inherits Window {
                             }
                         }
                     }
+                }
+            }
+
+            if root.dejando-canal: DialogoDejar {
+                titulo: root.titulo;
+                privado: !root.canal-con-enlace;
+                cerrar(si) => {
+                    root.dejar-canal(si);
                 }
             }
 
