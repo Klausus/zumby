@@ -979,7 +979,7 @@ impl App {
                     }
                 }
             }
-            Aviso::Canales { turno, resultados, .. } => {
+            Aviso::Publicos { turno, resultados, .. } => {
                 let descubrir = self.descubrir.borrow().clone();
                 if let Some(d) = descubrir {
                     d.recibidos(self, turno, resultados);
@@ -1363,6 +1363,10 @@ impl App {
     /// Aviso emergente (o notificación del sistema) de un mensaje nuevo, si toca.
     fn avisar(&self, cuenta: &str, mensaje: &ChatMessage, en_directo: bool, enfocada: bool) {
         let Ok(Some(chat)) = self.nucleo.chat(cuenta, &mensaje.chat_id) else { return };
+        // Un grupo que solo se está mirando no avisa.
+        if chat.not_joined {
+            return;
+        }
         let estado = self.prefs.borrow().estado.clone();
         if !avisos::hay_que_avisar(&estado, &chat, mensaje, en_directo, enfocada) {
             return;

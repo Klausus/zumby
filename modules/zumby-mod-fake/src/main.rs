@@ -40,7 +40,7 @@ use zumby_protocol::{
 use zumby_protocol::{ChatKind, DeleteParams, EditParams, MessageActions, MessageDeletedEvent, MessageRef};
 use zumby_protocol::{EntityKind, MessageEditedEvent, MessageReactionsEvent, ReactParams, Reaction, TextEntity};
 use zumby_protocol::{
-    JoinChatParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchChannelsParams, SetMutedParams,
+    JoinChatParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchPublicParams, SetMutedParams,
     ViewMessagesParams,
 };
 
@@ -450,13 +450,16 @@ fn atender(
             }
             Ok(Value::Null)
         }
-        methods::SEARCH_CHANNELS => {
-            let p: SearchChannelsParams = parametros(params)?;
-            Ok(json!(datos::buscar_canales(&p.query)))
+        methods::SEARCH_PUBLIC => {
+            let p: SearchPublicParams = parametros(params)?;
+            Ok(json!(datos::buscar_publicos(&p.query)))
         }
         methods::JOIN_CHAT => {
             let p: JoinChatParams = parametros(params)?;
-            let chat = datos::seguir(&p.chat_id).ok_or_else(|| RpcError::new(1000, "no es un canal"))?;
+            if !matches!(datos::tipo(&p.chat_id), Some(ChatKind::Channel | ChatKind::Group)) {
+                return Err(RpcError::new(1000, "no es un canal ni un grupo"));
+            }
+            let chat = datos::seguir(&p.chat_id).ok_or_else(|| RpcError::new(1000, "no existe"))?;
             Ok(json!(chat))
         }
         methods::LEAVE_CHAT => {
@@ -480,6 +483,10 @@ fn atender(
         }
         methods::SEND_TEXT => {
             let p: SendTextParams = parametros(params)?;
+            // Al escribir por primera vez a un bot o a una persona, su chat pasa a la lista.
+            if datos::es_nuevo(&p.chat_id) {
+                despues.push((events::CHAT_UPDATED, json!(datos::seguir(&p.chat_id))));
+            }
             let mut enviado = mensaje_nuevo(&p.chat_id, None, MessageContent::plain_text(p.text.clone()));
             enviado.reply_to = p.reply_to.clone();
             enlazar(&mut enviado);

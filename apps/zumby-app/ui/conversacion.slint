@@ -1610,7 +1610,7 @@ export component VentanaConversacion inherits Window {
     in property <bool> silenciado;
     // Se está viendo sin seguirlo (desde «Descubrir canales»).
     in property <bool> sin-seguir;
-    callback seguir-canal();
+    callback unirse();
     callback descubrir(string);
     in property <bool> canal-con-enlace;
     in-out property <bool> dejando-canal;
@@ -1972,12 +1972,22 @@ export component VentanaConversacion inherits Window {
                             }
                         }
                     }
-                    if root.canal && root.sin-seguir: VerticalLayout {
+                    // Un bot al que aún no se ha escrito.
+                    if root.bot && root.sin-seguir: VerticalLayout {
                         alignment: center;
                         BotonPrincipal {
-                            texto: "Seguir";
+                            texto: "Iniciar";
                             clicked => {
-                                root.seguir-canal();
+                                root.reiniciar-bot();
+                            }
+                        }
+                    }
+                    if (root.canal || root.grupo) && root.sin-seguir: VerticalLayout {
+                        alignment: center;
+                        BotonPrincipal {
+                            texto: root.canal ? "Seguir" : "Unirse";
+                            clicked => {
+                                root.unirse();
                             }
                         }
                     }
@@ -2004,7 +2014,7 @@ export component VentanaConversacion inherits Window {
                             }
                         }
                     }
-                    if root.bot && !root.solo-lectura: VerticalLayout {
+                    if root.bot && !root.solo-lectura && !root.sin-seguir: VerticalLayout {
                         alignment: center;
                         BotonBarra {
                             texto: "Reiniciar bot";

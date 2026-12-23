@@ -29,8 +29,8 @@ use zumby_protocol::{
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 use zumby_protocol::{
-    FoundChannel, JoinChatParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchChannelsParams,
-    SetChatOpenParams, SetMutedParams, ViewMessagesParams,
+    FoundChat, JoinChatParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchPublicParams, SetChatOpenParams,
+    SetMutedParams, ViewMessagesParams,
 };
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
@@ -123,11 +123,11 @@ pub enum Aviso {
         cuenta: String,
         chat: String,
     },
-    /// Canales encontrados ([`Nucleo::buscar_canales`]). `turno` es el de la petición.
-    Canales {
+    /// Chats públicos encontrados ([`Nucleo::buscar_publicos`]). `turno` es el de la petición.
+    Publicos {
         cuenta: String,
         turno: u64,
-        resultados: Result<Vec<FoundChannel>, String>,
+        resultados: Result<Vec<FoundChat>, String>,
     },
     /// Lo que contesta un bot al pulsar un botón suyo ([`Nucleo::pulsar_boton`]).
     Boton {
@@ -651,27 +651,27 @@ impl Nucleo {
         });
     }
 
-    /// Busca canales públicos en el servicio (sin texto, los que recomienda). Llegan con
+    /// Busca canales, grupos, bots y personas en el servicio (sin texto, lo que recomienda). Llegan con
     /// `Aviso::Canales` y el mismo `turno`.
-    pub fn buscar_canales(&self, cuenta: &str, texto: &str, turno: u64) {
+    pub fn buscar_publicos(&self, cuenta: &str, texto: &str, turno: u64) {
         let Some(runtime) = &self.runtime else { return };
         let interno = self.interno.clone();
         let cuenta = cuenta.to_string();
-        let params = SearchChannelsParams { query: texto.into() };
+        let params = SearchPublicParams { query: texto.into() };
         runtime.spawn(async move {
             let buscar = async {
                 let viva = interno.cuenta(&cuenta)?;
-                let valor = viva.cuenta.llamar(methods::SEARCH_CHANNELS, json!(params)).await?;
+                let valor = viva.cuenta.llamar(methods::SEARCH_PUBLIC, json!(params)).await?;
                 Ok::<_, NucleoError>(serde_json::from_value(valor).map_err(ModuloError::from)?)
             };
             let resultados = buscar.await.map_err(|e| e.to_string());
-            (interno.avisar)(Aviso::Canales { cuenta, turno, resultados });
+            (interno.avisar)(Aviso::Publicos { cuenta, turno, resultados });
         });
     }
 
-    /// Prepara un canal encontrado para abrirlo sin seguirlo: se guarda aparte de la lista y se
+    /// Prepara un chat encontrado para abrirlo sin seguirlo: se guarda aparte de la lista y se
     /// olvida al volver a arrancar. Si ya se sigue, no cambia nada.
-    pub fn ver_canal(&self, cuenta: &str, canal: &ChatSummary) -> Result<(), NucleoError> {
+    pub fn ver_publico(&self, cuenta: &str, canal: &ChatSummary) -> Result<(), NucleoError> {
         let viva = self.interno.cuenta(cuenta)?;
         if viva.almacen().chat(&canal.id)?.is_some_and(|c| !c.not_joined) {
             return Ok(());
@@ -682,8 +682,8 @@ impl Nucleo {
         Ok(())
     }
 
-    /// Sigue un canal en el servicio. Pasa a la lista con `Aviso::Chats`; si falla, `Aviso::Fallo`.
-    pub fn seguir_canal(&self, cuenta: &str, chat: &str) {
+    /// Sigue un canal o entra en un grupo. Pasa a la lista con `Aviso::Chats`; si falla, `Aviso::Fallo`.
+    pub fn unirse(&self, cuenta: &str, chat: &str) {
         let Some(runtime) = &self.runtime else { return };
         let interno = self.interno.clone();
         let (cuenta, chat) = (cuenta.to_string(), chat.to_string());
@@ -699,7 +699,7 @@ impl Nucleo {
             match hecho.await {
                 Ok(()) => (interno.avisar)(Aviso::Chats { cuenta }),
                 Err(e) => {
-                    let error = format!("No se pudo seguir el canal: {e}");
+                    let error = format!("No se pudo entrar: {e}");
                     (interno.avisar)(Aviso::Fallo { cuenta, chat, error });
                 }
             }

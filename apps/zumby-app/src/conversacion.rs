@@ -1152,6 +1152,7 @@ impl Conversacion {
         // TODO(i18n): con Fluent (§9).
         let aviso = match chat.kind {
             ChatKind::Channel if chat.not_joined => "Estás viendo este canal sin seguirlo.",
+            _ if chat.not_joined => "Estás viendo este grupo sin haber entrado.",
             ChatKind::Channel => "Solo los administradores pueden publicar. Puedes reaccionar.",
             _ => "Solo los administradores pueden escribir en este grupo.",
         };

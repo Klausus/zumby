@@ -36,10 +36,10 @@ pub mod methods {
     pub const SET_MUTED: &str = "set_muted";
     /// Deja de seguir un canal o sale de un grupo (`LeaveChatParams`).
     pub const LEAVE_CHAT: &str = "leave_chat";
-    /// Busca canales públicos (`SearchChannelsParams`); sin texto, los que recomienda el servicio.
-    /// Contesta con una lista de [`FoundChannel`](crate::FoundChannel).
-    pub const SEARCH_CHANNELS: &str = "search_channels";
-    /// Sigue un canal (`JoinChatParams`). Contesta con su `ChatSummary`.
+    /// Busca canales, grupos, bots y personas (públicos, y los que ya tienes) (`SearchPublicParams`); sin texto, los que recomienda el servicio.
+    /// Contesta con una lista de [`FoundChat`](crate::FoundChat).
+    pub const SEARCH_PUBLIC: &str = "search_public";
+    /// Sigue un canal o entra en un grupo (`JoinChatParams`). Contesta con su `ChatSummary`.
     pub const JOIN_CHAT: &str = "join_chat";
     /// Pone o quita una reacción tuya (`ReactParams`). Los cambios llegan con `message_reactions`.
     pub const REACT: &str = "react";
@@ -274,7 +274,8 @@ pub struct ChatSummary {
     /// escribir a los miembros. La interfaz quita el cuadro de escribir.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
-    /// Un canal que se está viendo sin seguirlo: no sale en la lista de chats.
+    /// Un chat público que se está viendo sin seguirlo (o un bot al que aún no se ha escrito): no
+    /// sale en la lista de chats.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_joined: bool,
 }
@@ -850,21 +851,24 @@ pub struct SetMutedParams {
     pub muted: bool,
 }
 
-/// Parámetros de `search_channels`.
+/// Parámetros de `search_public`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SearchChannelsParams {
+pub struct SearchPublicParams {
     /// Un nombre, un `@usuario` o el enlace del canal. Vacío: los recomendados.
     #[serde(default)]
     pub query: String,
 }
 
-/// Un canal encontrado con `search_channels`.
+/// Un chat encontrado con `search_public`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FoundChannel {
-    /// `not_joined`, si no se sigue.
+pub struct FoundChat {
+    /// `not_joined`, si no está en tu lista.
     pub chat: ChatSummary,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    /// Usuarios al mes de un bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monthly_users: Option<u32>,
     /// El servicio ha comprobado que es quien dice ser.
     #[serde(default)]
     pub verified: bool,

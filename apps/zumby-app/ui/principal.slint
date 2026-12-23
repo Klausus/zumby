@@ -186,7 +186,7 @@ export component BotonDescubrir inherits Rectangle {
         background: zona.has-hover ? #eef5fd : #ffffff;
         Text {
             width: parent.width - 16px;
-            text: root.busqueda != "" ? "Buscar «" + root.busqueda + "» en otros canales" : "Descubrir canales";
+            text: root.busqueda != "" ? "Buscar «" + root.busqueda + "» fuera de tu lista" : "Descubrir canales, grupos y bots";
             color: #1f4f8a;
             font-size: 12px;
             font-weight: 600;
@@ -780,7 +780,8 @@ export component MainWindow inherits Window {
                 }
             }
 
-            if root.pestana == 2: BotonDescubrir {
+            // En Contactos, solo mientras se busca (por si no está en la lista).
+            if root.pestana == 2 || (root.pestana == 0 && buscador.texto != ""): BotonDescubrir {
                 busqueda: buscador.texto;
                 clicked => {
                     root.descubrir(buscador.texto);

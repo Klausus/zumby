@@ -32,8 +32,8 @@ use zumby_protocol::{
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 use zumby_protocol::{
-    FoundChannel, JoinChatParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchChannelsParams,
-    SetChatOpenParams, SetMutedParams, ViewMessagesParams,
+    FoundChat, JoinChatParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchPublicParams, SetChatOpenParams,
+    SetMutedParams, ViewMessagesParams,
 };
 
 /// Chats que se cargan de la lista principal (los más recientes).
@@ -389,9 +389,9 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
             silenciar(m, id_numerico(&p.chat_id)?, p.muted).await?;
             Ok(Value::Null)
         }
-        methods::SEARCH_CHANNELS => {
-            let p: SearchChannelsParams = parametros(params)?;
-            Ok(json!(buscar_canales(m, &p.query).await?))
+        methods::SEARCH_PUBLIC => {
+            let p: SearchPublicParams = parametros(params)?;
+            Ok(json!(buscar_publicos(m, &p.query).await?))
         }
         methods::JOIN_CHAT => {
             let p: JoinChatParams = parametros(params)?;
@@ -553,8 +553,10 @@ fn usuario_de(consulta: &str) -> Option<&str> {
     vale.then_some(usuario)
 }
 
-/// Canales públicos que se llaman así o, sin texto, los que recomienda Telegram.
-async fn buscar_canales(m: &Arc<Modulo>, consulta: &str) -> Result<Vec<FoundChannel>, RpcError> {
+/// Canales, grupos, bots y personas que se llaman así o, sin texto, los canales que recomienda
+/// Telegram. Primero el que se llama exactamente así, después los públicos y después los que ya
+/// se tienen (Telegram los da aparte).
+async fn buscar_publicos(m: &Arc<Modulo>, consulta: &str) -> Result<Vec<FoundChat>, RpcError> {
     let consulta = consulta.trim();
     let mut ids: Vec<i64> = Vec::new();
     if consulta.is_empty() {
@@ -562,47 +564,81 @@ async fn buscar_canales(m: &Arc<Modulo>, consulta: &str) -> Result<Vec<FoundChan
         ids = c.chat_ids;
     } else {
         let usuario = usuario_de(consulta);
-        // El que se llama exactamente así, el primero. Si no hay ninguno, da un error: no importa.
-        if let Some(u) = usuario
-            && let Ok(enums::Chat::Chat(c)) = functions::search_public_chat(u.into(), m.cliente()).await
-        {
-            ids.push(c.id);
-        }
-        let texto = usuario.unwrap_or(consulta).to_string();
-        let enums::Chats::Chats(c) = functions::search_public_chats(texto, m.cliente()).await.map_err(error_td)?;
-        for id in c.chat_ids {
-            if !ids.contains(&id) {
-                ids.push(id);
+        if let Some(u) = usuario {
+            match functions::search_public_chat(u.into(), m.cliente()).await {
+                Ok(enums::Chat::Chat(c)) => ids.push(c.id),
+                // Demasiadas búsquedas seguidas: que se sepa. Con otro error, es que nadie se llama así.
+                Err(e) if e.code == 429 => return Err(error_td(e)),
+                Err(_) => {}
             }
         }
+        let texto = usuario.unwrap_or(consulta).to_string();
+        let nuevos = functions::search_public_chats(texto.clone(), m.cliente()).await;
+        // Es la misma petición: TDLib ya tiene la respuesta.
+        let tuyos = functions::search_chats_on_server(texto, 20, m.cliente()).await;
+        for resultado in [nuevos, tuyos] {
+            match resultado {
+                Ok(enums::Chats::Chats(c)) => ids.extend(c.chat_ids),
+                Err(e) if ids.is_empty() => return Err(error_td(e)),
+                Err(_) => {}
+            }
+        }
+        let mut vistos = std::collections::HashSet::new();
+        ids.retain(|id| vistos.insert(*id));
     }
     // Los chats llegan como actualizaciones, antes que la respuesta: se espera a procesarlas.
     m.barrera().await;
-    let mut canales = Vec::new();
+    let mut encontrados = Vec::new();
     for id in ids {
-        // Solo canales: ni grupos, ni bots, ni personas.
-        let supergrupo = {
-            let estado = m.estado();
-            estado.chats.get(&id).filter(|c| c.tipo == ChatKind::Channel).and_then(|c| c.grupo).map(|g| g.1)
-        };
-        let Some(supergrupo) = supergrupo else { continue };
-        let Ok(enums::Supergroup::Supergroup(s)) = functions::get_supergroup(supergrupo, m.cliente()).await else {
-            continue;
-        };
-        let estado = m.estado();
-        let Some(c) = estado.chats.get(&id) else { continue };
-        let mut chat = resumen(id, c, &estado.silencio_ambito);
-        chat.not_joined = matches!(s.status, enums::ChatMemberStatus::Left | enums::ChatMemberStatus::Banned(_));
-        chat.members = chat.members.or(u32::try_from(s.member_count).ok().filter(|n| *n > 0));
-        let marcas = s.verification_status.as_ref();
-        canales.push(FoundChannel {
-            chat,
-            username: s.usernames.and_then(|n| n.active_usernames.into_iter().next()),
-            verified: marcas.is_some_and(|v| v.is_verified),
-            suspicious: marcas.is_some_and(|v| v.is_scam || v.is_fake),
-        });
+        if let Some(e) = encontrado(m, id).await {
+            encontrados.push(e);
+        }
     }
-    Ok(canales)
+    // Sin lo que se busca, que es cosa de cada uno.
+    let cuantos = |tipo| encontrados.iter().filter(|e| e.chat.kind == tipo).count();
+    eprintln!(
+        "[mod-telegram] búsqueda: {} canales, {} grupos, {} bots y {} personas",
+        cuantos(ChatKind::Channel),
+        cuantos(ChatKind::Group),
+        cuantos(ChatKind::Bot),
+        cuantos(ChatKind::Direct)
+    );
+    Ok(encontrados)
+}
+
+/// Los datos de un chat encontrado (de lo que ya sabe TDLib, sin preguntar a Telegram).
+async fn encontrado(m: &Arc<Modulo>, id: i64) -> Option<FoundChat> {
+    let (mut chat, grupo, usuario, en_lista) = {
+        let estado = m.estado();
+        let c = estado.chats.get(&id).filter(|c| !c.secreto)?;
+        (resumen(id, c, &estado.silencio_ambito), c.grupo, c.usuario, c.orden > 0)
+    };
+    chat.not_joined = !en_lista;
+    let mut mensuales = None;
+    let (nombres, marcas) = match (grupo, usuario) {
+        (Some((true, g)), _) => {
+            let enums::Supergroup::Supergroup(s) = functions::get_supergroup(g, m.cliente()).await.ok()?;
+            chat.members = chat.members.or(u32::try_from(s.member_count).ok().filter(|n| *n > 0));
+            chat.not_joined = matches!(s.status, enums::ChatMemberStatus::Left | enums::ChatMemberStatus::Banned(_));
+            (s.usernames, s.verification_status)
+        }
+        (_, Some(u)) => {
+            let enums::User::User(u) = functions::get_user(u, m.cliente()).await.ok()?;
+            if let enums::UserType::Bot(b) = &u.r#type {
+                mensuales = u32::try_from(b.active_user_count).ok().filter(|n| *n > 0);
+            }
+            (u.usernames, u.verification_status)
+        }
+        _ => (None, None),
+    };
+    let marcas = marcas.as_ref();
+    Some(FoundChat {
+        chat,
+        username: nombres.and_then(|n| n.active_usernames.into_iter().next()),
+        monthly_users: mensuales,
+        verified: marcas.is_some_and(|v| v.is_verified),
+        suspicious: marcas.is_some_and(|v| v.is_scam || v.is_fake),
+    })
 }
 
 /// Eventos de presencia de los chats individuales de la lista principal que cumplen `filtro`

@@ -1,5 +1,6 @@
-//! «Descubrir canales» (CLAUDE.md §13, fase 7): una ventana que busca canales públicos en el
-//! servicio o, sin escribir nada, enseña los que recomienda. Pulsar uno lo abre sin seguirlo.
+//! «Descubrir» (CLAUDE.md §13, fase 7): una ventana que busca canales, grupos, bots y personas en
+//! el servicio o, sin escribir nada, enseña los canales que recomienda. Pulsar uno lo abre sin
+//! seguirlo.
 //!
 //! Lo que se escribe aquí se manda al servicio (como en su app). El buscador de la lista de
 //! contactos no manda nada: solo mira en lo que ya sigues.
@@ -9,7 +10,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
-use zumby_core::protocolo::{ChatKind, FoundChannel};
+use zumby_core::protocolo::{ChatKind, ChatSummary, FoundChat};
 
 use crate::canales::compacto;
 use crate::{App, FiltroCuenta, VentanaDescubrir, conversacion, cuentas, lista};
@@ -18,13 +19,17 @@ use crate::{App, FiltroCuenta, VentanaDescubrir, conversacion, cuentas, lista};
 const RETARDO: Duration = Duration::from_millis(400);
 /// Telegram no busca con menos letras (límite de su servidor).
 const MINIMO: usize = 4;
+/// Cuántos de los que ya tienes se enseñan como mucho, para no tapar los nuevos.
+const TUYOS: usize = 5;
 
 pub struct Descubrir {
     pub ventana: VentanaDescubrir,
     cuenta: RefCell<String>,
     consulta: RefCell<String>,
+    /// Solo los de este tipo («canales», «grupos», «bots» o «personas»); vacío, todos.
+    tipo: RefCell<String>,
     /// Lo que ha contestado el servicio.
-    encontrados: RefCell<Vec<FoundChannel>>,
+    encontrados: RefCell<Vec<FoundChat>>,
     /// Cada búsqueda lleva un número: lo que llega de una anterior se descarta.
     turno: Cell<u64>,
     espera: Timer,
@@ -73,6 +78,7 @@ impl Descubrir {
             ventana,
             cuenta: RefCell::default(),
             consulta: RefCell::default(),
+            tipo: RefCell::default(),
             encontrados: RefCell::default(),
             turno: Cell::new(0),
             espera: Timer::default(),
@@ -101,11 +107,17 @@ impl Descubrir {
                 d.cambiar(app, &texto, Duration::ZERO);
             })
         });
+        w.on_elegir_tipo(|tipo| {
+            con(|app, d| {
+                *d.tipo.borrow_mut() = tipo.to_string();
+                d.pintar(app);
+            })
+        });
         w.on_ver(|id: SharedString| con(|app, d| d.ver(app, &id)));
         w.on_seguir(|id: SharedString| {
             con(|app, d| {
                 d.ventana.set_error(SharedString::new());
-                app.nucleo.seguir_canal(&d.cuenta.borrow(), &id);
+                app.nucleo.unirse(&d.cuenta.borrow(), &id);
             })
         });
         Ok(d)
@@ -147,7 +159,7 @@ impl Descubrir {
         let cuenta = self.cuenta.borrow().clone();
         // TODO(i18n): con Fluent (§9).
         let estado = if cuenta.is_empty() {
-            "Para buscar canales hace falta una cuenta activa.".to_string()
+            "Para buscar hace falta una cuenta activa.".to_string()
         } else if !texto.is_empty() && texto.trim_start_matches('@').chars().count() < MINIMO {
             format!("Escribe al menos {MINIMO} letras.")
         } else {
@@ -156,7 +168,7 @@ impl Descubrir {
             self.espera.start(TimerMode::SingleShot, retardo, move || {
                 con(|app, d| {
                     if d.turno.get() == turno {
-                        app.nucleo.buscar_canales(&d.cuenta.borrow(), &texto, turno);
+                        app.nucleo.buscar_publicos(&d.cuenta.borrow(), &texto, turno);
                     }
                 });
             });
@@ -167,7 +179,7 @@ impl Descubrir {
     }
 
     /// Ha contestado el servicio.
-    pub fn recibidos(&self, app: &App, turno: u64, resultados: Result<Vec<FoundChannel>, String>) {
+    pub fn recibidos(&self, app: &App, turno: u64, resultados: Result<Vec<FoundChat>, String>) {
         if turno != self.turno.get() {
             return;
         }
@@ -179,8 +191,8 @@ impl Descubrir {
                 *self.encontrados.borrow_mut() = v;
                 match (vacio, consulta.is_empty()) {
                     (false, _) => String::new(),
-                    (true, true) => "Escribe el nombre de un canal, su @nombre o su enlace.".into(),
-                    (true, false) => format!("No hay ningún canal público que se llame «{consulta}»."),
+                    (true, true) => "Escribe un nombre, un @nombre o un enlace.".into(),
+                    (true, false) => format!("No se ha encontrado nada con «{consulta}»."),
                 }
             }
             Err(e) => format!("No se pudo buscar: {e}"),
@@ -194,42 +206,52 @@ impl Descubrir {
         self.ventana.set_error(error.into());
     }
 
-    /// Pinta la lista: primero los que ya sigues y se llaman así (el servicio no los devuelve) y
+    /// Pinta la lista: primero los que ya tienes y se llaman así y
     /// después los encontrados. También cuando cambia la lista de chats, por si se ha seguido uno.
     pub fn pintar(&self, app: &App) {
         let cuenta = self.cuenta.borrow().clone();
         let consulta = lista::normalizar(self.consulta.borrow().as_str());
         let chats = app.nucleo.chats().unwrap_or_default();
-        let seguidos: Vec<_> =
-            chats.iter().filter(|(c, ch)| *c == cuenta && ch.kind == ChatKind::Channel).map(|(_, ch)| ch).collect();
+        let tuyos: Vec<_> = chats.iter().filter(|(c, _)| *c == cuenta).map(|(_, ch)| ch).collect();
         let encontrados = self.encontrados.borrow();
-        let fila = |id: &str, titulo: &str, detalle: String, siguiendo: bool| {
-            let (fondo, tinta) = conversacion::colores_avatar(titulo);
-            crate::CanalEncontrado {
-                id: id.into(),
-                titulo: crate::texto::una_linea(titulo).into(),
+        let tipo = self.tipo.borrow().clone();
+        let entra = |c: &ChatSummary| tipo.is_empty() || tipo == clave_tipo(c.kind);
+        let fila = |c: &ChatSummary, detalle: String, dentro: bool| {
+            let (fondo, tinta) = conversacion::colores_avatar(&c.title);
+            crate::PublicoEncontrado {
+                id: c.id.as_str().into(),
+                titulo: crate::texto::una_linea(&c.title).into(),
                 detalle: detalle.into(),
-                iniciales: conversacion::iniciales(titulo).into(),
+                iniciales: conversacion::iniciales(&c.title).into(),
                 fondo,
                 tinta,
-                siguiendo,
+                grupo: c.kind == ChatKind::Group,
+                bot: c.kind == ChatKind::Bot,
+                accion: accion(c.kind, dentro).into(),
+                dentro,
                 ..Default::default()
             }
         };
-        let mut filas: Vec<crate::CanalEncontrado> = seguidos
+        let mut filas: Vec<crate::PublicoEncontrado> = tuyos
             .iter()
-            .filter(|c| !consulta.is_empty() && lista::normalizar(&c.title).contains(&consulta))
+            .filter(|c| !consulta.is_empty() && entra(c) && lista::normalizar(&c.title).contains(&consulta))
             .filter(|c| !encontrados.iter().any(|e| e.chat.id == c.id))
-            .map(|c| fila(&c.id, &c.title, detalle(None, c.members), true))
+            .take(TUYOS)
+            .map(|c| fila(c, detalle(c.kind, None, c.members), true))
             .collect();
-        filas.extend(encontrados.iter().map(|e| {
-            let siguiendo = seguidos.iter().any(|c| c.id == e.chat.id);
-            crate::CanalEncontrado {
+        filas.extend(encontrados.iter().filter(|e| entra(&e.chat)).map(|e| {
+            let dentro = tuyos.iter().any(|c| c.id == e.chat.id);
+            let cuantos = e.monthly_users.or(e.chat.members);
+            crate::PublicoEncontrado {
                 verificado: e.verified,
                 sospechoso: e.suspicious,
-                ..fila(&e.chat.id, &e.chat.title, detalle(e.username.as_deref(), e.chat.members), siguiendo)
+                ..fila(&e.chat, detalle(e.chat.kind, e.username.as_deref(), cuantos), dentro)
             }
         }));
+        // TODO(i18n): con Fluent (§9).
+        let otros = filas.is_empty() && !encontrados.is_empty();
+        self.ventana.set_sin_de_este_tipo(otros);
+        self.ventana.set_tipo(tipo.as_str().into());
         self.ventana.set_recomendados(self.consulta.borrow().is_empty() && !filas.is_empty());
         self.ventana.set_canales(ModelRc::new(VecModel::from(filas)));
     }
@@ -239,7 +261,7 @@ impl Descubrir {
         let cuenta = self.cuenta.borrow().clone();
         let encontrado = self.encontrados.borrow().iter().find(|e| e.chat.id == id).map(|e| e.chat.clone());
         if let Some(chat) = encontrado
-            && let Err(e) = app.nucleo.ver_canal(&cuenta, &chat)
+            && let Err(e) = app.nucleo.ver_publico(&cuenta, &chat)
         {
             return self.fallo(&format!("No se pudo abrir: {e}"));
         }
@@ -258,15 +280,43 @@ impl Descubrir {
     }
 }
 
-/// «@rustaldia · 12,4 mil seguidores».
-fn detalle(usuario: Option<&str>, seguidores: Option<u32>) -> String {
+fn clave_tipo(tipo: ChatKind) -> &'static str {
+    match tipo {
+        ChatKind::Channel => "canales",
+        ChatKind::Group => "grupos",
+        ChatKind::Bot => "bots",
+        ChatKind::Direct => "personas",
+    }
+}
+
+/// Lo que pone a la derecha: el botón o, si ya está en la lista, que lo está.
+fn accion(tipo: ChatKind, dentro: bool) -> &'static str {
     // TODO(i18n): con Fluent (§9).
-    let seguidores = seguidores.map(|n| match n {
-        1 => "1 seguidor".to_string(),
-        1_000_000.. => format!("{} de seguidores", compacto(n)),
-        _ => format!("{} seguidores", compacto(n)),
+    match (tipo, dentro) {
+        (ChatKind::Channel, true) => "Siguiendo",
+        (_, true) => "En tu lista",
+        (ChatKind::Channel, false) => "Seguir",
+        (ChatKind::Group, false) => "Unirse",
+        (_, false) => "Abrir",
+    }
+}
+
+/// «Canal · @rustaldia · 12,4 mil seguidores».
+fn detalle(tipo: ChatKind, usuario: Option<&str>, cuantos: Option<u32>) -> String {
+    // TODO(i18n): con Fluent (§9).
+    let (nombre, uno, varios) = match tipo {
+        ChatKind::Channel => ("Canal", "seguidor", "seguidores"),
+        ChatKind::Group => ("Grupo", "participante", "participantes"),
+        ChatKind::Bot => ("Bot", "usuario al mes", "usuarios al mes"),
+        ChatKind::Direct => ("Persona", "", ""),
+    };
+    let cuantos = cuantos.filter(|_| tipo != ChatKind::Direct).map(|n| match n {
+        1 => format!("1 {uno}"),
+        1_000_000.. => format!("{} de {varios}", compacto(n)),
+        _ => format!("{} {varios}", compacto(n)),
     });
-    [usuario.map(|u| format!("@{u}")), seguidores].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    let partes = [Some(nombre.to_string()), usuario.map(|u| format!("@{u}")), cuantos];
+    partes.into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
 #[cfg(test)]
@@ -274,10 +324,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detalle_de_un_canal() {
-        assert_eq!(detalle(Some("rustaldia"), Some(12_430)), "@rustaldia · 12,4 mil seguidores");
-        assert_eq!(detalle(None, Some(1)), "1 seguidor");
-        assert_eq!(detalle(Some("x"), None), "@x");
-        assert_eq!(detalle(None, Some(3_000_000)), "3 M de seguidores");
+    fn detalle_de_cada_tipo() {
+        let casos = [
+            (ChatKind::Channel, Some("rustaldia"), Some(12_430), "Canal · @rustaldia · 12,4 mil seguidores"),
+            (ChatKind::Group, None, Some(1), "Grupo · 1 participante"),
+            (ChatKind::Bot, Some("un_bot"), Some(3_000_000), "Bot · @un_bot · 3 M de usuarios al mes"),
+            (ChatKind::Direct, Some("x"), None, "Persona · @x"),
+        ];
+        for (tipo, usuario, cuantos, texto) in casos {
+            assert_eq!(detalle(tipo, usuario, cuantos), texto);
+        }
     }
 }

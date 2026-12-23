@@ -1,27 +1,31 @@
-// «Descubrir canales»: buscar canales públicos en el servicio, verlos sin seguirlos y seguirlos.
+// «Descubrir»: buscar canales, grupos, bots y personas en el servicio, verlos sin seguirlos y entrar.
 import { ListView } from "std-widgets.slint";
-import { BarraTitulo, BotonSecundario, Estilo, MarcoVentana } from "comunes.slint";
+import { BarraTitulo, BotonSecundario, Estilo, IconoBot, IconoGrupo, MarcoVentana } from "comunes.slint";
 import { Entrada, FichaFiltro, FiltroCuenta } from "principal.slint";
 
-export struct CanalEncontrado {
+export struct PublicoEncontrado {
     id: string,
     titulo: string,
-    // «@rustaldia · 12,4 mil seguidores».
+    // «Canal · @rustaldia · 12,4 mil seguidores».
     detalle: string,
     iniciales: string,
     fondo: color,
     tinta: color,
-    siguiendo: bool,
+    grupo: bool,
+    bot: bool,
+    // «Seguir», «Unirse» o «Abrir»; si ya está en la lista (`dentro`), «Siguiendo» o «En tu lista».
+    accion: string,
+    dentro: bool,
     // El servicio dice que es el de verdad, o que es una estafa o una imitación.
     verificado: bool,
     sospechoso: bool,
 }
 
 export component VentanaDescubrir inherits Window {
-    title: "Zumby · Descubrir canales";
+    title: "Zumby · Descubrir";
     no-frame: true;
     background: transparent;
-    preferred-width: 440px;
+    preferred-width: 460px;
     preferred-height: 560px;
     min-width: 360px;
     min-height: 320px;
@@ -30,7 +34,7 @@ export component VentanaDescubrir inherits Window {
 
     in-out property <string> consulta;
     in property <[FiltroCuenta]> cuentas;
-    in property <[CanalEncontrado]> canales;
+    in property <[PublicoEncontrado]> canales;
     // Lo que se ve es lo que recomienda el servicio (sin buscar nada).
     in property <bool> recomendados;
     // «Buscando…», «No hay ningún canal…».
@@ -42,6 +46,11 @@ export component VentanaDescubrir inherits Window {
     callback cerrar();
     callback buscar(string);
     callback filtrar(string);
+    // Solo los de un tipo («canales», «grupos», «bots», «personas»; vacío, todos).
+    in property <string> tipo;
+    // Hay resultados, pero ninguno de ese tipo.
+    in property <bool> sin-de-este-tipo;
+    callback elegir-tipo(string);
     callback ver(string);
     callback seguir(string);
 
@@ -61,7 +70,8 @@ export component VentanaDescubrir inherits Window {
             VerticalLayout {
                 padding: 1px;
                 BarraTitulo {
-                    titulo: "Descubrir canales";
+                    titulo: "Descubrir";
+                    subtitulo: "canales, grupos, bots y personas";
                     arrastrar => {
                         root.arrastrar();
                     }
@@ -88,10 +98,28 @@ export component VentanaDescubrir inherits Window {
                             x: 10px;
                             width: parent.width - 20px;
                             height: parent.height;
-                            aviso: "Nombre, @nombre o enlace del canal";
+                            aviso: "Nombre, @nombre o enlace";
                             texto <=> root.consulta;
                             editado(t) => {
                                 root.buscar(t);
+                            }
+                        }
+                    }
+
+                    if !root.recomendados: HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        for t in [
+                            { id: "", texto: "Todo" },
+                            { id: "canales", texto: "Canales" },
+                            { id: "grupos", texto: "Grupos" },
+                            { id: "bots", texto: "Bots" },
+                            { id: "personas", texto: "Personas" },
+                        ]: FichaFiltro {
+                            texto: t.texto;
+                            activa: root.tipo == t.id;
+                            clicked => {
+                                root.elegir-tipo(t.id);
                             }
                         }
                     }
@@ -116,7 +144,7 @@ export component VentanaDescubrir inherits Window {
                     }
 
                     if root.recomendados: Text {
-                        text: "Recomendados para ti";
+                        text: "Canales recomendados para ti";
                         color: Estilo.cabecera-grupo;
                         font-size: 12px;
                         font-weight: 600;
@@ -134,7 +162,7 @@ export component VentanaDescubrir inherits Window {
                         x: 24px;
                         y: root.canales.length == 0 ? (parent.height - self.height) / 2 : parent.height - self.height - 12px;
                         width: parent.width - 48px;
-                        text: root.estado;
+                        text: root.sin-de-este-tipo ? "Hay resultados, pero ninguno de este tipo." : root.estado;
                         color: Estilo.secundario-2;
                         horizontal-alignment: center;
                         wrap: word-wrap;
@@ -162,7 +190,17 @@ export component VentanaDescubrir inherits Window {
                                         height: 38px;
                                         border-radius: 19px;
                                         background: c.fondo;
-                                        Text {
+                                        if c.grupo: IconoGrupo {
+                                            width: 18px;
+                                            height: 18px;
+                                            stroke: c.tinta;
+                                        }
+                                        if c.bot: IconoBot {
+                                            width: 20px;
+                                            height: 20px;
+                                            stroke: c.tinta;
+                                        }
+                                        if !c.grupo && !c.bot: Text {
                                             text: c.iniciales;
                                             color: c.tinta;
                                             font-weight: 600;
@@ -210,15 +248,19 @@ export component VentanaDescubrir inherits Window {
 
                                 VerticalLayout {
                                     alignment: center;
-                                    if c.siguiendo: Text {
-                                        text: "Siguiendo";
+                                    if c.dentro: Text {
+                                        text: c.accion;
                                         color: #2a7a37;
                                         font-size: 12px;
                                     }
-                                    if !c.siguiendo: BotonSecundario {
-                                        texto: "Seguir";
+                                    if !c.dentro: BotonSecundario {
+                                        texto: c.accion;
                                         clicked => {
-                                            root.seguir(c.id);
+                                            if (c.accion == "Abrir") {
+                                                root.ver(c.id);
+                                            } else {
+                                                root.seguir(c.id);
+                                            }
                                         }
                                     }
                                 }

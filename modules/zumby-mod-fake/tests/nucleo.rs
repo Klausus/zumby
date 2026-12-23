@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use zumby_core::clave::Clave;
 use zumby_core::nucleo::{Aviso, DescripcionCuenta, Nucleo};
+use zumby_core::protocolo::ChatKind;
 use zumby_core::protocolo::{ButtonAction, FormattedText, MessageStatus, SendInlineResultParams};
 use zumby_core::supervisor::EstadoCuenta;
 
@@ -540,9 +541,9 @@ fn descubrir_ver_y_seguir_un_canal() {
     };
     let (nucleo, rx) = arrancar();
     let buscar = |texto: &str, turno| {
-        nucleo.buscar_canales("fake-1", texto, turno);
-        match esperar(&rx, |a| matches!(a, Aviso::Canales { turno: t, .. } if *t == turno)) {
-            Aviso::Canales { resultados, .. } => resultados.unwrap(),
+        nucleo.buscar_publicos("fake-1", texto, turno);
+        match esperar(&rx, |a| matches!(a, Aviso::Publicos { turno: t, .. } if *t == turno)) {
+            Aviso::Publicos { resultados, .. } => resultados.unwrap(),
             _ => unreachable!(),
         }
     };
@@ -554,28 +555,45 @@ fn descubrir_ver_y_seguir_un_canal() {
 
     // Verlo sin seguirlo: tiene mensajes, pero no sale en la lista.
     let en_lista = |n: &Nucleo| n.chats().unwrap().iter().any(|(_, c)| c.id == canal.id);
-    nucleo.ver_canal("fake-1", &canal).unwrap();
+    nucleo.ver_publico("fake-1", &canal).unwrap();
     nucleo.ponerse_al_dia("fake-1", &canal.id);
     esperar(&rx, |a| matches!(a, Aviso::AlDia { chat, nuevos, .. } if *chat == canal.id && *nuevos > 0));
     assert!(!en_lista(&nucleo));
     assert!(!nucleo.historial("fake-1", &canal.id, None, 10).unwrap().is_empty());
+
+    // También salen grupos, bots y personas, por su nombre o por su usuario.
+    let tipos: Vec<ChatKind> = buscar("rust", 3).iter().map(|e| e.chat.kind).collect();
+    for tipo in [ChatKind::Channel, ChatKind::Group, ChatKind::Bot, ChatKind::Direct] {
+        assert!(tipos.contains(&tipo), "{tipo:?} en {tipos:?}");
+    }
+    let bot = buscar("@rust_docs_bot", 4).remove(0).chat;
+    // Al escribirle pasa a la lista.
+    nucleo.ver_publico("fake-1", &bot).unwrap();
+    let bot_en_lista = || nucleo.chats().unwrap().iter().any(|(_, c)| c.id == bot.id);
+    assert!(!bot_en_lista());
+    nucleo.enviar_texto("fake-1", &bot.id, FormattedText::plain("/start"), None);
+    let limite = Instant::now() + Duration::from_secs(5);
+    while !bot_en_lista() && Instant::now() < limite {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(bot_en_lista());
 
     // Al volver a arrancar no queda nada suyo.
     drop(nucleo);
     let (nucleo, rx) = arrancar();
     assert!(nucleo.chat("fake-1", &canal.id).unwrap().is_none());
 
-    nucleo.ver_canal("fake-1", &canal).unwrap();
-    nucleo.seguir_canal("fake-1", &canal.id);
+    nucleo.ver_publico("fake-1", &canal).unwrap();
+    nucleo.unirse("fake-1", &canal.id);
     let limite = Instant::now() + Duration::from_secs(5);
     while !en_lista(&nucleo) && Instant::now() < limite {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(en_lista(&nucleo));
     // Verlo otra vez no lo saca de la lista.
-    nucleo.ver_canal("fake-1", &canal).unwrap();
+    nucleo.ver_publico("fake-1", &canal).unwrap();
     assert!(en_lista(&nucleo));
-    nucleo.seguir_canal("fake-1", "1");
+    nucleo.unirse("fake-1", "1");
     esperar(&rx, |a| matches!(a, Aviso::Fallo { chat, .. } if chat == "1"));
 
     drop(nucleo);

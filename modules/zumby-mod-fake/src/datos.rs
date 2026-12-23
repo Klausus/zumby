@@ -9,8 +9,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use zumby_protocol::{
-    ChatKind, ChatMessage, ChatSummary, EntityKind, FormattedText, FoundChannel, LinkPreview, MediaFile,
-    MessageContent, MessageStatus, PresenceEvent, PresenceStatus, Reaction, TextEntity,
+    ChatKind, ChatMessage, ChatSummary, EntityKind, FormattedText, FoundChat, LinkPreview, MediaFile, MessageContent,
+    MessageStatus, PresenceEvent, PresenceStatus, Reaction, TextEntity,
 };
 
 pub const NOMBRE_PROPIO: &str = "Joan";
@@ -52,7 +52,7 @@ const CHATS: &[Chat] = &[
     ),
 ];
 
-/// Canales públicos que no se siguen (`search_channels`); al seguirlos salen en la lista.
+/// Chats públicos que no se siguen (`search_public`); al seguirlos salen en la lista.
 const PUBLICOS: &[Chat] = &[
     ("canal-1", "Rust al día", ChatKind::Channel, 0, &[("rustaldia", "Rust al día")], 40),
     (
@@ -66,6 +66,10 @@ const PUBLICOS: &[Chat] = &[
     ("canal-3", "Cocina fácil", ChatKind::Channel, 0, &[("cocinafacil", "Cocina fácil")], 60),
     ("canal-4", "Fotografía de montaña", ChatKind::Channel, 0, &[("fotomontana", "Fotografía de montaña")], 30),
     ("canal-5", "Rust GRATIS premium", ChatKind::Channel, 0, &[("rustgratis", "Rust GRATIS premium")], 5),
+    ("grupo-1", "Rust principiantes", ChatKind::Group, 0, &[("rustprincipiantes", "Leo Ros"), ("eva", "Eva Pons")], 45),
+    // Un bot al que aún no se ha escrito: sin mensajes.
+    ("bot-1", "Rust Docs Bot", ChatKind::Bot, 0, &[("rust_docs_bot", "Rust Docs Bot")], 0),
+    ("persona-1", "Rustam Ortiz", ChatKind::Direct, 0, &[("rustam_ortiz", "Rustam Ortiz")], 0),
 ];
 
 /// Seguidores de un canal.
@@ -80,21 +84,19 @@ fn seguidores(chat: &str) -> u32 {
     }
 }
 
-/// Canales públicos en los que está `texto` (o su usuario); sin texto, unos recomendados.
-pub fn buscar_canales(texto: &str) -> Vec<FoundChannel> {
+/// Los chats en los que está `texto` (o su usuario); sin texto, unos canales recomendados.
+pub fn buscar_publicos(texto: &str) -> Vec<FoundChat> {
     let texto = texto.trim().trim_start_matches('@').to_lowercase();
-    PUBLICOS
-        .iter()
-        .chain(CHATS.iter().filter(|c| c.2 == ChatKind::Channel))
+    todos()
+        .chain(PUBLICOS)
         .filter(|c| match texto.as_str() {
-            "" => !sigue(c.0) && c.0 != "canal-5",
+            "" => !sigue(c.0) && c.2 == ChatKind::Channel && c.0 != "canal-5",
             t => c.1.to_lowercase().contains(t) || c.4[0].0.contains(t),
         })
-        // Como Telegram: los que ya se siguen no salen.
-        .filter(|c| !sigue(c.0))
-        .map(|c| FoundChannel {
-            chat: ChatSummary { not_joined: true, ..resumen(c) },
-            username: Some(c.4[0].0.into()),
+        .map(|c| FoundChat {
+            chat: ChatSummary { not_joined: !sigue(c.0), ..resumen(c) },
+            username: PUBLICOS.iter().any(|p| p.0 == c.0).then(|| c.4[0].0.into()),
+            monthly_users: (c.2 == ChatKind::Bot).then_some(31_200),
             verified: c.0 == "canal-1",
             suspicious: c.0 == "canal-5",
         })
@@ -110,13 +112,19 @@ fn sigue(chat: &str) -> bool {
     }
 }
 
+/// Mete un chat en la lista: al seguirlo o al escribirle por primera vez.
 pub fn seguir(chat: &str) -> Option<ChatSummary> {
-    let c = buscar(chat).filter(|c| c.2 == ChatKind::Channel)?;
+    let c = buscar(chat)?;
     DEJADOS.lock().unwrap().retain(|d| d != chat);
     if !sigue(chat) {
         SEGUIDOS.lock().unwrap().push(chat.into());
     }
     Some(resumen(c))
+}
+
+/// Está sin seguir (o sin haberle escrito).
+pub fn es_nuevo(chat: &str) -> bool {
+    buscar(chat).is_some() && !sigue(chat)
 }
 
 pub fn dejar(chat: String) {
@@ -355,14 +363,14 @@ pub fn chats() -> Vec<ChatSummary> {
 }
 
 fn resumen(&(id, titulo, tipo, no_leidos, participantes, _): &Chat) -> ChatSummary {
-    let ultimo = mensaje(id, total(id));
+    let ultimo = (total(id) > 0).then(|| mensaje(id, total(id)));
     ChatSummary {
         id: id.into(),
         title: titulo.into(),
         kind: tipo,
         unread: no_leidos,
-        last_message: Some(ultimo.content.text().chars().take(100).collect()),
-        last_activity: Some(ultimo.date),
+        last_message: ultimo.as_ref().map(|u| u.content.text().chars().take(100).collect()),
+        last_activity: ultimo.map(|u| u.date),
         // Para ver los dos pies: los chats individuales, de extremo a extremo.
         encryption: Some(if tipo == ChatKind::Direct {
             zumby_protocol::Encryption::EndToEnd
@@ -374,12 +382,14 @@ fn resumen(&(id, titulo, tipo, no_leidos, participantes, _): &Chat) -> ChatSumma
         // canal, uno grande.
         members: match tipo {
             ChatKind::Group if id == "8" => Some(MIEMBROS_SALA),
+            ChatKind::Group if id == "grupo-1" => Some(5_840),
             ChatKind::Group => Some(participantes.len() as u32 + 1),
             ChatKind::Channel => Some(seguidores(id)),
             _ => None,
         },
         // En el canal no puedes escribir (no eres administrador).
-        read_only: tipo == ChatKind::Channel,
+        // Ni en un grupo en el que no has entrado.
+        read_only: tipo == ChatKind::Channel || (tipo == ChatKind::Group && !sigue(id)),
         not_joined: false,
     }
 }
