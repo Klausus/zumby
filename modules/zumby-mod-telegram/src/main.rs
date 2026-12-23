@@ -846,12 +846,13 @@ async fn buscar_con_bot(m: &Modulo, p: &InlineQueryParams) -> Result<InlineResul
     let chat = id_numerico(&p.chat_id)?;
     let Some(bot) = buscador(m, &p.bot).await else { return Ok(InlineResults::default()) };
     let enums::InlineQueryResults::InlineQueryResults(r) =
-        functions::get_inline_query_results(bot, chat, None, p.query.clone(), String::new(), m.cliente())
+        functions::get_inline_query_results(bot, chat, None, p.query.clone(), p.offset.clone(), m.cliente())
             .await
             .map_err(error_td)?;
     Ok(InlineResults {
         query_id: r.inline_query_id.to_string(),
         results: r.results.iter().map(convertir::encontrado).collect(),
+        next_offset: r.next_offset,
     })
 }
 

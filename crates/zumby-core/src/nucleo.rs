@@ -119,6 +119,8 @@ pub enum Aviso {
         cuenta: String,
         chat: String,
         turno: u64,
+        /// La página que se pidió (vacío, la primera).
+        pagina: String,
         resultados: Result<InlineResults, String>,
     },
     /// Un bot pone, cambia o quita su teclado.
@@ -785,12 +787,14 @@ impl Nucleo {
         });
     }
 
-    /// Busca con un bot (`@bot texto`). Contesta con `Aviso::Encontrado`, con el mismo `turno`.
-    pub fn buscar_con_bot(&self, cuenta: &str, chat: &str, bot: &str, texto: &str, turno: u64) {
+    /// Busca con un bot (`@bot texto`). `pagina` es el `next_offset` de la anterior. Contesta con `Aviso::Encontrado`, con el mismo `turno`.
+    pub fn buscar_con_bot(&self, cuenta: &str, chat: &str, bot: &str, texto: &str, pagina: &str, turno: u64) {
         let Some(runtime) = &self.runtime else { return };
         let interno = self.interno.clone();
         let (cuenta, chat) = (cuenta.to_string(), chat.to_string());
-        let params = InlineQueryParams { chat_id: chat.clone(), bot: bot.into(), query: texto.into() };
+        let params =
+            InlineQueryParams { chat_id: chat.clone(), bot: bot.into(), query: texto.into(), offset: pagina.into() };
+        let pagina = pagina.to_string();
         runtime.spawn(async move {
             let buscar = async {
                 let viva = interno.cuenta(&cuenta)?;
@@ -798,7 +802,7 @@ impl Nucleo {
                 Ok::<_, NucleoError>(serde_json::from_value(valor).map_err(ModuloError::from)?)
             };
             let resultados = buscar.await.map_err(|e| e.to_string());
-            (interno.avisar)(Aviso::Encontrado { cuenta, chat, turno, resultados });
+            (interno.avisar)(Aviso::Encontrado { cuenta, chat, turno, pagina, resultados });
         });
     }
 

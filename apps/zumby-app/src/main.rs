@@ -37,7 +37,8 @@
 //!   --escribir TEXTO      (con --abrir) deja TEXTO en el cuadro, sin enviarlo («/», los comandos)
 //!   --boton ID:F:C        (con --abrir) pulsa el botón de la fila F y columna C del mensaje ID
 //!                         (o «ultimo»); con @MS detrás, a los MS milisegundos. Con
-//!                         «encontrado» como ID, envía el resultado F de la búsqueda
+//!                         «encontrado» como ID, envía el resultado F de la búsqueda, y
+//!                         con «elegir», se mueve a él. Varios, separados por comas
 //!   --maximizar           (con --abrir) maximiza la conversación y la restaura, y dice su
 //!                         posición y tamaño en cada paso
 //!   --rueda N             (con --abrir) mueve la rueda del ratón N veces hacia arriba sobre la
@@ -605,14 +606,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             if let Some(texto) = &escribir {
                 c.ventana.set_borrador(texto.as_str().into());
             }
-            if let Some([id, fila, columna]) = boton.as_deref().map(|b| b.splitn(3, ':').collect::<Vec<_>>()).as_deref()
-            {
+            for b in boton.iter().flat_map(|b| b.split(',')) {
+                let partes: Vec<&str> = b.splitn(3, ':').collect();
+                let [id, fila, columna] = partes[..] else { continue };
                 // La columna puede llevar un retraso en ms: `ultimo:0:0@2500`.
                 let (columna, ms) = columna.split_once('@').unwrap_or((columna, "0"));
                 let (fila, columna) = (fila.parse().unwrap_or(-1), columna.parse().unwrap_or(-1));
                 let (c, app, id) = (Rc::downgrade(&c), debil.clone(), id.to_string());
                 Timer::single_shot(Duration::from_millis(ms.parse().unwrap_or(0)), move || {
                     let (Some(c), Some(app)) = (c.upgrade(), app.upgrade()) else { return };
+                    if id == "elegir" {
+                        return c.ventana.set_encontrado_elegido(fila);
+                    }
                     if id == "encontrado" {
                         return c.ventana.invoke_enviar_encontrado(fila);
                     }
@@ -856,10 +861,10 @@ impl App {
                     c.respuesta_boton(respuesta);
                 }
             }
-            Aviso::Encontrado { cuenta, chat, turno, resultados } => {
+            Aviso::Encontrado { cuenta, chat, turno, pagina, resultados } => {
                 let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
                 if let Some(c) = abierta {
-                    c.encontrado(turno, resultados);
+                    c.encontrado(turno, &pagina, resultados);
                 }
             }
             Aviso::Teclado { cuenta, evento } => {

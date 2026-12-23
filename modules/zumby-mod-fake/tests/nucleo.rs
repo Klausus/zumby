@@ -489,15 +489,24 @@ fn bot_con_botones_y_teclado() {
     assert_eq!(guardado(&evento.message_id).unwrap().mensaje.buttons[0][0].text, "Ver logs");
 
     // Buscar con el bot y enviar un resultado. Con quien no es un bot, nada.
-    let buscar = |bot: &str, turno: u64| {
-        nucleo.buscar_con_bot("fake-1", "6", bot, "2.14", turno);
+    let buscar = |bot: &str, texto: &str, pagina: &str, turno: u64| {
+        nucleo.buscar_con_bot("fake-1", "6", bot, texto, pagina, turno);
         let a = esperar(&rx, |a| matches!(a, Aviso::Encontrado { turno: t, .. } if *t == turno));
         let Aviso::Encontrado { resultados, .. } = a else { unreachable!() };
         resultados.unwrap()
     };
-    assert_eq!(buscar("ana", 1).query_id, "");
-    let r = buscar("despliegues_bot", 2);
-    assert_eq!(r.results.len(), 1);
+    assert_eq!(buscar("ana", "2.14", "", 1).query_id, "");
+    let r = buscar("despliegues_bot", "2.14", "", 2);
+    assert_eq!((r.results.len(), r.next_offset.as_str()), (1, ""));
+    // Por páginas, hasta la última.
+    let (mut ids, mut pagina) = (Vec::new(), String::new());
+    for turno in 3..7 {
+        let p = buscar("despliegues_bot", "", &pagina, turno);
+        ids.extend(p.results.into_iter().map(|r| r.id));
+        pagina = p.next_offset;
+    }
+    assert!(pagina.is_empty());
+    assert_eq!((ids.len(), ids[0].as_str(), ids[37].as_str()), (38, "v2.37.0", "v2.0.0"));
     let params = SendInlineResultParams {
         chat_id: "6".into(),
         query_id: r.query_id,

@@ -379,6 +379,9 @@ fn atender(
         }
         methods::SEND_INLINE_RESULT => {
             let p: zumby_protocol::SendInlineResultParams = parametros(params)?;
+            if !bot::es_de(&p.query_id, &p.result_id) {
+                return Err(RpcError::new(1000, "ese resultado no es de esa búsqueda"));
+            }
             let texto = FormattedText::plain(format!("Versión {}", p.result_id));
             let mut enviado = mensaje_nuevo(&p.chat_id, None, MessageContent::plain_text(texto));
             enviado.reply_to = p.reply_to;

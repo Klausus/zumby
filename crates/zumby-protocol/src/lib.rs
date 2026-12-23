@@ -737,15 +737,22 @@ pub struct InlineQueryParams {
     /// Nombre de usuario del bot, sin la arroba.
     pub bot: String,
     pub query: String,
+    /// Página: el `next_offset` de la anterior (vacío, la primera).
+    #[serde(default)]
+    pub offset: String,
 }
 
 /// Lo que encuentra un bot. Vacío también si no es un bot o no busca.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InlineResults {
+    /// Cada página tiene el suyo: es el que se manda al enviar uno de sus resultados.
     #[serde(default)]
     pub query_id: String,
     #[serde(default)]
     pub results: Vec<InlineResult>,
+    /// Para pedir la página siguiente (vacío: no hay más).
+    #[serde(default)]
+    pub next_offset: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

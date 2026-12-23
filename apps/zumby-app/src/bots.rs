@@ -39,8 +39,11 @@ struct Busqueda {
     turno: u64,
     /// Bot (en minúsculas) y texto.
     que: Option<(String, String)>,
-    consulta: String,
-    resultados: Vec<InlineResult>,
+    /// Cada uno, con la consulta de su página (es la que se manda al enviarlo).
+    resultados: Vec<(String, InlineResult)>,
+    /// La página siguiente (vacía: no hay más) y si ya se ha pedido.
+    siguiente: String,
+    pidiendo: bool,
     /// Nombres que se sabe que son de bots que buscan: solo con ellos sale «Buscando…».
     conocidos: HashSet<String>,
 }
@@ -50,6 +53,12 @@ pub const MINIATURA: &str = "encontrado:";
 
 /// Lo que se espera tras la última tecla antes de preguntar al bot.
 const RETARDO_BUSQUEDA: Duration = Duration::from_millis(400);
+
+/// La página siguiente se pide cuando se ve uno de los últimos resultados.
+const ANTES_DEL_FINAL: usize = 5;
+
+/// Con tantos resultados ya no se piden más: es mejor afinar la búsqueda.
+const MAXIMO_RESULTADOS: usize = 500;
 
 /// `@bot texto` al principio del cuadro: el bot y lo que se busca.
 fn busqueda_en(escrito: &str) -> Option<(String, String)> {
@@ -140,6 +149,8 @@ impl Conversacion {
         }
         b.turno += 1;
         b.que.clone_from(&que);
+        b.siguiente.clear();
+        b.pidiendo = false;
         let Some((bot, texto)) = que else {
             drop(b);
             self.bot.espera.stop();
@@ -156,15 +167,35 @@ impl Conversacion {
         let (app, cuenta, chat) = (Rc::downgrade(app), self.cuenta.clone(), self.chat.clone());
         self.bot.espera.start(TimerMode::SingleShot, RETARDO_BUSQUEDA, move || {
             if let Some(app) = app.upgrade() {
-                app.nucleo.buscar_con_bot(&cuenta, &chat, &bot, &texto, turno);
+                app.nucleo.buscar_con_bot(&cuenta, &chat, &bot, &texto, "", turno);
             }
         });
     }
 
     /// Llega lo que ha encontrado el bot.
-    pub fn encontrado(&self, turno: u64, resultados: Result<InlineResults, String>) {
+    pub fn encontrado(&self, turno: u64, pagina: &str, resultados: Result<InlineResults, String>) {
         let mut b = self.bot.busqueda.borrow_mut();
         if b.turno != turno {
+            return;
+        }
+        if !pagina.is_empty() {
+            b.pidiendo = false;
+            match resultados {
+                Ok(r) => {
+                    // Un bot que repite la página no la repite sin fin.
+                    b.siguiente = if r.next_offset == pagina { String::new() } else { r.next_offset };
+                    let filas: Vec<Encontrado> = r.results.iter().map(fila_encontrado).collect();
+                    b.resultados.extend(r.results.into_iter().map(|x| (r.query_id.clone(), x)));
+                    drop(b);
+                    // Se añaden al final: ni la lista ni lo elegido se mueven.
+                    let modelo = self.ventana.get_encontrado();
+                    if let Some(m) = modelo.as_any().downcast_ref::<VecModel<Encontrado>>() {
+                        m.extend(filas);
+                    }
+                }
+                // Lo que ya había sigue valiendo; se vuelve a pedir al ver otra vez el final.
+                Err(e) => eprintln!("[zumby] no han llegado más resultados del bot: {e}"),
+            }
             return;
         }
         // TODO(i18n): con Fluent (§9).
@@ -175,9 +206,9 @@ impl Conversacion {
                 if let Some((bot, _)) = b.que.clone() {
                     b.conocidos.insert(bot);
                 }
-                b.consulta = r.query_id;
-                b.resultados = r.results;
-                let filas: Vec<Encontrado> = b.resultados.iter().map(fila_encontrado).collect();
+                let filas: Vec<Encontrado> = r.results.iter().map(fila_encontrado).collect();
+                b.siguiente = r.next_offset;
+                b.resultados = r.results.into_iter().map(|x| (r.query_id.clone(), x)).collect();
                 let estado = if filas.is_empty() { "Sin resultados" } else { "" };
                 (filas, estado.to_string())
             }
@@ -201,10 +232,23 @@ impl Conversacion {
         v.set_estado_busqueda(estado.into());
     }
 
-    /// Se ve la fila `n` de los resultados: su miniatura.
+    /// Se ve la fila `n` de los resultados: su miniatura y, cerca del final, la página siguiente.
+    fn ver_encontrado(&self, app: &App, n: i32) {
+        self.pedir_miniatura(app, n);
+        let mut b = self.bot.busqueda.borrow_mut();
+        let cerca = n as usize + ANTES_DEL_FINAL >= b.resultados.len();
+        if !cerca || b.pidiendo || b.siguiente.is_empty() || b.resultados.len() >= MAXIMO_RESULTADOS {
+            return;
+        }
+        let Some((bot, texto)) = b.que.clone() else { return };
+        b.pidiendo = true;
+        app.nucleo.buscar_con_bot(&self.cuenta, &self.chat, &bot, &texto, &b.siguiente, b.turno);
+    }
+
     fn pedir_miniatura(&self, app: &App, n: i32) {
         let b = self.bot.busqueda.borrow();
-        let fichero = usize::try_from(n).ok().and_then(|n| b.resultados.get(n)).and_then(|r| r.thumbnail_id.clone());
+        let fichero =
+            usize::try_from(n).ok().and_then(|n| b.resultados.get(n)).and_then(|(_, r)| r.thumbnail_id.clone());
         drop(b);
         if let Some(f) = fichero {
             app.nucleo.descargar(&self.cuenta, &f);
@@ -215,7 +259,13 @@ impl Conversacion {
     pub fn miniatura_descargada(&self, app: &App, fichero: &str, ruta: &Result<PathBuf, String>) {
         let Ok(ruta) = ruta else { return };
         let b = self.bot.busqueda.borrow();
-        for (n, _) in b.resultados.iter().enumerate().filter(|(_, r)| r.thumbnail_id.as_deref() == Some(fichero)) {
+        let filas = self.ventana.get_encontrado();
+        for (n, (_, r)) in b.resultados.iter().enumerate() {
+            // Si varios comparten imagen, a los que ya la tienen no se les prepara otra vez.
+            let falta = filas.row_data(n).is_some_and(|f| !f.con_miniatura);
+            if !falta || r.thumbnail_id.as_deref() != Some(fichero) {
+                continue;
+            }
             let _ = app.imagenes.send(Peticion {
                 cuenta: self.cuenta.clone(),
                 chat: self.chat.clone(),
@@ -244,10 +294,10 @@ impl Conversacion {
     /// Envía el resultado `n`, y el cuadro se vacía.
     fn enviar_encontrado(&self, app: &App, n: i32) {
         let b = self.bot.busqueda.borrow();
-        let Some(r) = usize::try_from(n).ok().and_then(|n| b.resultados.get(n)) else { return };
+        let Some((consulta, r)) = usize::try_from(n).ok().and_then(|n| b.resultados.get(n)) else { return };
         let params = SendInlineResultParams {
             chat_id: self.chat.clone(),
-            query_id: b.consulta.clone(),
+            query_id: consulta.clone(),
             result_id: r.id.clone(),
             reply_to: self.tomar_respuesta(),
         };
@@ -398,7 +448,7 @@ impl Conversacion {
         });
         v.on_ver_encontrado({
             let con = con.clone();
-            move |n| con(&|c, app| c.pedir_miniatura(app, n))
+            move |n| con(&|c, app| c.ver_encontrado(app, n))
         });
         v.on_enviar_encontrado({
             let con = con.clone();

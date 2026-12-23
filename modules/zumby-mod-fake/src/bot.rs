@@ -174,14 +174,18 @@ fn bajar_video(salida: &Salida, menu: &ChatMessage) {
     salida.evento(events::MESSAGE, json!(mensaje_nuevo(CHAT, Some(AUTOR), video)));
 }
 
-/// Lo que encuentra al escribir `@despliegues_bot texto`.
+/// Resultados por página.
+const PAGINA: usize = 10;
+
+/// Lo que encuentra al escribir `@despliegues_bot texto`. La consulta es `texto|página`.
 pub fn buscar(p: &InlineQueryParams) -> InlineResults {
     if p.bot != USUARIO {
         return InlineResults::default();
     }
     let busca = p.query.trim().to_lowercase();
-    let results = (0..12)
-        .map(|n| format!("v2.{}.0", 14 - n))
+    let desde: usize = p.offset.parse().unwrap_or(0);
+    let mut results: Vec<_> = (0..38)
+        .map(|n| format!("v2.{}.0", 37 - n))
         .filter(|v| v.contains(&busca))
         .map(|v| InlineResult {
             title: format!("Versión {v}"),
@@ -189,8 +193,19 @@ pub fn buscar(p: &InlineQueryParams) -> InlineResults {
             thumbnail_id: crate::datos::MEDIOS.get().map(|_| "foto.png".into()),
             id: v,
         })
+        .skip(desde)
+        .take(PAGINA + 1)
         .collect();
-    InlineResults { query_id: "1".into(), results }
+    let next_offset = if results.len() > PAGINA { (desde + PAGINA).to_string() } else { String::new() };
+    results.truncate(PAGINA);
+    InlineResults { query_id: format!("{busca}|{desde}"), results, next_offset }
+}
+
+/// El resultado es de esa página (en Telegram, cada una tiene su id de consulta).
+pub fn es_de(consulta: &str, resultado: &str) -> bool {
+    let Some((query, offset)) = consulta.split_once('|') else { return false };
+    let p = InlineQueryParams { chat_id: CHAT.into(), bot: USUARIO.into(), query: query.into(), offset: offset.into() };
+    buscar(&p).results.iter().any(|r| r.id == resultado)
 }
 
 /// Contesta a lo que se le escribe.
