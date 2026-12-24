@@ -21,6 +21,19 @@ export struct PublicoEncontrado {
     sospechoso: bool,
 }
 
+// Una publicación de un canal encontrada por lo que dice.
+export struct PublicacionEncontrada {
+    canal: string,
+    // «@rustaldia · 12 dic · 3,4 mil visualizaciones».
+    detalle: string,
+    texto: string,
+    iniciales: string,
+    fondo: color,
+    tinta: color,
+    verificado: bool,
+    sospechoso: bool,
+}
+
 export component VentanaDescubrir inherits Window {
     title: "Zumby · Descubrir";
     no-frame: true;
@@ -51,6 +64,16 @@ export component VentanaDescubrir inherits Window {
     // Hay resultados, pero ninguno de ese tipo.
     in property <bool> sin-de-este-tipo;
     callback elegir-tipo(string);
+    // Con el tipo «publicaciones»: lo encontrado, si hay más y cuántas búsquedas quedan.
+    in property <[PublicacionEncontrada]> publicaciones;
+    in property <bool> hay-mas;
+    in property <string> limites;
+    // Por palabras se busca al pulsar Intro o el botón, no al escribir.
+    in property <bool> puede-buscar;
+    property <bool> en-publicaciones: root.tipo == "publicaciones";
+    callback buscar-ya();
+    callback mas();
+    callback ver-publicacion(int);
     callback ver(string);
     callback seguir(string);
 
@@ -88,8 +111,11 @@ export component VentanaDescubrir inherits Window {
                     alignment: start;
                     padding: 12px;
                     spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
                     Rectangle {
                         height: 32px;
+                        horizontal-stretch: 1;
                         border-radius: 4px;
                         border-width: 1px;
                         border-color: buscador.enfocada ? Estilo.acento : Estilo.borde-control;
@@ -98,10 +124,39 @@ export component VentanaDescubrir inherits Window {
                             x: 10px;
                             width: parent.width - 20px;
                             height: parent.height;
-                            aviso: "Nombre, @nombre o enlace";
+                            aviso: root.en-publicaciones ? "#etiqueta o palabras" : "Nombre, @nombre o enlace";
                             texto <=> root.consulta;
                             editado(t) => {
                                 root.buscar(t);
+                            }
+                            aceptado => {
+                                root.buscar-ya();
+                            }
+                        }
+                    }
+                    if root.en-publicaciones: VerticalLayout {
+                        alignment: center;
+                        BotonSecundario {
+                            texto: "Buscar";
+                            habilitado: root.puede-buscar;
+                            clicked => {
+                                root.buscar-ya();
+                            }
+                        }
+                    }
+                    }
+
+                    if root.recomendados: HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        for t in [
+                            { id: "", texto: "Todo" },
+                            { id: "publicaciones", texto: "Publicaciones" },
+                        ]: FichaFiltro {
+                            texto: t.texto;
+                            activa: root.tipo == t.id;
+                            clicked => {
+                                root.elegir-tipo(t.id);
                             }
                         }
                     }
@@ -115,6 +170,7 @@ export component VentanaDescubrir inherits Window {
                             { id: "grupos", texto: "Grupos" },
                             { id: "bots", texto: "Bots" },
                             { id: "personas", texto: "Personas" },
+                            { id: "publicaciones", texto: "Publicaciones" },
                         ]: FichaFiltro {
                             texto: t.texto;
                             activa: root.tipo == t.id;
@@ -134,6 +190,13 @@ export component VentanaDescubrir inherits Window {
                                 root.filtrar(c.id);
                             }
                         }
+                    }
+
+                    if root.en-publicaciones && root.limites != "": Text {
+                        text: root.limites;
+                        color: Estilo.secundario;
+                        font-size: 11px;
+                        wrap: word-wrap;
                     }
 
                     if root.error != "": Text {
@@ -158,9 +221,9 @@ export component VentanaDescubrir inherits Window {
 
                 Rectangle {
                     vertical-stretch: 1;
-                    if root.canales.length == 0 || root.estado != "": Text {
+                    if (root.en-publicaciones ? root.publicaciones.length == 0 : root.canales.length == 0) || root.estado != "": Text {
                         x: 24px;
-                        y: root.canales.length == 0 ? (parent.height - self.height) / 2 : parent.height - self.height - 12px;
+                        y: root.canales.length == 0 && root.publicaciones.length == 0 ? (parent.height - self.height) / 2 : parent.height - self.height - 12px;
                         width: parent.width - 48px;
                         text: root.sin-de-este-tipo ? "Hay resultados, pero ninguno de este tipo." : root.estado;
                         color: Estilo.secundario-2;
@@ -168,7 +231,100 @@ export component VentanaDescubrir inherits Window {
                         wrap: word-wrap;
                     }
 
-                    ListView {
+                    if root.en-publicaciones: ListView {
+                        for p[i] in root.publicaciones: Rectangle {
+                            height: fila-p.height + (i == root.publicaciones.length - 1 && root.hay-mas ? 44px : 0px);
+                            fila-p := Rectangle {
+                                y: 0;
+                                height: contenido-p.preferred-height;
+                                background: zona-p.has-hover ? #eef5fd : transparent;
+                                zona-p := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.ver-publicacion(i);
+                                    }
+                                }
+
+                                contenido-p := HorizontalLayout {
+                                    padding: 9px;
+                                    padding-left: 12px;
+                                    padding-right: 14px;
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        alignment: start;
+                                        Rectangle {
+                                            width: 38px;
+                                            height: 38px;
+                                            border-radius: 19px;
+                                            background: p.fondo;
+                                            Text {
+                                                text: p.iniciales;
+                                                color: p.tinta;
+                                                font-weight: 600;
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: start;
+                                        spacing: 2px;
+                                        HorizontalLayout {
+                                            spacing: 5px;
+                                            Text {
+                                                text: p.canal;
+                                                color: Estilo.texto;
+                                                font-weight: 600;
+                                                max-width: self.preferred-width;
+                                                overflow: elide;
+                                            }
+
+                                            if p.verificado: Text {
+                                                text: "✓ Verificado";
+                                                color: Estilo.acento;
+                                                font-size: 11px;
+                                                vertical-alignment: center;
+                                            }
+                                            if p.sospechoso: Text {
+                                                text: "Posible estafa";
+                                                color: #a42a25;
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                            Rectangle { }
+                                        }
+
+                                        Text {
+                                            text: p.detalle;
+                                            color: Estilo.secundario;
+                                            font-size: 11px;
+                                            overflow: elide;
+                                        }
+
+                                        Text {
+                                            text: p.texto;
+                                            color: Estilo.texto;
+                                            font-size: 12px;
+                                            wrap: word-wrap;
+                                            overflow: elide;
+                                            max-height: 50px;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if i == root.publicaciones.length - 1 && root.hay-mas: BotonSecundario {
+                                y: fila-p.height + 7px;
+                                x: (parent.width - self.width) / 2;
+                                texto: "Ver más";
+                                clicked => {
+                                    root.mas();
+                                }
+                            }
+                        }
+                    }
+                    if !root.en-publicaciones: ListView {
                         for c in root.canales: Rectangle {
                             height: 56px;
                             background: zona.has-hover ? #eef5fd : transparent;

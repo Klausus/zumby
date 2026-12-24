@@ -33,8 +33,9 @@ use zumby_protocol::{
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 use zumby_protocol::{
-    FoundChat, JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchPublicParams,
-    SetChatOpenParams, SetMutedParams, ViewMessagesParams,
+    FoundChat, FoundPost, FoundPosts, JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews,
+    MessageViewsEvent, PostSearchLimits, SearchPostsParams, SearchPublicParams, SetChatOpenParams, SetMutedParams,
+    ViewMessagesParams,
 };
 
 /// Chats que se cargan de la lista principal (los más recientes).
@@ -552,6 +553,10 @@ async fn atender_chat(m: &Arc<Modulo>, metodo: &str, params: Value, hilo: Option
             let p: SearchPublicParams = parametros(params)?;
             Ok(json!(buscar_publicos(m, &p.query).await?))
         }
+        methods::SEARCH_POSTS => {
+            let p: SearchPostsParams = parametros(params)?;
+            Ok(json!(buscar_publicaciones(m, p.query.trim(), p.offset).await?))
+        }
         methods::JOIN_CHAT => {
             let p: JoinChatParams = parametros(params)?;
             let chat = id_numerico(&p.chat_id)?;
@@ -845,6 +850,71 @@ async fn chat_de_entrada(m: &Arc<Modulo>, entrada: Result<i64, tdlib_rs::types::
 }
 
 /// Los datos de un chat encontrado (de lo que ya sabe TDLib, sin preguntar a Telegram).
+/// Busca en las publicaciones de los canales públicos. Por palabras, Telegram da unas pocas
+/// búsquedas gratis al día y cobra las demás en estrellas: **aquí nunca se paga** (`star_count` es
+/// siempre 0, y sin gratis no se busca). Por `#etiqueta` no hay límite.
+async fn buscar_publicaciones(m: &Arc<Modulo>, consulta: &str, desde: String) -> Result<FoundPosts, RpcError> {
+    const PAGINA: i32 = 30;
+    let limites = async |consulta: &str| {
+        let r = functions::get_public_post_search_limits(consulta.into(), m.cliente()).await;
+        r.map(|enums::PublicPostSearchLimits::PublicPostSearchLimits(l)| l).map_err(error_td)
+    };
+    let (mensajes, siguiente, quedan) = if es_etiqueta(consulta) {
+        let r = functions::search_public_messages_by_tag(consulta.into(), desde, PAGINA, m.cliente()).await;
+        let enums::FoundMessages::FoundMessages(f) = r.map_err(error_td)?;
+        (f.messages, f.next_offset, None)
+    } else {
+        let antes = limites(consulta).await?;
+        let agotadas = antes.remaining_free_query_count <= 0 && !antes.is_current_query_free;
+        if consulta.is_empty() || agotadas {
+            let exceeded = agotadas && !consulta.is_empty();
+            return Ok(FoundPosts { limits: Some(limites_de(&antes)), exceeded, ..FoundPosts::default() });
+        }
+        let r = functions::search_public_posts(consulta.into(), desde, PAGINA, 0, m.cliente()).await;
+        let enums::FoundPublicPosts::FoundPublicPosts(f) = r.map_err(error_td)?;
+        let quedan = f.search_limits.as_ref().unwrap_or(&antes);
+        if f.are_limits_exceeded {
+            return Ok(FoundPosts { limits: Some(limites_de(quedan)), exceeded: true, ..FoundPosts::default() });
+        }
+        (f.messages, f.next_offset, Some(limites_de(quedan)))
+    };
+    // Los canales llegan como actualizaciones, antes que la respuesta.
+    m.barrera().await;
+    let mut canales: HashMap<i64, Option<FoundChat>> = HashMap::new();
+    let mut albumes = std::collections::HashSet::new();
+    let mut posts = Vec::new();
+    for x in mensajes {
+        // De un álbum, solo una.
+        if x.media_album_id != 0 && !albumes.insert((x.chat_id, x.media_album_id)) {
+            continue;
+        }
+        if let std::collections::hash_map::Entry::Vacant(hueco) = canales.entry(x.chat_id) {
+            hueco.insert(encontrado(m, x.chat_id).await);
+        }
+        if let Some(Some(chat)) = canales.get(&x.chat_id) {
+            posts.push(FoundPost { chat: chat.clone(), message: convertido(&m.estado(), &x) });
+        }
+    }
+    let next_offset = Some(siguiente).filter(|s| !s.is_empty());
+    Ok(FoundPosts { posts, next_offset, limits: quedan, exceeded: false })
+}
+
+/// Una sola `#etiqueta` (o `$ETIQUETA`), sin más palabras.
+fn es_etiqueta(consulta: &str) -> bool {
+    consulta
+        .strip_prefix(['#', '$'])
+        .is_some_and(|t| !t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || c == '_'))
+}
+
+fn limites_de(l: &types::PublicPostSearchLimits) -> PostSearchLimits {
+    let n = |x: i32| u32::try_from(x).unwrap_or(0);
+    PostSearchLimits {
+        daily: n(l.daily_free_query_count),
+        remaining: n(l.remaining_free_query_count),
+        next_in: n(l.next_free_query_in),
+    }
+}
+
 async fn encontrado(m: &Arc<Modulo>, id: i64) -> Option<FoundChat> {
     let (mut chat, grupo, usuario, en_lista) = {
         let estado = m.estado();
@@ -2131,6 +2201,16 @@ mod tests {
         assert_eq!(hex_a_bytes("00ff10"), Some(vec![0, 255, 16]));
         assert_eq!(hex_a_bytes("0"), None);
         assert_eq!(hex_a_bytes("zz"), None);
+    }
+
+    #[test]
+    fn etiquetas() {
+        for si in ["#rust", "#año_2026", "$BTC"] {
+            assert!(es_etiqueta(si), "{si}");
+        }
+        for no in ["", "#", "rust", "#rust nuevo", "# rust", "#a-b"] {
+            assert!(!es_etiqueta(no), "{no}");
+        }
     }
 
     #[test]

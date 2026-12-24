@@ -195,7 +195,8 @@ fn huecos_del_historial() {
 
     // Abrir el chat otra vez en la misma sesión no vuelve a pedir nada.
     nucleo.ponerse_al_dia("fake-1", "1");
-    assert!(rx.recv_timeout(Duration::from_millis(500)).map_or(true, |a| !matches!(a, Aviso::AlDia { .. })));
+    let otra_vez = esperar(&rx, |a| matches!(a, Aviso::AlDia { .. }));
+    assert!(matches!(otra_vez, Aviso::AlDia { nuevos: None, .. }), "{otra_vez:?}");
     drop(nucleo);
     let _ = std::fs::remove_dir_all(&datos);
 }
@@ -557,7 +558,7 @@ fn descubrir_ver_y_seguir_un_canal() {
     let en_lista = |n: &Nucleo| n.chats().unwrap().iter().any(|(_, c)| c.id == canal.id);
     nucleo.ver_publico("fake-1", &canal).unwrap();
     nucleo.ponerse_al_dia("fake-1", &canal.id);
-    esperar(&rx, |a| matches!(a, Aviso::AlDia { chat, nuevos, .. } if *chat == canal.id && *nuevos > 0));
+    esperar(&rx, |a| matches!(a, Aviso::AlDia { chat, nuevos, .. } if *chat == canal.id && *nuevos > Some(0)));
     assert!(!en_lista(&nucleo));
     assert!(!nucleo.historial("fake-1", &canal.id, None, 10).unwrap().is_empty());
 
@@ -721,6 +722,46 @@ fn estados() {
     nucleo.pausar("fake-1");
     esperar(&rx, |a| matches!(a, Aviso::Historias { .. }));
     assert!(nucleo.historias().is_empty());
+    drop(nucleo);
+    let _ = std::fs::remove_dir_all(datos);
+}
+
+#[test]
+fn buscar_en_publicaciones() {
+    let datos = carpeta("publicaciones");
+    let clave = Clave::generar().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&[])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+    esperar(&rx, |a| matches!(a, Aviso::Estado { estado: EstadoCuenta::Conectada { .. }, .. }));
+    let turno = std::cell::Cell::new(0);
+    let buscar = |texto: &str, desde: &str| {
+        turno.set(turno.get() + 1);
+        nucleo.buscar_publicaciones("fake-1", texto, desde, turno.get());
+        match esperar(&rx, |a| matches!(a, Aviso::Publicaciones { turno: t, .. } if *t == turno.get())) {
+            Aviso::Publicaciones { resultado, .. } => resultado.unwrap(),
+            _ => unreachable!(),
+        }
+    };
+    let quedan = |r: &zumby_core::protocolo::FoundPosts| r.limits.map(|l| l.remaining);
+    // Sin consulta, solo dice cuántas quedan. Con una etiqueta no se gasta ninguna.
+    let nada = buscar("", "");
+    assert!(nada.posts.is_empty() && !nada.exceeded);
+    assert_eq!(quedan(&nada), Some(3));
+    let primera = buscar("#de", "");
+    assert!(primera.posts.len() == 10 && primera.limits.is_none());
+    let segunda = buscar("#de", primera.next_offset.as_deref().unwrap());
+    assert!(segunda.posts.iter().all(|p| !primera.posts.contains(p)));
+    assert_eq!(quedan(&buscar("", "")), Some(3));
+    // Por palabras se gastan; repetir la misma, no.
+    for (texto, esperadas) in [("uno", 2), ("dos", 1), ("dos", 1), ("tres", 0)] {
+        assert_eq!(quedan(&buscar(texto, "")), Some(esperadas), "{texto}");
+    }
+    let agotada = buscar("cuatro", "");
+    assert!(agotada.exceeded && agotada.posts.is_empty());
+    assert!(!buscar("dos", "").exceeded);
     drop(nucleo);
     let _ = std::fs::remove_dir_all(datos);
 }

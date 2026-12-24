@@ -33,7 +33,8 @@
 //!   --pestana N           pestaña de la lista (0 contactos, 1 estados, 2 canales)
 //!   --descubrir TEXTO     abre «Descubrir canales» y busca TEXTO («», los recomendados). Con
 //!                         `--accion descubrir:ver` abre el primero, y con `descubrir:seguir` lo
-//!                         sigue (`descubrir:ver-y-seguir`, las dos cosas); con --captura, la guarda (y la del canal, `RUTA-canal.png`)
+//!                         sigue (`descubrir:ver-y-seguir`, las dos cosas); con `descubrir:publicaciones`,
+//!                         busca en las publicaciones (`descubrir:ver-publicacion`, y abre la primera); con --captura, la guarda (y la del canal, `RUTA-canal.png`)
 //!   --accion ID:QUE       (con --abrir) «editar», «eliminar» o «citado» (ir al mensaje al que
 //!                         responde) en el mensaje ID (o «ultimo»); con --enviar, guarda
 //!                         la edición; con --borrar todos|mi, confirma el borrado; con
@@ -871,11 +872,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         t.start(slint::TimerMode::SingleShot, Duration::from_millis(1500), move || {
             let Some(app) = debil.upgrade() else { return };
             descubrir::abrir(&app, &texto);
+            if let (Some("descubrir:publicaciones" | "descubrir:ver-publicacion"), Some(d)) =
+                (accion.as_deref(), app.descubrir.borrow().clone())
+            {
+                d.ventana.invoke_elegir_tipo("publicaciones".into());
+                d.ventana.invoke_buscar_ya();
+            }
             let (debil, accion) = (Rc::downgrade(&app), accion.clone());
             Timer::single_shot(Duration::from_secs(2), move || {
                 let Some(d) = debil.upgrade().and_then(|app| app.descubrir.borrow().clone()) else { return };
                 match accion.as_deref() {
-                    Some("descubrir:ver") => d.probar(false),
+                    Some("descubrir:ver" | "descubrir:ver-publicacion") => d.probar(false),
                     Some("descubrir:seguir") => d.probar(true),
                     Some("descubrir:ver-y-seguir") => {
                         d.probar(false);
@@ -1053,6 +1060,12 @@ impl App {
                     d.recibidos(self, turno, resultados);
                 }
             }
+            Aviso::Publicaciones { turno, resultado, .. } => {
+                let descubrir = self.descubrir.borrow().clone();
+                if let Some(d) = descubrir {
+                    d.publicaciones_recibidas(self, turno, resultado);
+                }
+            }
             Aviso::Confirmados { cuenta, chat, ids, estado } => {
                 let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
                 if let Some(c) = abierta {
@@ -1153,7 +1166,7 @@ impl App {
             Aviso::AlDia { cuenta, chat, nuevos } => {
                 let c = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
                 if let Some(c) = c {
-                    c.al_dia(self, nuevos);
+                    c.al_dia(self, nuevos.unwrap_or(0));
                 }
             }
             Aviso::Anteriores { cuenta, chat, cuantos } => {

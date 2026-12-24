@@ -45,6 +45,9 @@ pub mod methods {
     /// invitación, dice de qué chat es, sin entrar.
     /// Contesta con una lista de [`FoundChat`](crate::FoundChat).
     pub const SEARCH_PUBLIC: &str = "search_public";
+    /// Busca en las publicaciones de los canales públicos (`SearchPostsParams`). Contesta con
+    /// [`FoundPosts`](crate::FoundPosts). Con la consulta vacía, solo dice cuántas búsquedas quedan.
+    pub const SEARCH_POSTS: &str = "search_posts";
     /// Sigue un canal o entra en un grupo (`JoinChatParams`). Contesta con su `ChatSummary` o, si
     /// falta que un administrador lo acepte, con `null`.
     pub const JOIN_CHAT: &str = "join_chat";
@@ -942,6 +945,45 @@ pub struct FoundChat {
     /// La descripción, de un chat privado (de los demás se pide al abrirlos).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+}
+
+/// Parámetros de `search_posts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchPostsParams {
+    /// Una `#etiqueta` o unas palabras.
+    pub query: String,
+    /// `FoundPosts.next_offset` de la página anterior; vacío, la primera.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub offset: String,
+}
+
+/// Respuesta de `search_posts`: de la más reciente a la más antigua.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FoundPosts {
+    pub posts: Vec<FoundPost>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<String>,
+    /// Cuántas búsquedas quedan, si el servicio las limita.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<PostSearchLimits>,
+    /// No se ha buscado: se han gastado las de hoy.
+    #[serde(default)]
+    pub exceeded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoundPost {
+    pub chat: FoundChat,
+    pub message: ChatMessage,
+}
+
+/// Búsquedas gratis por palabras. Las `#etiquetas` no cuentan.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostSearchLimits {
+    pub daily: u32,
+    pub remaining: u32,
+    /// Segundos hasta la siguiente gratis (0: ya).
+    pub next_in: u32,
 }
 
 /// Parámetros de `join_chat`.

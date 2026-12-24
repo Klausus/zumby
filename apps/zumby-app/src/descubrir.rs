@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
-use zumby_core::protocolo::{ChatKind, ChatSummary, FoundChat};
+use zumby_core::protocolo::{ChatKind, ChatSummary, FoundChat, FoundPost, FoundPosts, PostSearchLimits};
 
 use crate::canales::compacto;
 use crate::{App, FiltroCuenta, VentanaDescubrir, conversacion, cuentas, enlaces, lista};
@@ -21,6 +21,8 @@ const RETARDO: Duration = Duration::from_millis(400);
 const MINIMO: usize = 4;
 /// Cuántos de los que ya tienes se enseñan como mucho, para no tapar los nuevos.
 const TUYOS: usize = 5;
+/// El tipo que no filtra chats: busca en lo que publican los canales.
+const PUBLICACIONES: &str = "publicaciones";
 
 pub struct Descubrir {
     pub ventana: VentanaDescubrir,
@@ -30,6 +32,10 @@ pub struct Descubrir {
     tipo: RefCell<String>,
     /// Lo que ha contestado el servicio.
     encontrados: RefCell<Vec<FoundChat>>,
+    /// Las publicaciones encontradas, por dónde seguir y cuántas búsquedas quedan hoy.
+    publicaciones: RefCell<Vec<FoundPost>>,
+    siguiente: RefCell<Option<String>>,
+    limites: Cell<Option<PostSearchLimits>>,
     /// Cada búsqueda lleva un número: lo que llega de una anterior se descarta.
     turno: Cell<u64>,
     espera: Timer,
@@ -93,6 +99,9 @@ impl Descubrir {
             consulta: RefCell::default(),
             tipo: RefCell::default(),
             encontrados: RefCell::default(),
+            publicaciones: RefCell::default(),
+            siguiente: RefCell::default(),
+            limites: Cell::default(),
             turno: Cell::new(0),
             espera: Timer::default(),
         });
@@ -122,10 +131,31 @@ impl Descubrir {
         });
         w.on_elegir_tipo(|tipo| {
             con(|app, d| {
-                *d.tipo.borrow_mut() = tipo.to_string();
+                let antes = d.tipo.replace(tipo.to_string());
+                // Entre publicaciones y lo demás cambia lo que se pregunta.
+                if antes != *tipo && (antes == PUBLICACIONES || tipo == PUBLICACIONES) {
+                    let texto = d.consulta.borrow().clone();
+                    d.cambiar(app, &texto, Duration::ZERO);
+                }
                 d.pintar(app);
             })
         });
+        w.on_buscar_ya(|| {
+            con(|app, d| {
+                let consulta = d.consulta.borrow().clone();
+                if d.en_publicaciones() && !consulta.is_empty() && !es_etiqueta(&consulta) {
+                    d.pedir_publicaciones(app, &consulta, Duration::ZERO);
+                }
+            })
+        });
+        w.on_mas(|| {
+            con(|app, d| {
+                let Some(desde) = d.siguiente.borrow_mut().take() else { return };
+                d.ventana.set_hay_mas(false);
+                app.nucleo.buscar_publicaciones(&d.cuenta.borrow(), &d.consulta.borrow(), &desde, d.turno.get());
+            })
+        });
+        w.on_ver_publicacion(|i| con(|app, d| d.ver_publicacion(app, i as usize)));
         w.on_ver(|id: SharedString| con(|app, d| d.ver(app, &id)));
         w.on_seguir(|id: SharedString| {
             con(|app, d| {
@@ -172,8 +202,13 @@ impl Descubrir {
         *self.consulta.borrow_mut() = texto.to_string();
         self.turno.set(self.turno.get() + 1);
         self.encontrados.borrow_mut().clear();
+        self.publicaciones.borrow_mut().clear();
+        self.siguiente.borrow_mut().take();
         self.ventana.set_error(SharedString::new());
         self.espera.stop();
+        if self.en_publicaciones() {
+            return self.cambiar_publicaciones(app, texto, retardo);
+        }
         let cuenta = self.cuenta.borrow().clone();
         // TODO(i18n): con Fluent (§9).
         let estado = if cuenta.is_empty() {
@@ -194,6 +229,122 @@ impl Descubrir {
         };
         self.ventana.set_estado(estado.into());
         self.pintar(app);
+    }
+
+    fn en_publicaciones(&self) -> bool {
+        *self.tipo.borrow() == PUBLICACIONES
+    }
+
+    /// Con el tipo «Publicaciones»: las etiquetas se buscan al escribir; las palabras, que se
+    /// gastan, al pulsar Intro o «Buscar».
+    fn cambiar_publicaciones(self: &Rc<Self>, app: &Rc<App>, texto: &str, retardo: Duration) {
+        // TODO(i18n): con Fluent (§9).
+        let estado = if self.cuenta.borrow().is_empty() {
+            "Para buscar hace falta una cuenta activa."
+        } else if es_etiqueta(texto) {
+            self.pedir_publicaciones(app, texto, retardo);
+            return self.pintar(app);
+        } else if texto.is_empty() {
+            // Cuántas quedan.
+            self.limites.set(None);
+            app.nucleo.buscar_publicaciones(&self.cuenta.borrow(), "", "", self.turno.get());
+            "Busca en lo que publican los canales: una #etiqueta o unas palabras."
+        } else {
+            "Pulsa Intro o «Buscar»."
+        };
+        self.ventana.set_estado(estado.into());
+        self.pintar(app);
+    }
+
+    fn pedir_publicaciones(self: &Rc<Self>, app: &Rc<App>, texto: &str, retardo: Duration) {
+        let (turno, texto) = (self.turno.get(), texto.to_string());
+        self.espera.start(TimerMode::SingleShot, retardo, move || {
+            con(|app, d| {
+                if d.turno.get() == turno {
+                    app.nucleo.buscar_publicaciones(&d.cuenta.borrow(), &texto, "", turno);
+                }
+            });
+        });
+        self.publicaciones.borrow_mut().clear();
+        self.siguiente.borrow_mut().take();
+        self.ventana.set_estado("Buscando…".into());
+        self.pintar(app);
+    }
+
+    /// Ha contestado el servicio con publicaciones (la primera página, o la siguiente).
+    pub fn publicaciones_recibidas(&self, app: &App, turno: u64, resultado: Result<FoundPosts, String>) {
+        if turno != self.turno.get() || !self.en_publicaciones() {
+            return;
+        }
+        // TODO(i18n): con Fluent (§9).
+        let consulta = self.consulta.borrow().clone();
+        let estado = match resultado {
+            Err(e) => Some(format!("No se pudo buscar: {e}")),
+            Ok(r) => {
+                if r.limits.is_some() {
+                    self.limites.set(r.limits);
+                }
+                self.publicaciones.borrow_mut().extend(r.posts);
+                *self.siguiente.borrow_mut() = r.next_offset;
+                let vacio = self.publicaciones.borrow().is_empty();
+                if r.exceeded {
+                    Some("Ya no quedan búsquedas por palabras hoy. Prueba con una #etiqueta.".into())
+                } else if consulta.is_empty() {
+                    None
+                } else if vacio {
+                    Some(format!("Ninguna publicación con «{consulta}»."))
+                } else {
+                    Some(String::new())
+                }
+            }
+        };
+        if let Some(e) = estado {
+            self.ventana.set_estado(e.into());
+        }
+        self.pintar(app);
+    }
+
+    fn pintar_publicaciones(&self) {
+        let consulta = self.consulta.borrow().clone();
+        self.ventana.set_puede_buscar(!consulta.is_empty() && !es_etiqueta(&consulta));
+        self.ventana.set_limites(self.limites.get().map(|l| limites(&l)).unwrap_or_default().into());
+        self.ventana.set_hay_mas(self.siguiente.borrow().is_some());
+        let publicaciones = self.publicaciones.borrow();
+        let filas: Vec<crate::PublicacionEncontrada> = publicaciones
+            .iter()
+            .map(|p| {
+                let (fondo, tinta) = conversacion::colores_avatar(&p.chat.chat.title);
+                let vistas = p.message.views.map(|n| format!("{} visualizaciones", compacto(n)));
+                let partes = [
+                    p.chat.username.as_ref().map(|u| format!("@{u}")),
+                    Some(conversacion::fecha_corta(p.message.date)),
+                    vistas,
+                ];
+                crate::PublicacionEncontrada {
+                    canal: crate::texto::una_linea(&p.chat.chat.title).into(),
+                    detalle: partes.into_iter().flatten().collect::<Vec<_>>().join(" · ").into(),
+                    texto: crate::texto::vista_previa(&conversacion::descripcion(&p.message.content)).into(),
+                    iniciales: conversacion::iniciales(&p.chat.chat.title).into(),
+                    fondo,
+                    tinta,
+                    verificado: p.chat.verified,
+                    sospechoso: p.chat.suspicious,
+                }
+            })
+            .collect();
+        self.ventana.set_publicaciones(ModelRc::new(VecModel::from(filas)));
+    }
+
+    /// Abre el canal, sin seguirlo, por la publicación.
+    fn ver_publicacion(&self, app: &Rc<App>, i: usize) {
+        let Some(p) = self.publicaciones.borrow().get(i).cloned() else { return };
+        let cuenta = self.cuenta.borrow().clone();
+        if let Err(e) = app.nucleo.ver_publico(&cuenta, &p.chat.chat) {
+            return self.fallo(&format!("No se pudo abrir: {e}"));
+        }
+        if let Some(c) = app.abrir_conversacion(&cuenta, &p.chat.chat.id) {
+            c.ir_a_publicacion(app, &p.message.id);
+        }
     }
 
     /// Ha contestado el servicio.
@@ -243,6 +394,14 @@ impl Descubrir {
         let tuyos: Vec<_> = chats.iter().filter(|(c, _)| *c == cuenta).map(|(_, ch)| ch).collect();
         let encontrados = self.encontrados.borrow();
         let tipo = self.tipo.borrow().clone();
+        self.ventana.set_tipo(tipo.as_str().into());
+        if self.en_publicaciones() {
+            self.ventana.set_recomendados(false);
+            self.ventana.set_sin_de_este_tipo(false);
+            self.ventana.set_canales(ModelRc::default());
+            return self.pintar_publicaciones();
+        }
+        self.ventana.set_publicaciones(ModelRc::default());
         let entra = |c: &ChatSummary| tipo.is_empty() || tipo == clave_tipo(c.kind);
         let fila = |c: &ChatSummary, detalle: String, dentro: bool| {
             let (fondo, tinta) = conversacion::colores_avatar(&c.title);
@@ -287,7 +446,6 @@ impl Descubrir {
         // TODO(i18n): con Fluent (§9).
         let otros = filas.is_empty() && !encontrados.is_empty();
         self.ventana.set_sin_de_este_tipo(otros);
-        self.ventana.set_tipo(tipo.as_str().into());
         self.ventana.set_recomendados(self.consulta.borrow().is_empty() && !filas.is_empty());
         self.ventana.set_canales(ModelRc::new(VecModel::from(filas)));
     }
@@ -312,6 +470,9 @@ impl Descubrir {
     /// Para las pruebas (`--descubrir`): pulsa el primero de la lista, o su «Seguir».
     pub fn probar(&self, seguir: bool) {
         use slint::Model;
+        if self.en_publicaciones() {
+            return self.ventana.invoke_ver_publicacion(0);
+        }
         let Some(primero) = self.ventana.get_canales().row_data(0) else { return };
         if seguir {
             self.ventana.invoke_seguir(primero.id);
@@ -319,6 +480,24 @@ impl Descubrir {
             self.ventana.invoke_ver(primero.id);
         }
     }
+}
+
+/// Una sola `#etiqueta`, sin más palabras.
+fn es_etiqueta(texto: &str) -> bool {
+    texto
+        .strip_prefix(['#', '$'])
+        .is_some_and(|t| t.chars().count() > 1 && t.chars().all(|c| c.is_alphanumeric() || c == '_'))
+}
+
+/// «Te quedan 7 búsquedas por palabras hoy…».
+fn limites(l: &PostSearchLimits) -> String {
+    // TODO(i18n): con Fluent (§9).
+    let quedan = match l.remaining {
+        0 => "No te quedan búsquedas por palabras hoy".to_string(),
+        1 => "Te queda 1 búsqueda por palabras hoy".to_string(),
+        n => format!("Te quedan {n} búsquedas por palabras hoy"),
+    };
+    format!("{quedan}. Las #etiquetas no gastan.")
 }
 
 fn clave_tipo(tipo: ChatKind) -> &'static str {
@@ -363,6 +542,15 @@ fn detalle(tipo: ChatKind, usuario: Option<&str>, cuantos: Option<u32>) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn etiquetas_y_limites() {
+        assert!(es_etiqueta("#rust") && es_etiqueta("#año_2026"));
+        assert!(!es_etiqueta("#r") && !es_etiqueta("rust") && !es_etiqueta("#rust nuevo"));
+        let texto = |remaining| limites(&PostSearchLimits { daily: 10, remaining, next_in: 0 });
+        assert_eq!(texto(7), "Te quedan 7 búsquedas por palabras hoy. Las #etiquetas no gastan.");
+        assert!(texto(1).starts_with("Te queda 1 búsqueda ") && texto(0).starts_with("No te quedan"));
+    }
 
     #[test]
     fn detalle_de_cada_tipo() {

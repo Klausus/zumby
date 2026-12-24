@@ -42,8 +42,8 @@ use zumby_protocol::{
 use zumby_protocol::{ChatKind, DeleteParams, EditParams, MessageActions, MessageDeletedEvent, MessageRef};
 use zumby_protocol::{EntityKind, MessageEditedEvent, MessageReactionsEvent, ReactParams, Reaction, TextEntity};
 use zumby_protocol::{
-    JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchPublicParams,
-    SetMutedParams, ViewMessagesParams,
+    JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchPostsParams,
+    SearchPublicParams, SetMutedParams, ViewMessagesParams,
 };
 use zumby_protocol::{ReactStoryParams, ReplyStoryParams, SetStoryOpenParams, StoryRef};
 
@@ -491,6 +491,10 @@ fn atender(
             recordar(&enviado);
             contestar(salida.clone(), p.chat_id, enviado.id.clone(), p.text.text);
             Ok(json!(enviado))
+        }
+        methods::SEARCH_POSTS => {
+            let p: SearchPostsParams = parametros(params)?;
+            Ok(json!(datos::buscar_publicaciones(&p.query, &p.offset)))
         }
         methods::SEARCH_PUBLIC => {
             let p: SearchPublicParams = parametros(params)?;

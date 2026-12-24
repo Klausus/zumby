@@ -190,6 +190,8 @@ pub struct Conversacion {
     reaccionando: RefCell<Option<String>>,
     /// Se está subiendo por el historial hasta un mensaje citado.
     salto: RefCell<Option<Salto>>,
+    /// Se está preguntando al servicio por lo nuevo (`ponerse_al_dia`).
+    sincronizando: Cell<bool>,
     fin_destacado: Timer,
     /// Comandos y teclado del bot.
     /// Lo propio de los canales.
@@ -197,10 +199,11 @@ pub struct Conversacion {
     pub bot: crate::bots::Bot,
 }
 
-/// Ir a un mensaje citado que aún no está en la lista.
+/// Ir a un mensaje citado o a una publicación encontrada que aún no está en la lista.
 struct Salto {
     destino: String,
-    /// El mensaje que lo cita (para rellenar su cita, si no se tenía el original).
+    /// El mensaje que lo cita (para rellenar su cita, si no se tenía el original). Vacío, viene de
+    /// una búsqueda.
     origen: String,
     /// Páginas que quedan por cargar antes de rendirse.
     paginas: u32,
@@ -327,6 +330,7 @@ impl Conversacion {
             borrando: RefCell::new(None),
             reaccionando: RefCell::new(None),
             salto: RefCell::new(None),
+            sincronizando: Cell::new(true),
             bot: Default::default(),
             canal: Default::default(),
             fin_destacado: Timer::default(),
@@ -364,8 +368,9 @@ impl Conversacion {
     /// final o en medio): se vuelve a leer la última página y se baja al final. Pasa justo
     /// después de abrir la conversación.
     pub fn al_dia(&self, app: &App, nuevos: usize) {
+        self.sincronizando.set(false);
         if nuevos == 0 {
-            return;
+            return self.seguir_salto(app);
         }
         self.modelo.clear();
         self.filas.borrow_mut().clear();
@@ -378,6 +383,7 @@ impl Conversacion {
         if self.enfocada.get() {
             app.nucleo.marcar_leido(&self.cuenta, &self.chat);
         }
+        self.seguir_salto(app);
     }
 
     /// Se quita de la ventana (otra pestaña del modo lite): guarda el borrador y cierra el vídeo.
@@ -1320,6 +1326,12 @@ impl Conversacion {
         self.seguir_salto(app);
     }
 
+    /// Lleva a una publicación encontrada al buscar, cargando el historial que haga falta.
+    pub fn ir_a_publicacion(&self, app: &App, id: &str) {
+        *self.salto.borrow_mut() = Some(Salto { destino: id.into(), origen: String::new(), paginas: 20 });
+        self.seguir_salto(app);
+    }
+
     fn seguir_salto(&self, app: &App) {
         loop {
             let Some((destino, origen, paginas)) =
@@ -1334,20 +1346,29 @@ impl Conversacion {
                 self.ensenar(&destino);
                 return;
             }
+            // TODO(i18n): con Fluent (§9).
+            let (buscando, falta) = if origen.is_empty() {
+                ("Buscando la publicación…", "La publicación es demasiado antigua para llegar hasta ella desde aquí.")
+            } else {
+                ("Buscando el mensaje original…", "No se encuentra el mensaje original.")
+            };
+            // Puede ser de las que aún no han llegado. Sigue en `al_dia`.
+            if origen.is_empty() && self.sincronizando.get() {
+                return self.envio.avisar(self, buscando.into(), false);
+            }
             if self.cargando.get() {
                 return; // Sigue en `anteriores_recibidos`.
             }
             if paginas == 0 || !self.ventana.get_hay_anteriores() {
                 self.salto.borrow_mut().take();
-                // TODO(i18n): con Fluent (§9).
-                self.envio.avisar(self, "No se encuentra el mensaje original.".into(), true);
+                self.envio.avisar(self, falta.into(), true);
                 return;
             }
             if let Some(s) = self.salto.borrow_mut().as_mut() {
                 s.paginas -= 1;
             }
             if self.leer_anteriores(app) < PAGINA as usize {
-                self.envio.avisar(self, "Buscando el mensaje original…".into(), false);
+                self.envio.avisar(self, buscando.into(), false);
                 self.pedir_al_modulo(app);
             }
         }

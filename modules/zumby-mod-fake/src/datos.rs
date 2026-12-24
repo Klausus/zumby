@@ -9,8 +9,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use zumby_protocol::{
-    ChatKind, ChatMessage, ChatSummary, EntityKind, FormattedText, FoundChat, LinkPreview, MediaFile, MessageContent,
-    MessageStatus, PresenceEvent, PresenceStatus, Reaction, TextEntity,
+    ChatKind, ChatMessage, ChatSummary, EntityKind, FormattedText, FoundChat, FoundPost, FoundPosts, LinkPreview,
+    MediaFile, MessageContent, MessageStatus, PostSearchLimits, PresenceEvent, PresenceStatus, Reaction, TextEntity,
 };
 
 pub const NOMBRE_PROPIO: &str = "Joan";
@@ -141,6 +141,51 @@ pub fn buscar_publicos(texto: &str) -> Vec<FoundChat> {
             description: None,
         })
         .collect()
+}
+
+/// Búsquedas gratis por palabras que da el servicio de pruebas.
+const BUSQUEDAS: u32 = 3;
+static BUSCADO: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Publicaciones de los canales con ese texto, como Telegram: por `#etiqueta`, sin límite; por
+/// palabras, unas pocas búsquedas (repetir una no gasta). De 10 en 10.
+pub fn buscar_publicaciones(texto: &str, desde: &str) -> FoundPosts {
+    let texto = texto.trim().to_lowercase();
+    let etiqueta = texto.strip_prefix('#');
+    let mut buscado = BUSCADO.lock().unwrap();
+    let repetida = buscado.contains(&texto);
+    let quedan = BUSQUEDAS.saturating_sub(buscado.len() as u32);
+    let limites = |remaining| Some(PostSearchLimits { daily: BUSQUEDAS, remaining, next_in: 0 });
+    if texto.is_empty() {
+        return FoundPosts { limits: limites(quedan), ..FoundPosts::default() };
+    }
+    let mut limits = None;
+    if etiqueta.is_none() {
+        if !repetida && quedan == 0 {
+            return FoundPosts { limits: limites(0), exceeded: true, ..FoundPosts::default() };
+        }
+        if !repetida {
+            buscado.push(texto.clone());
+        }
+        limits = limites(BUSQUEDAS - buscado.len() as u32);
+    }
+    drop(buscado);
+    let busca = etiqueta.unwrap_or(&texto);
+    let mut posts: Vec<FoundPost> = Vec::new();
+    for c in todos().chain(PUBLICOS).filter(|c| c.2 == ChatKind::Channel) {
+        let Some(chat) = buscar_publicos(c.1).into_iter().find(|e| e.chat.id == c.0) else { continue };
+        let suyas = (1..=total(c.0)).filter_map(|n| del_historial(c.0, &n.to_string()));
+        posts.extend(
+            suyas
+                .filter(|m| m.content.text().to_lowercase().contains(busca))
+                .map(|message| FoundPost { chat: chat.clone(), message }),
+        );
+    }
+    posts.sort_by_key(|p| std::cmp::Reverse(p.message.date));
+    let desde: usize = desde.parse().unwrap_or(0);
+    let next_offset = (posts.len() > desde + 10).then(|| (desde + 10).to_string());
+    let posts = posts.into_iter().skip(desde).take(10).collect();
+    FoundPosts { posts, next_offset, limits, exceeded: false }
 }
 
 /// ¿Está en la lista de chats?

@@ -30,8 +30,8 @@ use zumby_protocol::{
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 use zumby_protocol::{
-    FoundChat, JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchPublicParams,
-    SetChatOpenParams, SetMutedParams, ViewMessagesParams,
+    FoundChat, FoundPosts, JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent,
+    SearchPostsParams, SearchPublicParams, SetChatOpenParams, SetMutedParams, ViewMessagesParams,
 };
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
@@ -163,6 +163,12 @@ pub enum Aviso {
         turno: u64,
         resultados: Result<Vec<FoundChat>, String>,
     },
+    /// Publicaciones encontradas ([`Nucleo::buscar_publicaciones`]). `turno` es el de la petición.
+    Publicaciones {
+        cuenta: String,
+        turno: u64,
+        resultado: Result<FoundPosts, String>,
+    },
     /// Lo que contesta un bot al pulsar un botón suyo ([`Nucleo::pulsar_boton`]).
     Boton {
         cuenta: String,
@@ -228,10 +234,11 @@ pub enum Aviso {
     },
     /// Un chat se ha puesto al día ([`Nucleo::ponerse_al_dia`]): han entrado `nuevos` mensajes
     /// que llegaron con la app cerrada (al final o en medio).
+    /// `None`: no se ha preguntado (ya lo estaba, o no hay conexión).
     AlDia {
         cuenta: String,
         chat: String,
-        nuevos: usize,
+        nuevos: Option<usize>,
     },
     /// Lo que se pidió con [`Nucleo::pedir_info`]: participantes, descripción…
     InfoChat {
@@ -718,6 +725,24 @@ impl Nucleo {
         });
     }
 
+    /// Busca en las publicaciones de los canales públicos. `desde` es el `next_offset` de la página
+    /// anterior. Llega con `Aviso::Publicaciones`.
+    pub fn buscar_publicaciones(&self, cuenta: &str, texto: &str, desde: &str, turno: u64) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let cuenta = cuenta.to_string();
+        let params = SearchPostsParams { query: texto.into(), offset: desde.into() };
+        runtime.spawn(async move {
+            let buscar = async {
+                let viva = interno.cuenta(&cuenta)?;
+                let valor = viva.cuenta.llamar(methods::SEARCH_POSTS, json!(params)).await?;
+                Ok::<_, NucleoError>(serde_json::from_value(valor).map_err(ModuloError::from)?)
+            };
+            let resultado = buscar.await.map_err(|e| e.to_string());
+            (interno.avisar)(Aviso::Publicaciones { cuenta, turno, resultado });
+        });
+    }
+
     /// Los estados sin caducar de todas las cuentas.
     pub fn historias(&self) -> Vec<(String, ChatStories)> {
         let cuentas = self.interno.todas();
@@ -934,12 +959,16 @@ impl Nucleo {
         let Some(runtime) = &self.runtime else { return };
         runtime.spawn(async move {
             let Ok(viva) = interno.cuenta(&id) else { return };
-            match al_dia(&viva, &chat).await {
-                Ok(Some(nuevos)) => (interno.avisar)(Aviso::AlDia { cuenta: id, chat, nuevos }),
-                Ok(None) => {}
+            // Se avisa siempre: quien lo ha pedido puede estar esperando.
+            let nuevos = match al_dia(&viva, &chat).await {
+                Ok(nuevos) => nuevos,
                 // Sin el módulo conectado: se intentará al abrirlo otra vez.
-                Err(e) => eprintln!("[nucleo] {id}: no se pudo poner al día un chat: {e}"),
-            }
+                Err(e) => {
+                    eprintln!("[nucleo] {id}: no se pudo poner al día un chat: {e}");
+                    None
+                }
+            };
+            (interno.avisar)(Aviso::AlDia { cuenta: id, chat, nuevos });
         });
     }
 
