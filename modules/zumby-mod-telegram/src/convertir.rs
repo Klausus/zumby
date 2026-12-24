@@ -34,6 +34,7 @@ pub fn mensaje(
         status: None,
         reactions: reacciones(m.interaction_info.as_ref()),
         views: vistas(m),
+        comments: comentarios(m.interaction_info.as_ref()).filter(|_| m.is_channel_post),
         album: (m.media_album_id != 0).then(|| m.media_album_id.to_string()),
         buttons: botones(m.reply_markup.as_ref()),
         content: contenido(&m.content),
@@ -78,6 +79,11 @@ pub fn historia(h: &types::Story, reactions: Vec<String>) -> Story {
 pub fn vistas(m: &types::Message) -> Option<u32> {
     let vistas = m.interaction_info.as_ref().filter(|_| m.is_channel_post)?.view_count;
     u32::try_from(vistas).ok().filter(|n| *n > 0)
+}
+
+/// Los comentarios de una publicación de un canal. `None`: no se puede comentar.
+pub fn comentarios(info: Option<&types::MessageInteractionInfo>) -> Option<u32> {
+    u32::try_from(info?.reply_info.as_ref()?.reply_count).ok()
 }
 
 /// Las reacciones con emoji (las de emojis personalizados y las de pago no se pasan).

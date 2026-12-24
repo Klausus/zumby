@@ -6,7 +6,7 @@
 
 import { ListView, Button, Palette } from "std-widgets.slint";
 import { EntradaTexto } from "entrada.slint";
-import { BotonReaccionar, VistasYHora, DialogoDejar } from "canales.slint";
+import { BotonReaccionar, BotonComentarios, VistasYHora, DialogoDejar } from "canales.slint";
 import { ListaEncontrado, Encontrado, BotonesMensaje, ListaComandos, TecladoBot, FilaBotones, FilaTeclas, Comando } from "bots.slint";
 import { SelectorEmojis, FilaEmojis } from "emojis.slint";
 import { BotonVentana, Etiqueta, Avatar, BarraTitulo, MarcoVentana, Estilo, Punto, AvatarGrupo, Participante, BotonPrincipal, BotonBarra, BotonSecundario, Candado, IconoGrupo, IconoBot } from "comunes.slint";
@@ -115,6 +115,8 @@ export struct Mensaje {
     hay-pie-album: bool,
     // En un canal, cuántas veces se ha visto («48,2 mil»); vacío, no se sabe.
     vistas: string,
+    // «12 comentarios» o «Comentar»; vacío, no se puede.
+    comentarios: string,
     previa: Previa,
     reacciones: [Reaccion],
     // Los de un bot, debajo del mensaje.
@@ -1402,6 +1404,16 @@ component FilaMensaje inherits Rectangle {
                     }
                 }
             }
+            if root.canal && !root.oculto && root.mensaje.comentarios != "" && !root.mensaje.borrado: HorizontalLayout {
+                padding-left: 12px;
+                padding-top: 7px;
+                BotonComentarios {
+                    texto: root.mensaje.comentarios;
+                    clicked => {
+                        root.accion(root.mensaje.id, "comentarios");
+                    }
+                }
+            }
         }
     }
 
@@ -1616,7 +1628,9 @@ export component VentanaConversacion inherits Window {
     callback estados();
     in property <bool> canal-con-enlace;
     in-out property <bool> dejando-canal;
-    property <bool> con-columna: !root.lite && !root.canal;
+    // Los comentarios de una publicación: ni entrar, ni salir, ni zumbidos.
+    in property <bool> comentarios;
+    property <bool> con-columna: !root.lite && !root.canal && !root.comentarios;
     callback publicacion-vista(string);
     callback silenciar(bool);
     callback compartir-canal();
@@ -1990,7 +2004,7 @@ export component VentanaConversacion inherits Window {
                             }
                         }
                     }
-                    if (root.canal || root.grupo) && root.sin-seguir: VerticalLayout {
+                    if (root.canal || root.grupo) && root.sin-seguir && !root.comentarios: VerticalLayout {
                         alignment: center;
                         BotonPrincipal {
                             texto: root.canal ? "Seguir" : "Unirse";
@@ -2022,7 +2036,7 @@ export component VentanaConversacion inherits Window {
                             }
                         }
                     }
-                    if root.grupo && !root.sin-seguir: VerticalLayout {
+                    if root.grupo && !root.sin-seguir && !root.comentarios: VerticalLayout {
                         alignment: center;
                         BotonBarra {
                             texto: "Salir";
@@ -2292,7 +2306,7 @@ export component VentanaConversacion inherits Window {
                                                 }
                                             }
 
-                                            VerticalLayout {
+                                            if !root.comentarios: VerticalLayout {
                                                 alignment: center;
                                                 BotonBarra {
                                                     texto: "📳 Zumbido";
@@ -2701,7 +2715,7 @@ export component VentanaConversacion inherits Window {
                                             }
                                             placeholder-text: root.adjuntos.length > 0 ? "Añade un comentario (opcional)..."
                                                 : root.sugerencia-bot != "" ? root.sugerencia-bot
-                                                : root.grupo ? "Escribe un mensaje al grupo..." : "Escribe un mensaje...";
+                                                : root.comentarios ? "Escribe un comentario..." : root.grupo ? "Escribe un mensaje al grupo..." : "Escribe un mensaje...";
                                             edited(texto) => {
                                                 root.texto-cambiado(texto);
                                             }

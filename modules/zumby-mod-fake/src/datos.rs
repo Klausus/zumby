@@ -229,8 +229,15 @@ pub fn tipo(chat: &str) -> Option<ChatKind> {
     buscar(chat).map(|c| c.2)
 }
 
+pub fn titulo(chat: &str) -> Option<&'static str> {
+    buscar(chat).map(|c| c.1)
+}
+
 /// Un mensaje del historial generado (ids de 1 al total del chat).
 pub fn del_historial(chat: &str, id: &str) -> Option<ChatMessage> {
+    if chat.contains('#') {
+        return crate::comentarios::mensajes(chat).into_iter().find(|m| m.id == id);
+    }
     let n: u32 = id.parse().ok()?;
     (buscar(chat).is_some() && (1..=total(chat)).contains(&n)).then(|| mensaje(chat, n))
 }
@@ -431,11 +438,18 @@ fn resumen(&(id, titulo, tipo, no_leidos, participantes, _): &Chat) -> ChatSumma
         // Ni en un grupo en el que no has entrado.
         read_only: tipo == ChatKind::Channel || (tipo == ChatKind::Group && !sigue(id)),
         not_joined: false,
+        comments: false,
     }
 }
 
 /// Los `limite` mensajes anteriores a `antes` (o los últimos), en orden cronológico.
 pub fn historial(chat: &str, antes: Option<&str>, limite: u32) -> Vec<ChatMessage> {
+    if chat.contains('#') {
+        let hasta = antes.and_then(|a| a.parse::<u64>().ok()).unwrap_or(u64::MAX);
+        let mut suyos = crate::comentarios::mensajes(chat);
+        suyos.retain(|m| m.id.parse::<u64>().is_ok_and(|n| n < hasta));
+        return suyos.split_off(suyos.len().saturating_sub(limite as usize));
+    }
     if buscar(chat).is_none() {
         return Vec::new();
     }
@@ -498,6 +512,9 @@ pub fn info(chat: &str) -> zumby_protocol::ChatInfo {
 /// Quién contesta cuando escribes en un chat: el contacto o, en un grupo, los dos primeros
 /// (para probar "X e Y están escribiendo"). En los canales y bots, nadie.
 pub fn quien_contesta(chat: &str) -> Vec<(&'static str, &'static str)> {
+    if chat.contains('#') {
+        return vec![("laura", "Laura")];
+    }
     let Some((_, _, tipo, _, participantes, _)) = buscar(chat) else { return Vec::new() };
     match tipo {
         ChatKind::Direct => participantes.iter().take(1).copied().collect(),
@@ -782,6 +799,7 @@ fn mensaje(chat: &str, n: u32) -> ChatMessage {
         status: propio.then_some(MessageStatus::Read),
         reactions: reacciones_de(chat, n),
         views: vistas(chat, &n.to_string()),
+        comments: crate::comentarios::cuantos(chat, &n.to_string()),
         album: album.map(|_| format!("album-{chat}")),
         buttons: Vec::new(),
         content: (match chat {

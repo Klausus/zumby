@@ -31,6 +31,55 @@ export component BotonReaccionar inherits Rectangle {
     }
 }
 
+// «12 comentarios» o «Comentar», en el pie de la publicación.
+export component BotonComentarios inherits Rectangle {
+    in property <string> texto;
+    callback clicked();
+    horizontal-stretch: 1;
+    height: 30px;
+    accessible-role: button;
+    accessible-label: root.texto;
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: #e1e9f3;
+    }
+
+    HorizontalLayout {
+        padding-top: 5px;
+        spacing: 6px;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 14px;
+                height: 14px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                commands: "M 2 3 L 14 3 L 14 11 L 7.5 11 L 4.5 14 L 4.5 11 L 2 11 Z";
+                stroke: Estilo.acento;
+                stroke-width: 1.3px;
+                fill: transparent;
+            }
+        }
+
+        Text {
+            text: root.texto;
+            color: zona.has-hover ? Estilo.titulo : Estilo.acento;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 // Un ojo con las veces que se ha visto (si se sabe) y la hora.
 export component VistasYHora inherits HorizontalLayout {
     in property <string> vistas;

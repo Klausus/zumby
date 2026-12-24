@@ -21,6 +21,7 @@
 //!                         (para probar los huecos del historial).
 
 mod bot;
+mod comentarios;
 mod datos;
 mod historias;
 
@@ -427,7 +428,11 @@ fn atender(
         methods::VIEW_MESSAGES => {
             let p: ViewMessagesParams = parametros(params)?;
             let vista = |id: &String| {
-                datos::vistas(&p.chat_id, id).map(|v| MessageViews { message_id: id.clone(), views: v + 1 })
+                datos::vistas(&p.chat_id, id).map(|v| MessageViews {
+                    message_id: id.clone(),
+                    views: v + 1,
+                    comments: comentarios::cuantos(&p.chat_id, id),
+                })
             };
             let vistas: Vec<MessageViews> = p.message_ids.iter().filter_map(vista).collect();
             // Y alguien más la ve justo después.
@@ -436,10 +441,16 @@ fn atender(
                     chat_id: p.chat_id.clone(),
                     message_id: v.message_id.clone(),
                     views: v.views + 5,
+                    comments: v.comments,
                 };
                 despues.push((events::MESSAGE_VIEWS, json!(e)));
             }
             Ok(json!(vistas))
+        }
+        methods::OPEN_COMMENTS => {
+            let p: MessageRef = parametros(params)?;
+            let resumen = comentarios::resumen(&p.chat_id, &p.message_id);
+            Ok(json!(resumen.ok_or_else(|| RpcError::new(1000, "esta publicación no admite comentarios"))?))
         }
         methods::SET_MUTED => {
             let p: SetMutedParams = parametros(params)?;
@@ -642,6 +653,7 @@ fn mensaje_nuevo(chat: &str, autor: Option<(&str, &str)>, content: MessageConten
         status: autor.is_none().then_some(MessageStatus::Sent),
         reactions: Vec::new(),
         views: None,
+        comments: None,
         album: None,
         buttons: Vec::new(),
         content,

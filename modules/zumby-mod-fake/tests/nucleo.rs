@@ -724,3 +724,52 @@ fn estados() {
     drop(nucleo);
     let _ = std::fs::remove_dir_all(datos);
 }
+
+#[test]
+fn comentarios_de_un_canal() {
+    let datos = carpeta("comentarios");
+    let clave = Clave::generar().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&[])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+    esperar(&rx, |a| matches!(a, Aviso::Estado { estado: EstadoCuenta::Conectada { .. }, .. }));
+    nucleo.ponerse_al_dia("fake-1", "7");
+    let limite = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while nucleo.historial("fake-1", "7", None, 30).unwrap().len() < 30 {
+        assert!(std::time::Instant::now() < limite, "no ha llegado el historial del canal");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let publicaciones = nucleo.historial("fake-1", "7", None, 30).unwrap();
+    let con = publicaciones.iter().find(|m| m.mensaje.comments.is_some_and(|n| n > 2)).unwrap().mensaje.clone();
+    let sin = publicaciones.iter().find(|m| m.mensaje.comments.is_none()).unwrap().mensaje.clone();
+
+    nucleo.abrir_comentarios("fake-1", "7", &con.id);
+    let Aviso::ComentariosListos { hilo, .. } = esperar(&rx, |a| matches!(a, Aviso::ComentariosListos { .. })) else {
+        unreachable!()
+    };
+    let chat = nucleo.chat("fake-1", &hilo).unwrap().unwrap();
+    assert!(chat.comments && chat.not_joined && chat.muted);
+    assert!(nucleo.chats().unwrap().iter().all(|(_, c)| c.id != hilo), "no sale en la lista");
+    nucleo.ponerse_al_dia("fake-1", &hilo);
+    esperar(&rx, |a| matches!(a, Aviso::AlDia { chat, .. } if *chat == hilo));
+    // La publicación y sus comentarios, y lo que se escribe va con ellos.
+    let todos = nucleo.historial("fake-1", &hilo, None, 50).unwrap();
+    assert_eq!(todos.len() as u32, con.comments.unwrap() + 1);
+    assert_eq!(todos[0].mensaje.content, con.content);
+    nucleo.enviar_texto("fake-1", &hilo, FormattedText::plain("¡Enhorabuena!"), None);
+    esperar(&rx, |a| matches!(a, Aviso::Mensaje { mensaje, .. } if mensaje.outgoing && mensaje.chat_id == hilo));
+    assert_eq!(nucleo.historial("fake-1", "7", None, 50).unwrap().len(), publicaciones.len(), "en el canal, no");
+
+    nucleo.abrir_comentarios("fake-1", "7", &sin.id);
+    let fallo = esperar(&rx, |a| matches!(a, Aviso::Fallo { .. }));
+    assert!(matches!(fallo, Aviso::Fallo { error, .. } if error.contains("no admite comentarios")));
+
+    // Se olvidan al volver a arrancar.
+    drop(nucleo);
+    let nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&[])], |_| {}).unwrap();
+    assert!(nucleo.chat("fake-1", &hilo).unwrap().is_none());
+    drop(nucleo);
+    let _ = std::fs::remove_dir_all(datos);
+}

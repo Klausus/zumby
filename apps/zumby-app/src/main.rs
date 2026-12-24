@@ -758,6 +758,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                     });
                 } else {
                     app.capturar(&chat, &ruta);
+                    // Los comentarios abiertos con `--accion ID:comentarios`.
+                    let hilo = app.conversaciones.borrow().keys().find(|(_, c)| c.contains('#')).cloned();
+                    if let Some((_, hilo)) = hilo {
+                        let nombre =
+                            format!("{}-comentarios.png", ruta.file_stem().unwrap_or_default().to_string_lossy());
+                        app.capturar(&hilo, &ruta.with_file_name(nombre));
+                    }
                     let _ = slint::quit_event_loop();
                 }
             });
@@ -971,6 +978,15 @@ impl App {
                 if let Some(c) = abierta {
                     c.recargar(self, &id);
                 }
+            }
+            Aviso::Comentarios { cuenta, chat, comentarios } => {
+                let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
+                if let Some(c) = abierta {
+                    c.comentarios_recibidos(&comentarios);
+                }
+            }
+            Aviso::ComentariosListos { cuenta, hilo } => {
+                self.abrir_conversacion(&cuenta, &hilo);
             }
             Aviso::Vistas { cuenta, chat, vistas } => {
                 let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();

@@ -38,7 +38,7 @@ pub enum AlmacenError {
 
 /// Columnas que lee `leer_mensaje`, en su orden.
 const COLUMNAS: &str = "id, chat, autor, nombre_autor, propio, fecha, editado, respuesta_a, reenviado, borrado,
-                        contenido, estado, reacciones, botones, vistas, album";
+                        contenido, estado, reacciones, botones, vistas, album, comentarios";
 
 /// Orden de un chat (del más antiguo al más nuevo). A igual fecha (las fotos de un álbum), por el
 /// número del mensaje si lo es (Telegram): al bajar páginas antiguas, el de llegada va al revés.
@@ -149,6 +149,12 @@ const MIGRACIONES: &[&str] = &[
     -- Canal que se está viendo sin seguirlo: no sale en la lista y se olvida al arrancar.
     ALTER TABLE chats ADD COLUMN sin_seguir INTEGER NOT NULL DEFAULT 0;
 ",
+    r"
+    -- Cuántos comentarios tiene una publicación (NULL: no se puede comentar), y si un chat es en
+    -- realidad los comentarios de una publicación (nunca sale en la lista: va con `sin_seguir`).
+    ALTER TABLE mensajes ADD COLUMN comentarios INTEGER;
+    ALTER TABLE chats ADD COLUMN son_comentarios INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 /// Un mensaje guardado, con lo que añade el core.
@@ -235,13 +241,13 @@ impl Almacen {
         {
             let mut sentencia = tx.prepare_cached(
                 "INSERT INTO chats (id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad, cifrado, silenciado,
-                     miembros, solo_lectura, sin_seguir)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                     miembros, solo_lectura, sin_seguir, son_comentarios)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT (id) DO UPDATE SET titulo = ?2, tipo = ?3, no_leidos = ?4,
                      ultimo_mensaje = coalesce(?5, ultimo_mensaje),
                      ultima_actividad = max(coalesce(?6, 0), coalesce(ultima_actividad, 0)),
                      cifrado = coalesce(?7, cifrado), silenciado = ?8, miembros = coalesce(?9, miembros),
-                     solo_lectura = ?10, sin_seguir = ?11",
+                     solo_lectura = ?10, sin_seguir = ?11, son_comentarios = ?12",
             )?;
             for c in chats {
                 sentencia.execute(params![
@@ -255,7 +261,8 @@ impl Almacen {
                     c.muted,
                     c.members,
                     c.read_only,
-                    c.not_joined
+                    c.not_joined,
+                    c.comments
                 ])?;
             }
         }
@@ -279,7 +286,7 @@ impl Almacen {
     fn todos_los_chats(&self) -> Result<Vec<ChatSummary>, AlmacenError> {
         let mut sentencia = self.db.prepare_cached(
             "SELECT id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad, cifrado, silenciado, miembros,
-                 solo_lectura, sin_seguir
+                 solo_lectura, sin_seguir, son_comentarios
              FROM chats
              ORDER BY ultima_actividad IS NULL, ultima_actividad DESC, titulo",
         )?;
@@ -296,6 +303,7 @@ impl Almacen {
                 members: f.get(8)?,
                 read_only: f.get(9)?,
                 not_joined: f.get(10)?,
+                comments: f.get(11)?,
             })
         })?;
         Ok(filas.collect::<Result<_, _>>()?)
@@ -512,6 +520,15 @@ impl Almacen {
         Ok(cambiados > 0)
     }
 
+    /// Cambia cuántos comentarios tiene una publicación. Devuelve `false` si no cambia nada.
+    pub fn poner_comentarios(&self, chat: &str, id: &str, comentarios: u32) -> Result<bool, AlmacenError> {
+        let cambiados = self.db.execute(
+            "UPDATE mensajes SET comentarios = ?3 WHERE chat = ?1 AND id = ?2 AND comentarios IS NOT ?3",
+            params![chat, id, comentarios],
+        )?;
+        Ok(cambiados > 0)
+    }
+
     /// Quita un chat con todos sus mensajes (al dejar de seguir un canal).
     pub fn quitar_chat(&mut self, chat: &str) -> Result<(), AlmacenError> {
         let tx = self.db.transaction()?;
@@ -660,15 +677,16 @@ fn guardar_en(tx: &rusqlite::Transaction, m: &ChatMessage) -> Result<Guardado, A
         .is_some();
     tx.prepare_cached(
         "INSERT INTO mensajes (chat, id, autor, nombre_autor, propio, fecha, editado, respuesta_a,
-                               reenviado, contenido, texto, estado, reacciones, botones, vistas, album)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                               reenviado, contenido, texto, estado, reacciones, botones, vistas, album,
+                               comentarios)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT (chat, id) DO UPDATE SET autor = ?3, nombre_autor = ?4, propio = ?5, fecha = ?6,
              editado = ?7, respuesta_a = ?8, reenviado = ?9, contenido = ?10,
              texto = CASE WHEN borrado THEN '' ELSE ?11 END,
              -- El estado solo avanza (un «leído» que ya llegó no vuelve a «enviado»).
              estado = CASE WHEN ?12 IS NULL THEN estado ELSE max(coalesce(estado, 0), ?12) END,
              reacciones = ?13, botones = ?14, vistas = CASE WHEN ?15 IS NULL THEN vistas ELSE max(coalesce(vistas, 0), ?15) END,
-             album = ?16",
+             album = ?16, comentarios = ?17",
     )?
     .execute(params![
         m.chat_id,
@@ -687,6 +705,7 @@ fn guardar_en(tx: &rusqlite::Transaction, m: &ChatMessage) -> Result<Guardado, A
         lista_json(&m.buttons)?,
         m.views,
         m.album,
+        m.comments,
     ])?;
     tx.prepare_cached(
         "UPDATE chats SET ultimo_mensaje = ?2, ultima_actividad = ?3
@@ -732,6 +751,7 @@ fn leer_mensaje(f: &rusqlite::Row) -> rusqlite::Result<Fila> {
             reactions: f.get::<_, Option<String>>(12)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             views: f.get(14)?,
             album: f.get(15)?,
+            comments: f.get(16)?,
             buttons: f.get::<_, Option<String>>(13)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             content: MessageContent::Unsupported { description: String::new() },
         },
@@ -827,6 +847,7 @@ mod tests {
             status: None,
             reactions: Vec::new(),
             views: None,
+            comments: None,
             album: None,
             buttons: Vec::new(),
             content: MessageContent::plain_text(FormattedText { text: t.into(), entities: vec![] }),
@@ -846,6 +867,7 @@ mod tests {
             members: None,
             read_only: false,
             not_joined: false,
+            comments: false,
         }
     }
 

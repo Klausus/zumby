@@ -534,6 +534,7 @@ mod tests {
             members: None,
             read_only: false,
             not_joined: false,
+            comments: false,
         };
         ("fake-1".into(), c)
     }

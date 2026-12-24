@@ -89,6 +89,50 @@ struct Chat {
     leido_salida: i64,
 }
 
+/// Los comentarios de una publicación. En Telegram son las respuestas a su copia en el grupo del
+/// canal; para el core, un chat aparte con el id «grupo#hilo».
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Hilo {
+    grupo: i64,
+    hilo: i64,
+}
+
+impl Hilo {
+    fn de(chat_id: &str) -> Option<Self> {
+        let (grupo, hilo) = chat_id.split_once('#')?;
+        Some(Self { grupo: grupo.parse().ok()?, hilo: hilo.parse().ok()? })
+    }
+
+    fn id(self) -> String {
+        format!("{}#{}", self.grupo, self.hilo)
+    }
+
+    /// Pasa un mensaje, un evento o una lista de mensajes del grupo al chat de los comentarios.
+    /// Todo lo comentado responde a la publicación: esa cita no dice nada y se quita.
+    fn poner_en(self, valor: &mut Value, raices: &[i64]) {
+        match valor {
+            Value::Array(lista) => lista.iter_mut().for_each(|v| self.poner_en(v, raices)),
+            Value::Object(campos) if campos.contains_key("chat_id") => {
+                campos.insert("chat_id".into(), json!(self.id()));
+                let cita = campos.get("reply_to").and_then(Value::as_str).and_then(|r| r.parse::<i64>().ok());
+                if cita.is_some_and(|r| r == self.hilo || raices.contains(&r)) {
+                    campos.insert("reply_to".into(), Value::Null);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A qué comentarios abiertos les toca un evento de su grupo.
+#[derive(Clone, Copy)]
+enum EnHilo {
+    /// Los de este hilo (`None`: a ninguno).
+    Solo(Option<i64>),
+    /// No se sabe de cuál es el mensaje: a todos (el núcleo descarta los que no tiene).
+    Cualquiera,
+}
+
 #[derive(Default)]
 struct Estado {
     autorizacion: Option<enums::AuthorizationState>,
@@ -108,6 +152,11 @@ struct Estado {
     /// Presencia de cada usuario (llega con `updateUser` y cambia con `updateUserStatus`).
     presencias: HashMap<i64, PresenceStatus>,
     chats: HashMap<i64, Chat>,
+    /// Comentarios abiertos, por el grupo en el que están: lo que pasa en ese grupo se avisa
+    /// también con el id de cada uno (ver `Hilo`).
+    hilos: HashMap<i64, Vec<i64>>,
+    /// La publicación (o las del álbum) de la que son los comentarios de cada hilo.
+    raices: HashMap<Hilo, Vec<i64>>,
     /// Los estados (historias) sin caducar de cada chat.
     historias: HashMap<i64, types::ChatActiveStories>,
     /// Ya se ha contestado a `list_stories`: los cambios se avisan con `stories`.
@@ -149,6 +198,37 @@ impl Modulo {
 
     fn estado(&self) -> MutexGuard<'_, Estado> {
         self.estado.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Un evento de un chat, y también de sus comentarios abiertos. Si el grupo no está en la lista
+    /// (solo se miran los comentarios), del grupo no se avisa.
+    fn evento_de_chat(&self, metodo: &str, chat: i64, en: EnHilo, params: impl serde::Serialize) {
+        let (hilos, en_lista) = {
+            let estado = self.estado();
+            let hilos: Vec<(Hilo, Vec<i64>)> = estado
+                .hilos
+                .get(&chat)
+                .into_iter()
+                .flatten()
+                .map(|hilo| Hilo { grupo: chat, hilo: *hilo })
+                .map(|h| (h, estado.raices.get(&h).cloned().unwrap_or_default()))
+                .collect();
+            (hilos, estado.chats.get(&chat).is_some_and(|c| c.orden != 0))
+        };
+        if hilos.is_empty() {
+            return self.salida.evento(metodo, params);
+        }
+        let valor = serde_json::to_value(params).unwrap_or(Value::Null);
+        for (h, raices) in hilos {
+            if matches!(en, EnHilo::Cualquiera) || matches!(en, EnHilo::Solo(Some(x)) if x == h.hilo) {
+                let mut suyo = valor.clone();
+                h.poner_en(&mut suyo, &raices);
+                self.salida.evento(metodo, suyo);
+            }
+        }
+        if en_lista {
+            self.salida.evento(metodo, valor);
+        }
     }
 
     /// Espera a que se hayan procesado las actualizaciones que TDLib ha mandado hasta ahora.
@@ -243,7 +323,19 @@ fn id_numerico(texto: &str) -> Result<i64, RpcError> {
     texto.parse().map_err(|_| RpcError::new(RpcError::INVALID_PARAMS, format!("id no válido: {texto}")))
 }
 
-async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, RpcError> {
+async fn atender(m: &Arc<Modulo>, metodo: &str, mut params: Value) -> Result<Value, RpcError> {
+    let Some(hilo) = params.get("chat_id").and_then(Value::as_str).and_then(Hilo::de) else {
+        return atender_chat(m, metodo, params, None).await;
+    };
+    params["chat_id"] = json!(hilo.grupo.to_string());
+    let mut resultado = atender_chat(m, metodo, params, Some(hilo)).await?;
+    let raices = m.estado().raices.get(&hilo).cloned().unwrap_or_default();
+    hilo.poner_en(&mut resultado, &raices);
+    Ok(resultado)
+}
+
+/// Con `hilo`, la petición es para los comentarios de una publicación (y el chat, su grupo).
+async fn atender_chat(m: &Arc<Modulo>, metodo: &str, params: Value, hilo: Option<Hilo>) -> Result<Value, RpcError> {
     match metodo {
         methods::HELLO => {
             let hola: HelloParams = parametros(params)?;
@@ -305,15 +397,15 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
         methods::LIST_CHATS => Ok(json!(lista_chats(m).await?)),
         methods::GET_HISTORY => {
             let p: GetHistoryParams = parametros(params)?;
-            Ok(json!(historial(m, &p).await?))
+            Ok(json!(historial(m, &p, hilo).await?))
         }
         methods::SEND_TEXT => {
             let p: SendTextParams = parametros(params)?;
-            Ok(json!(enviar_texto(m, &p).await?))
+            Ok(json!(enviar_texto(m, &p, hilo).await?))
         }
         methods::SEND_MEDIA => {
             let p: SendMediaParams = parametros(params)?;
-            Ok(json!(enviar_medio(m, &p).await?))
+            Ok(json!(enviar_medio(m, &p, hilo).await?))
         }
         methods::GET_MESSAGE_ACTIONS => {
             let p: MessageRef = parametros(params)?;
@@ -386,7 +478,7 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
         }
         methods::SEND_INLINE_RESULT => {
             let p: SendInlineResultParams = parametros(params)?;
-            Ok(json!(enviar_encontrado(m, &p).await?))
+            Ok(json!(enviar_encontrado(m, &p, hilo).await?))
         }
         methods::PRESS_BUTTON => {
             let p: PressButtonParams = parametros(params)?;
@@ -408,10 +500,12 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
             let chat = id_numerico(&p.chat_id)?;
             let id = match p.message_id {
                 Some(id) => Some(id_numerico(&id)?),
+                None if hilo.is_some() => None,
                 None => m.estado().chats.get(&chat).and_then(|c| c.ultimo.as_ref().map(|u| u.2)),
             };
             if let Some(id) = id {
-                functions::view_messages(chat, vec![id], None, true, m.cliente()).await.map_err(error_td)?;
+                let origen = hilo.map(|_| enums::MessageSource::MessageThreadHistory);
+                functions::view_messages(chat, vec![id], origen, true, m.cliente()).await.map_err(error_td)?;
             }
             Ok(Value::Null)
         }
@@ -419,6 +513,16 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
         methods::SET_CHAT_OPEN => {
             let p: SetChatOpenParams = parametros(params)?;
             let chat = id_numerico(&p.chat_id)?;
+            if let Some(h) = hilo {
+                let mut estado = m.estado();
+                let abiertos = estado.hilos.entry(h.grupo).or_default();
+                abiertos.retain(|x| *x != h.hilo);
+                if p.open {
+                    abiertos.push(h.hilo);
+                } else if abiertos.is_empty() {
+                    estado.hilos.remove(&h.grupo);
+                }
+            }
             if p.open {
                 functions::open_chat(chat, m.cliente()).await.map_err(error_td)?;
             } else {
@@ -426,6 +530,15 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, params: Value) -> Result<Value, 
             }
             Ok(Value::Null)
         }
+        methods::OPEN_COMMENTS => {
+            let p: MessageRef = parametros(params)?;
+            Ok(json!(abrir_comentarios(m, id_numerico(&p.chat_id)?, id_numerico(&p.message_id)?).await?))
+        }
+        // Lo que es del grupo entero no se toca desde unos comentarios.
+        methods::JOIN_CHAT | methods::LEAVE_CHAT | methods::SET_MUTED if hilo.is_some() => {
+            Err(RpcError::new(RpcError::INVALID_PARAMS, "no se puede con unos comentarios"))
+        }
+        methods::GET_CHAT_INFO if hilo.is_some() => Ok(json!(ChatInfo::default())),
         methods::VIEW_MESSAGES => {
             let p: ViewMessagesParams = parametros(params)?;
             Ok(json!(ver_publicaciones(m, &p).await?))
@@ -826,11 +939,16 @@ fn resumen(id: i64, c: &Chat, ambitos: &[bool; 3]) -> ChatSummary {
         // Canales en los que no eres administrador y grupos en los que no te dejan escribir.
         read_only: c.grupo.is_some() && !c.puede_grupo.unwrap_or(c.permiso_basico),
         not_joined: false,
+        comments: false,
     }
 }
 
 /// Los `limit` mensajes anteriores a `before` (o los últimos), en orden cronológico.
-async fn historial(m: &Arc<Modulo>, p: &GetHistoryParams) -> Result<Vec<proto::ChatMessage>, RpcError> {
+async fn historial(
+    m: &Arc<Modulo>,
+    p: &GetHistoryParams,
+    hilo: Option<Hilo>,
+) -> Result<Vec<proto::ChatMessage>, RpcError> {
     let chat = id_numerico(&p.chat_id)?;
     let mut desde = match &p.before {
         Some(id) => id_numerico(id)?,
@@ -844,25 +962,39 @@ async fn historial(m: &Arc<Modulo>, p: &GetHistoryParams) -> Result<Vec<proto::C
             break;
         }
         let faltan = (limite - mensajes.len()) as i32;
-        let enums::Messages::Messages(pagina) =
-            functions::get_chat_history(chat, desde, 0, faltan, false, m.cliente()).await.map_err(error_td)?;
+        let pagina = match hilo {
+            Some(h) => functions::get_message_thread_history(chat, h.hilo, desde, 0, faltan, m.cliente()).await,
+            None => functions::get_chat_history(chat, desde, 0, faltan, false, m.cliente()).await,
+        };
+        let enums::Messages::Messages(pagina) = pagina.map_err(error_td)?;
         let nuevos: Vec<types::Message> = pagina.messages.into_iter().flatten().collect();
         let Some(ultimo) = nuevos.last() else { break };
         desde = ultimo.id;
         mensajes.extend(nuevos);
+    }
+    // Antes del primer comentario, la publicación.
+    if let Some(h) = hilo
+        && mensajes.len() < limite
+        && let Ok(enums::MessageThreadInfo::MessageThreadInfo(t)) =
+            functions::get_message_thread(chat, h.hilo, m.cliente()).await
+    {
+        let mut raices = t.messages;
+        raices.sort_by_key(|x| std::cmp::Reverse(x.id));
+        raices.retain(|x| (desde == 0 || x.id < desde) && mensajes.iter().all(|y| y.id != x.id));
+        mensajes.extend(raices);
     }
     mensajes.reverse();
     let estado = m.estado();
     Ok(mensajes.iter().map(|msg| convertido(&estado, msg)).collect())
 }
 
-async fn enviar_texto(m: &Arc<Modulo>, p: &SendTextParams) -> Result<proto::ChatMessage, RpcError> {
+async fn enviar_texto(m: &Arc<Modulo>, p: &SendTextParams, hilo: Option<Hilo>) -> Result<proto::ChatMessage, RpcError> {
     let contenido = enums::InputMessageContent::InputMessageText(types::InputMessageText {
         text: convertir::texto_tdlib(&p.text),
         link_preview_options: None,
         clear_draft: true,
     });
-    let enviado = enviar(m, &p.chat_id, p.reply_to.as_deref(), contenido, ESPERA_ENVIO).await?;
+    let enviado = enviar(m, &p.chat_id, p.reply_to.as_deref(), hilo, contenido, ESPERA_ENVIO).await?;
     quitar_teclado_de_un_uso(m, id_numerico(&p.chat_id)?).await;
     Ok(enviado)
 }
@@ -887,7 +1019,11 @@ async fn quitar_teclado_de_un_uso(m: &Modulo, chat: i64) {
 
 /// Foto, documento, nota de voz… desde un fichero local (TDLib lo sube). Se espera más que con
 /// un texto: la subida de un fichero grande tarda.
-async fn enviar_medio(m: &Arc<Modulo>, p: &SendMediaParams) -> Result<proto::ChatMessage, RpcError> {
+async fn enviar_medio(
+    m: &Arc<Modulo>,
+    p: &SendMediaParams,
+    hilo: Option<Hilo>,
+) -> Result<proto::ChatMessage, RpcError> {
     let fichero = enums::InputFile::Local(types::InputFileLocal { path: p.path.clone() });
     let pie = (!p.caption.text.is_empty()).then(|| convertir::texto_tdlib(&p.caption));
     let lado = |n: Option<u32>| n.unwrap_or(0).min(i32::MAX as u32) as i32;
@@ -958,7 +1094,7 @@ async fn enviar_medio(m: &Arc<Modulo>, p: &SendMediaParams) -> Result<proto::Cha
             has_spoiler: false,
         }),
     };
-    enviar(m, &p.chat_id, p.reply_to.as_deref(), contenido, ESPERA_SUBIDA).await
+    enviar(m, &p.chat_id, p.reply_to.as_deref(), hilo, contenido, ESPERA_SUBIDA).await
 }
 
 /// Las reacciones que se pueden poner a un mensaje: las de arriba del todo y las populares, sin
@@ -1083,14 +1219,56 @@ async fn enviar(
     m: &Arc<Modulo>,
     chat_id: &str,
     respuesta: Option<&str>,
+    hilo: Option<Hilo>,
     contenido: enums::InputMessageContent,
     espera: Duration,
 ) -> Result<proto::ChatMessage, RpcError> {
     let chat = id_numerico(chat_id)?;
     let responde = respuesta_a(respuesta)?;
     let enums::Message::Message(temporal) =
-        functions::send_message(chat, None, responde, None, contenido, m.cliente()).await.map_err(error_td)?;
+        functions::send_message(chat, tema(hilo), responde, None, contenido, m.cliente()).await.map_err(error_td)?;
     esperar_envio(m, temporal.id, espera).await
+}
+
+fn tema(hilo: Option<Hilo>) -> Option<enums::MessageTopic> {
+    hilo.map(|h| enums::MessageTopic::Thread(types::MessageTopicThread { message_thread_id: h.hilo }))
+}
+
+/// De qué comentarios es algo del grupo.
+fn hilo_de(tema: Option<&enums::MessageTopic>) -> EnHilo {
+    EnHilo::Solo(match tema {
+        Some(enums::MessageTopic::Thread(t)) => Some(t.message_thread_id),
+        _ => None,
+    })
+}
+
+/// Busca los comentarios de una publicación de un canal y si se puede escribir en ellos.
+async fn abrir_comentarios(m: &Arc<Modulo>, canal: i64, id: i64) -> Result<ChatSummary, RpcError> {
+    let enums::MessageThreadInfo::MessageThreadInfo(t) =
+        functions::get_message_thread(canal, id, m.cliente()).await.map_err(error_td)?;
+    let hilo = Hilo { grupo: t.chat_id, hilo: t.message_thread_id };
+    let enums::Chat::Chat(grupo) = functions::get_chat(t.chat_id, m.cliente()).await.map_err(error_td)?;
+    let permiso = grupo.permissions.can_send_basic_messages;
+    let mut puede = permiso;
+    if let enums::ChatType::Supergroup(g) = grupo.r#type {
+        let enums::Supergroup::Supergroup(s) =
+            functions::get_supergroup(g.supergroup_id, m.cliente()).await.map_err(error_td)?;
+        puede = match s.status {
+            // Se puede comentar sin entrar en el grupo, salvo que lo pida.
+            enums::ChatMemberStatus::Left => permiso && !s.join_to_send_messages,
+            otro => puede_por_estado(&otro, false).unwrap_or(permiso),
+        };
+    }
+    // Que estén los nombres del canal y del grupo.
+    m.barrera().await;
+    let mut estado = m.estado();
+    estado.raices.insert(hilo, t.messages.iter().map(|x| x.id).collect());
+    let titulo = estado.chats.get(&canal).map_or(grupo.title, |c| c.titulo.clone());
+    Ok(ChatSummary {
+        encryption: Some(Encryption::ClientServer),
+        read_only: !puede,
+        ..ChatSummary::new(hilo.id(), titulo, ChatKind::Group)
+    })
 }
 
 fn respuesta_a(id: Option<&str>) -> Result<Option<enums::InputMessageReplyTo>, RpcError> {
@@ -1211,13 +1389,17 @@ async fn buscar_con_bot(m: &Modulo, p: &InlineQueryParams) -> Result<InlineResul
     })
 }
 
-async fn enviar_encontrado(m: &Arc<Modulo>, p: &SendInlineResultParams) -> Result<proto::ChatMessage, RpcError> {
+async fn enviar_encontrado(
+    m: &Arc<Modulo>,
+    p: &SendInlineResultParams,
+    hilo: Option<Hilo>,
+) -> Result<proto::ChatMessage, RpcError> {
     let (chat, consulta) = (id_numerico(&p.chat_id)?, id_numerico(&p.query_id)?);
     let responde = respuesta_a(p.reply_to.as_deref())?;
     let resultado = p.result_id.clone();
     let enums::Message::Message(temporal) = functions::send_inline_query_result_message(
         chat,
-        None,
+        tema(hilo),
         responde,
         None,
         consulta,
@@ -1253,7 +1435,13 @@ async fn ver_publicaciones(m: &Modulo, p: &ViewMessagesParams) -> Result<Vec<Mes
         .messages
         .iter()
         .flatten()
-        .filter_map(|x| Some(MessageViews { message_id: x.id.to_string(), views: convertir::vistas(x)? }))
+        .filter_map(|x| {
+            Some(MessageViews {
+                message_id: x.id.to_string(),
+                views: convertir::vistas(x)?,
+                comments: convertir::comentarios(x.interaction_info.as_ref()),
+            })
+        })
         .collect())
 }
 
@@ -1507,7 +1695,7 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
                 status: MessageStatus::Read,
                 up_to: true,
             };
-            m.salida.evento(events::RECEIPT, evento);
+            m.evento_de_chat(events::RECEIPT, r.chat_id, EnHilo::Cualquiera, evento);
         }
         U::NewMessage(n) => {
             // Los propios que se están enviando llegan al confirmarse (`MessageSendSucceeded`).
@@ -1518,7 +1706,7 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
                 let estado = m.estado();
                 convertido(&estado, &n.message)
             };
-            m.salida.evento(events::MESSAGE, mensaje);
+            m.evento_de_chat(events::MESSAGE, n.message.chat_id, hilo_de(n.message.topic_id.as_ref()), mensaje);
         }
         U::MessageSendSucceeded(s) => confirmar_envio(m, s.old_message_id, Ok(s.message)),
         U::MessageSendFailed(f) => confirmar_envio(m, f.old_message_id, Err(f.error.message)),
@@ -1531,6 +1719,7 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
                     chat_id: u.chat_id.to_string(),
                     message_id: u.message_id.to_string(),
                     views: vistas,
+                    comments: convertir::comentarios(u.interaction_info.as_ref()),
                 };
                 m.salida.evento(events::MESSAGE_VIEWS, evento);
             }
@@ -1539,7 +1728,7 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
                 message_id: u.message_id.to_string(),
                 reactions: convertir::reacciones(u.interaction_info.as_ref()),
             };
-            m.salida.evento(events::MESSAGE_REACTIONS, evento);
+            m.evento_de_chat(events::MESSAGE_REACTIONS, u.chat_id, EnHilo::Cualquiera, evento);
         }
         // Cambia el contenido: una edición, pero también la vista previa de un enlace, que llega
         // después de enviarlo. Que sea una edición lo dice `updateMessageEdited`.
@@ -1551,7 +1740,7 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
                 edit_date: None,
                 buttons: None,
             };
-            m.salida.evento(events::MESSAGE_EDITED, evento);
+            m.evento_de_chat(events::MESSAGE_EDITED, c.chat_id, EnHilo::Cualquiera, evento);
         }
         // También cuando un bot cambia solo los botones (sin fecha de edición si no la cuenta).
         U::MessageEdited(e) => {
@@ -1562,7 +1751,7 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
                 edit_date: (e.edit_date > 0).then_some(i64::from(e.edit_date)),
                 buttons: Some(convertir::botones(e.reply_markup.as_ref())),
             };
-            m.salida.evento(events::MESSAGE_EDITED, evento);
+            m.evento_de_chat(events::MESSAGE_EDITED, e.chat_id, EnHilo::Cualquiera, evento);
         }
         // Un bot pone, cambia o quita su teclado.
         U::ChatReplyMarkup(u) => {
@@ -1577,7 +1766,7 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
                 chat_id: d.chat_id.to_string(),
                 message_ids: d.message_ids.iter().map(i64::to_string).collect(),
             };
-            m.salida.evento(events::MESSAGE_DELETED, evento);
+            m.evento_de_chat(events::MESSAGE_DELETED, d.chat_id, EnHilo::Cualquiera, evento);
         }
         U::ChatAction(a) => {
             use enums::ChatAction as A;
@@ -1595,7 +1784,7 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
             };
             let (sender_id, sender_name) = remitente(&m.estado(), &a.sender_id);
             let evento = TypingEvent { chat_id: a.chat_id.to_string(), sender_id, sender_name, typing, activity };
-            m.salida.evento(events::TYPING, evento);
+            m.evento_de_chat(events::TYPING, a.chat_id, hilo_de(a.topic_id.as_ref()), evento);
         }
         _ => {}
     }
@@ -1942,5 +2131,26 @@ mod tests {
         assert_eq!(hex_a_bytes("00ff10"), Some(vec![0, 255, 16]));
         assert_eq!(hex_a_bytes("0"), None);
         assert_eq!(hex_a_bytes("zz"), None);
+    }
+
+    #[test]
+    fn comentarios_como_chat() {
+        let h = Hilo::de("-1001234#5678").unwrap();
+        assert_eq!((h.grupo, h.hilo, h.id().as_str()), (-1001234, 5678, "-1001234#5678"));
+        assert!(Hilo::de("-1001234").is_none() && Hilo::de("a#b").is_none());
+        // Lo que responde a la publicación pierde la cita; lo que responde a otro comentario, no.
+        let mut lista = json!([
+            { "chat_id": "-1001234", "id": "9", "reply_to": "5678" },
+            { "chat_id": "-1001234", "id": "10", "reply_to": "5677" },
+            { "chat_id": "-1001234", "id": "11", "reply_to": "9" },
+        ]);
+        h.poner_en(&mut lista, &[5677, 5678]);
+        assert!(lista.as_array().unwrap().iter().all(|m| m["chat_id"] == "-1001234#5678"));
+        assert_eq!((&lista[0]["reply_to"], &lista[1]["reply_to"]), (&Value::Null, &Value::Null));
+        assert_eq!(lista[2]["reply_to"], "9");
+        // Lo que no lleva chat se queda igual.
+        let mut otro = json!({ "can_edit": true });
+        h.poner_en(&mut otro, &[]);
+        assert_eq!(otro, json!({ "can_edit": true }));
     }
 }

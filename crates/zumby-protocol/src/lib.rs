@@ -32,6 +32,10 @@ pub mod methods {
     /// Publicaciones de un canal que se están viendo (`ViewMessagesParams`): cuentan como vistas.
     /// Contesta con las visualizaciones que tiene cada una (`Vec<MessageViews>`).
     pub const VIEW_MESSAGES: &str = "view_messages";
+    /// Abre los comentarios de una publicación de un canal (`MessageRef`). Contesta con el
+    /// `ChatSummary` de un chat aparte, que solo tiene esos comentarios: sus mensajes se piden, se
+    /// escriben y se avisan con ese id, como los de cualquier otro.
+    pub const OPEN_COMMENTS: &str = "open_comments";
     /// Silencia o deja de silenciar un chat en el servicio (`SetMutedParams`).
     pub const SET_MUTED: &str = "set_muted";
     /// Deja de seguir un canal o sale de un grupo (`LeaveChatParams`).
@@ -298,6 +302,9 @@ pub struct ChatSummary {
     /// sale en la lista de chats.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_joined: bool,
+    /// Son los comentarios de una publicación (`open_comments`), no un grupo entero.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub comments: bool,
 }
 
 impl ChatSummary {
@@ -315,6 +322,7 @@ impl ChatSummary {
             members: None,
             read_only: false,
             not_joined: false,
+            comments: false,
         }
     }
 }
@@ -369,6 +377,9 @@ pub struct ChatMessage {
     /// Cuántas veces se ha visto una publicación de un canal. `None`: no se sabe o no es de un canal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub views: Option<u32>,
+    /// Cuántos comentarios tiene una publicación de un canal. `None`: no se puede comentar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<u32>,
     /// Botones debajo del mensaje (bots), por filas.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buttons: Vec<Vec<BotButton>>,
@@ -876,6 +887,9 @@ pub struct ViewMessagesParams {
 pub struct MessageViews {
     pub message_id: String,
     pub views: u32,
+    /// Cuántos comentarios tiene. `None`: no se puede comentar (o no se sabe).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<u32>,
 }
 
 /// Evento `message_views`.
@@ -884,6 +898,8 @@ pub struct MessageViewsEvent {
     pub chat_id: String,
     pub message_id: String,
     pub views: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<u32>,
 }
 
 /// Parámetros de `set_muted`.

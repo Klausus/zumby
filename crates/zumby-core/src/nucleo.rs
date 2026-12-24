@@ -124,6 +124,17 @@ pub enum Aviso {
         cuenta: String,
         chat: String,
     },
+    /// Ha cambiado el número de comentarios de unas publicaciones: (id, cuántos).
+    Comentarios {
+        cuenta: String,
+        chat: String,
+        comentarios: Vec<(String, u32)>,
+    },
+    /// Los comentarios pedidos con [`Nucleo::abrir_comentarios`] ya se pueden abrir: son el chat `hilo`.
+    ComentariosListos {
+        cuenta: String,
+        hilo: String,
+    },
     /// Han cambiado los estados de alguien ([`Nucleo::historias`]).
     Historias {
         cuenta: String,
@@ -797,6 +808,35 @@ impl Nucleo {
         Ok(())
     }
 
+    /// Prepara los comentarios de una publicación como un chat aparte, que no sale en la lista y se
+    /// olvida al volver a arrancar. Llega `Aviso::ComentariosListos` o, si no se puede, `Aviso::Fallo`.
+    pub fn abrir_comentarios(&self, cuenta: &str, chat: &str, id: &str) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let (cuenta, chat) = (cuenta.to_string(), chat.to_string());
+        let params = MessageRef { chat_id: chat.clone(), message_id: id.into() };
+        runtime.spawn(async move {
+            let hecho = async {
+                let viva = interno.cuenta(&cuenta)?;
+                let valor = viva.cuenta.llamar(methods::OPEN_COMMENTS, json!(params)).await?;
+                let resumen: ChatSummary = serde_json::from_value(valor).map_err(ModuloError::from)?;
+                let hilo = resumen.id.clone();
+                // TODO(i18n): con Fluent (§9).
+                let title = format!("Comentarios · {}", resumen.title);
+                // Silenciado: no se avisa de lo que comentan otros.
+                let resumen = ChatSummary { title, not_joined: true, comments: true, muted: true, ..resumen };
+                viva.almacen().guardar_chats(&[resumen])?;
+                viva.al_dia.lock().unwrap_or_else(|e| e.into_inner()).remove(&hilo);
+                Ok::<_, NucleoError>(hilo)
+            };
+            // TODO(i18n): con Fluent (§9).
+            (interno.avisar)(match hecho.await {
+                Ok(hilo) => Aviso::ComentariosListos { cuenta, hilo },
+                Err(e) => Aviso::Fallo { cuenta, chat, error: format!("No se pudieron abrir los comentarios: {e}") },
+            });
+        });
+    }
+
     /// Sigue un canal o entra en un grupo. Pasa a la lista con `Aviso::Chats`; si falla o falta que
     /// lo acepten, `Aviso::Fallo`.
     pub fn unirse(&self, cuenta: &str, chat: &str) {
@@ -1278,7 +1318,7 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
         }
         events::MESSAGE_VIEWS => {
             let e: MessageViewsEvent = serde_json::from_value(params).map_err(json)?;
-            let vistas = vec![MessageViews { message_id: e.message_id, views: e.views }];
+            let vistas = vec![MessageViews { message_id: e.message_id, views: e.views, comments: e.comments }];
             poner_vistas(interno, cuenta, &viva, e.chat_id, vistas);
         }
         events::CHAT_KEYBOARD => {
@@ -1335,15 +1375,23 @@ fn poner_historias(viva: &CuentaViva, de: ChatStories) {
     }
 }
 
-/// Guarda las visualizaciones que cambian y avisa de ellas.
+/// Guarda las visualizaciones y los comentarios que cambian y avisa de ellos.
 fn poner_vistas(interno: &Interno, cuenta: &str, viva: &CuentaViva, chat: String, vistas: Vec<MessageViews>) {
     let almacen = viva.almacen();
+    let comentarios: Vec<(String, u32)> = vistas
+        .iter()
+        .filter_map(|v| Some((v.message_id.clone(), v.comments?)))
+        .filter(|(id, n)| almacen.poner_comentarios(&chat, id, *n).unwrap_or(false))
+        .collect();
     let cambian: Vec<(String, u32)> = vistas
         .into_iter()
         .filter(|v| almacen.poner_vistas(&chat, &v.message_id, v.views).unwrap_or(false))
         .map(|v| (v.message_id, v.views))
         .collect();
     drop(almacen);
+    if !comentarios.is_empty() {
+        (interno.avisar)(Aviso::Comentarios { cuenta: cuenta.into(), chat: chat.clone(), comentarios });
+    }
     if !cambian.is_empty() {
         (interno.avisar)(Aviso::Vistas { cuenta: cuenta.into(), chat, vistas: cambian });
     }

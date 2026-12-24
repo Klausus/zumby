@@ -337,6 +337,7 @@ mod tests {
             members: None,
             read_only: false,
             not_joined: false,
+            comments: false,
         }
     }
 
@@ -354,6 +355,7 @@ mod tests {
             status: None,
             reactions: Vec::new(),
             views: None,
+            comments: None,
             album: None,
             buttons: Vec::new(),
             content: MessageContent::plain_text(FormattedText::plain(texto)),

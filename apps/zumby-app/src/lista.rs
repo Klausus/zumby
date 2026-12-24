@@ -344,6 +344,7 @@ mod tests {
             members: None,
             read_only: false,
             not_joined: false,
+            comments: false,
         }
     }
 

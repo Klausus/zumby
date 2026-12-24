@@ -52,6 +52,13 @@ impl Conversacion {
         }
     }
 
+    /// Ha cambiado el número de comentarios de unas publicaciones.
+    pub fn comentarios_recibidos(&self, comentarios: &[(String, u32)]) {
+        for (id, n) in comentarios {
+            self.cambiar_fila(id, |f| f.comentarios = self::comentarios(Some(*n)).into());
+        }
+    }
+
     /// Han llegado los datos del canal.
     pub fn poner_canal(&self, info: &ChatInfo) {
         let v = &self.ventana;
@@ -71,6 +78,11 @@ impl Conversacion {
     pub fn limpiar_canal(v: &VentanaConversacion, chat: &ChatSummary) {
         let canal = chat.kind == ChatKind::Channel;
         v.set_canal(canal);
+        v.set_comentarios(chat.comments);
+        if chat.comments {
+            // TODO(i18n): con Fluent (§9).
+            v.set_subtitulo("Los puede leer cualquiera que vea el canal".into());
+        }
         v.set_canal_con_enlace(false);
         v.set_es_tuyo(false);
         v.set_dejando_canal(false);
@@ -125,6 +137,18 @@ fn subtitulo(seguidores: Option<u32>, descripcion: Option<&str>) -> String {
     partes.join(" · ")
 }
 
+/// El botón de los comentarios; vacío si no se puede comentar.
+pub fn comentarios(cuantos: Option<u32>) -> String {
+    // TODO(i18n): con Fluent (§9).
+    match cuantos {
+        None => String::new(),
+        Some(0) => "Comentar".into(),
+        Some(1) => "1 comentario".into(),
+        Some(n) if n >= 1_000_000 => format!("{} de comentarios", compacto(n)),
+        Some(n) => format!("{} comentarios", compacto(n)),
+    }
+}
+
 /// Un número en poco sitio: 8312, «48,2 mil», «1,2 M». Recortado, no redondeado: no dice más de lo
 /// que hay.
 pub fn compacto(n: u32) -> String {
@@ -154,6 +178,15 @@ mod tests {
         ];
         for (n, texto) in casos {
             assert_eq!(compacto(n), texto);
+        }
+    }
+
+    #[test]
+    fn boton_de_los_comentarios() {
+        let casos =
+            [(None, ""), (Some(0), "Comentar"), (Some(1), "1 comentario"), (Some(12_300), "12,3 mil comentarios")];
+        for (n, texto) in casos {
+            assert_eq!(comentarios(n), texto);
         }
     }
 

@@ -565,6 +565,7 @@ impl Conversacion {
                     "citado" => c.ir_a_citado(app, &id),
                     "responder" => c.responder(app, &id),
                     "reaccionar" => c.pedir_acciones(app, &id, Accion::Reaccionar),
+                    "comentarios" => app.nucleo.abrir_comentarios(&c.cuenta, &c.chat, &id),
                     "editar" => c.pedir_acciones(app, &id, Accion::Editar),
                     "eliminar" => c.pedir_acciones(app, &id, Accion::Eliminar),
                     "copiar" => {
@@ -1151,6 +1152,7 @@ impl Conversacion {
     pub fn poner_permisos(&self, chat: &ChatSummary) {
         // TODO(i18n): con Fluent (§9).
         let aviso = match chat.kind {
+            _ if chat.comments => "No puedes comentar: hace falta entrar en el grupo de este canal o tener permiso.",
             ChatKind::Channel if chat.not_joined => "Estás viendo este canal sin seguirlo.",
             _ if chat.not_joined => "Estás viendo este grupo sin haber entrado.",
             ChatKind::Channel => "Solo los administradores pueden publicar. Puedes reaccionar.",
@@ -1191,6 +1193,10 @@ impl Conversacion {
     /// Han llegado los datos del chat: participantes (en un grupo) o la bio del contacto.
     pub fn info_recibida(&self, info: &ChatInfo) {
         self.poner_teclado(info.keyboard.clone());
+        // De unos comentarios no hay más que decir.
+        if self.ventana.get_comentarios() {
+            return;
+        }
         if self.tipo == ChatKind::Bot {
             self.poner_bot(&info.bot.clone().unwrap_or_default(), info.description.as_deref());
             return;
@@ -1552,6 +1558,7 @@ impl Conversacion {
             alto_album: 0.0,
             pie_album: StyledText::default(),
             hay_pie_album: false,
+            comentarios: crate::canales::comentarios(m.comments).into(),
             vistas: m.views.map(crate::canales::compacto).unwrap_or_default().into(),
             previa,
             botones: crate::bots::filas(if g.borrado { &[] } else { &m.buttons }),
