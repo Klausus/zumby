@@ -11,7 +11,7 @@
 
 mod convertir;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -32,9 +32,10 @@ use zumby_protocol::{
     Story, StoryItem, StoryRef, TypingEvent, events, methods,
 };
 use zumby_protocol::{
-    ChatRemovedEvent, CheckChatsParams, ForwardParams, FoundChat, FoundPost, FoundPosts, JoinChatParams,
-    JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, PostSearchLimits, SearchPostsParams,
-    SearchPublicParams, SetChatOpenParams, SetMutedParams, ViewMessagesParams,
+    ChatRemovedEvent, CheckChatsParams, ForwardParams, FoundChat, FoundPost, FoundPosts, HideStoriesParams,
+    JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, PostSearchLimits,
+    PostStoryParams, SearchPostsParams, SearchPublicParams, SetChatOpenParams, SetMutedParams, StoryAudience,
+    StoryPermission, StoryViewer, StoryViewers, StoryViewersParams, ViewMessagesParams,
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 
@@ -162,6 +163,12 @@ struct Estado {
     historias: HashMap<i64, types::ChatActiveStories>,
     /// Ya se ha contestado a `list_stories`: los cambios se avisan con `stories`.
     historias_pedidas: bool,
+    /// Usuarios con algún estado (`User.active_story_state`): los de quien no es un contacto no
+    /// vienen en las listas, y se piden al abrir su conversación.
+    usuarios_con_historias: HashSet<i64>,
+    /// Publicaciones de estados en marcha, por su id temporal (como `envios` y `confirmados`).
+    publicando: HashMap<i32, oneshot::Sender<Result<(), String>>>,
+    publicados: HashMap<i32, Result<(), String>>,
     /// Participantes de cada grupo básico o supergrupo: (es supergrupo, id) → número. Llegan con
     /// `updateBasicGroup`, `updateSupergroup` y `updateSupergroupFullInfo`, a veces antes que el chat.
     miembros: HashMap<(bool, i64), u32>,
@@ -441,6 +448,29 @@ async fn atender_chat(m: &Arc<Modulo>, metodo: &str, params: Value, hilo: Option
             .map_err(error_td)?;
             Ok(Value::Null)
         }
+        methods::CAN_POST_STORY => Ok(json!(permiso_historia(m).await?)),
+        methods::POST_STORY => {
+            let p: PostStoryParams = parametros(params)?;
+            publicar_historia(m, p).await?;
+            Ok(Value::Null)
+        }
+        methods::DELETE_STORY => {
+            let p: StoryRef = parametros(params)?;
+            let (chat, id) = id_historia(&p.chat_id, &p.story_id)?;
+            functions::delete_story(chat, id, m.cliente()).await.map_err(error_td)?;
+            Ok(Value::Null)
+        }
+        methods::STORY_VIEWERS => {
+            let p: StoryViewersParams = parametros(params)?;
+            Ok(json!(espectadores(m, p).await?))
+        }
+        methods::HIDE_STORIES => {
+            let p: HideStoriesParams = parametros(params)?;
+            let lista = if p.hidden { enums::StoryList::Archive } else { enums::StoryList::Main };
+            let chat = id_numerico(&p.chat_id)?;
+            functions::set_chat_active_stories_list(chat, lista, m.cliente()).await.map_err(error_td)?;
+            Ok(Value::Null)
+        }
         methods::REACT_STORY => {
             let p: ReactStoryParams = parametros(params)?;
             let (chat, id) = id_historia(&p.chat_id, &p.story_id)?;
@@ -531,6 +561,7 @@ async fn atender_chat(m: &Arc<Modulo>, metodo: &str, params: Value, hilo: Option
             }
             if p.open {
                 functions::open_chat(chat, m.cliente()).await.map_err(error_td)?;
+                historias_del_chat(m, chat).await;
             } else {
                 functions::close_chat(chat, m.cliente()).await.map_err(error_td)?;
             }
@@ -1243,14 +1274,10 @@ async fn lista_historias(m: &Arc<Modulo>) -> Vec<ChatStories> {
     todas
 }
 
-/// Los estados de un chat. `None`, si no tienen que salir (de alguien que no sigues). Los directos no
-/// se pueden ver en Zumby.
+/// Los estados de un chat (`None`, si aún no se conoce). Los directos no se pueden ver en Zumby.
 fn de_historias(estado: &Estado, h: &types::ChatActiveStories) -> Option<ChatStories> {
     let is_self = estado.yo == Some(h.chat_id);
     let chat = estado.chats.get(&h.chat_id)?;
-    if h.list.is_none() && !is_self && !h.stories.is_empty() {
-        return None;
-    }
     let stories = h.stories.iter().filter(|s| !s.is_live).map(|s| StoryItem {
         id: s.story_id.to_string(),
         date: i64::from(s.date),
@@ -1262,6 +1289,7 @@ fn de_historias(estado: &Estado, h: &types::ChatActiveStories) -> Option<ChatSto
         kind: chat.tipo,
         is_self,
         hidden: matches!(h.list, Some(enums::StoryList::Archive)),
+        unlisted: h.list.is_none() && !is_self,
         stories: stories.collect(),
     })
 }
@@ -1279,6 +1307,143 @@ async fn historia(m: &Arc<Modulo>, p: &StoryRef) -> Result<Story, RpcError> {
         }
     };
     Ok(convertir::historia(&h, reactions))
+}
+
+/// Al abrir la conversación de alguien que tiene estados y no está en las listas (no es un contacto).
+async fn historias_del_chat(m: &Arc<Modulo>, chat: i64) {
+    let faltan = {
+        let estado = m.estado();
+        let usuario = estado.chats.get(&chat).and_then(|c| c.usuario);
+        usuario.is_some_and(|u| estado.usuarios_con_historias.contains(&u)) && !estado.historias.contains_key(&chat)
+    };
+    if !faltan {
+        return;
+    }
+    match functions::get_chat_active_stories(chat, m.cliente()).await {
+        Ok(enums::ChatActiveStories::ChatActiveStories(h)) => cambio_historias(m, h),
+        Err(e) => eprintln!("[mod-telegram] no se pudieron pedir los estados de un chat: {}", e.message),
+    }
+}
+
+/// Los estados propios se publican en el chat con uno mismo («Mensajes guardados»).
+async fn chat_propio(m: &Arc<Modulo>) -> Result<i64, RpcError> {
+    let yo = m.estado().yo.ok_or_else(|| RpcError::new(1000, "la cuenta no está vinculada"))?;
+    let enums::Chat::Chat(c) = functions::create_private_chat(yo, false, m.cliente()).await.map_err(error_td)?;
+    Ok(c.id)
+}
+
+async fn permiso_historia(m: &Arc<Modulo>) -> Result<StoryPermission, RpcError> {
+    use enums::CanPostStoryResult as R;
+    let chat = chat_propio(m).await?;
+    let espera = |segundos: i32| match segundos / 3600 {
+        h if h >= 48 => format!("Podrás publicar otro dentro de {} días.", h / 24),
+        h => format!("Podrás publicar otro dentro de {} h.", h.max(1)),
+    };
+    let reason = match functions::can_post_story(chat, m.cliente()).await.map_err(error_td)? {
+        R::Ok(_) => None,
+        R::PremiumNeeded => Some("Telegram solo te deja publicar estados con Telegram Premium.".into()),
+        R::BoostNeeded => Some("A este chat le faltan mejoras para publicar estados.".into()),
+        R::ActiveStoryLimitExceeded => {
+            Some("Ya tienes todos los estados que deja Telegram: elimina uno o espera a que caduque.".into())
+        }
+        R::WeeklyLimitExceeded(l) => {
+            Some(format!("Has llegado al límite semanal de Telegram. {}", espera(l.retry_after)))
+        }
+        R::MonthlyLimitExceeded(l) => {
+            Some(format!("Has llegado al límite mensual de Telegram. {}", espera(l.retry_after)))
+        }
+        R::LiveStoryIsActive(_) => Some("Tienes un directo en marcha.".into()),
+    };
+    let caption_max = match functions::get_option("story_caption_length_max".into(), m.cliente()).await {
+        Ok(enums::OptionValue::Integer(n)) => n.value.try_into().ok(),
+        _ => None,
+    };
+    Ok(StoryPermission { allowed: reason.is_none(), reason, caption_max })
+}
+
+/// Publica un estado de 24 horas y espera a que Telegram lo tenga.
+async fn publicar_historia(m: &Arc<Modulo>, p: PostStoryParams) -> Result<(), RpcError> {
+    let chat = chat_propio(m).await?;
+    let fichero = enums::InputFile::Local(types::InputFileLocal { path: p.path });
+    let contenido = if p.video {
+        enums::InputStoryContent::Video(types::InputStoryContentVideo {
+            video: fichero,
+            added_sticker_file_ids: Vec::new(),
+            duration: f64::from(p.duration_ms) / 1000.0,
+            cover_frame_timestamp: 0.0,
+            is_animation: false,
+        })
+    } else {
+        enums::InputStoryContent::Photo(types::InputStoryContentPhoto {
+            photo: fichero,
+            added_sticker_file_ids: Vec::new(),
+        })
+    };
+    let quien = match p.audience {
+        StoryAudience::Everyone => {
+            enums::StoryPrivacySettings::Everyone(types::StoryPrivacySettingsEveryone { except_user_ids: Vec::new() })
+        }
+        StoryAudience::Contacts => {
+            enums::StoryPrivacySettings::Contacts(types::StoryPrivacySettingsContacts { except_user_ids: Vec::new() })
+        }
+        StoryAudience::CloseFriends => enums::StoryPrivacySettings::CloseFriends,
+    };
+    let pie = (!p.caption.text.is_empty()).then(|| convertir::texto_tdlib(&p.caption));
+    let enums::Story::Story(temporal) =
+        functions::post_story(chat, contenido, None, pie, quien, Vec::new(), 86_400, None, false, false, m.cliente())
+            .await
+            .map_err(error_td)?;
+    // Como en `esperar_envio`: la confirmación puede haber llegado ya.
+    let rx = {
+        let mut estado = m.estado();
+        match estado.publicados.remove(&temporal.id) {
+            Some(r) => Err(r),
+            None => {
+                let (tx, rx) = oneshot::channel();
+                estado.publicando.insert(temporal.id, tx);
+                Ok(rx)
+            }
+        }
+    };
+    let resultado = match rx {
+        Err(ya) => ya,
+        Ok(rx) => match tokio::time::timeout(ESPERA_SUBIDA, rx).await {
+            Ok(Ok(r)) => r,
+            _ => {
+                m.estado().publicando.remove(&temporal.id);
+                Err("el servidor no ha confirmado el estado".into())
+            }
+        },
+    };
+    resultado.map_err(|e| RpcError::new(1000, format!("Telegram: {e}")))
+}
+
+async fn espectadores(m: &Arc<Modulo>, p: StoryViewersParams) -> Result<StoryViewers, RpcError> {
+    let id = i32::try_from(id_numerico(&p.story_id)?)
+        .map_err(|_| RpcError::new(RpcError::INVALID_PARAMS, "id no válido"))?;
+    let enums::StoryInteractions::StoryInteractions(pagina) =
+        functions::get_story_interactions(id, String::new(), false, false, true, p.offset, 50, m.cliente())
+            .await
+            .map_err(error_td)?;
+    let estado = m.estado();
+    let viewers = pagina.interactions.into_iter().filter_map(|i| {
+        // Quien lo ha reenviado sale otra vez; aquí, solo las visualizaciones.
+        let enums::StoryInteractionType::View(v) = i.r#type else { return None };
+        let name = match i.actor_id {
+            enums::MessageSender::User(u) => estado.usuarios.get(&u.user_id).map(|(nombre, _)| nombre.clone()),
+            enums::MessageSender::Chat(c) => estado.chats.get(&c.chat_id).map(|c| c.titulo.clone()),
+        };
+        let reaction = match v.chosen_reaction_type {
+            Some(enums::ReactionType::Emoji(e)) => Some(e.emoji),
+            _ => None,
+        };
+        Some(StoryViewer { name: name.unwrap_or_default(), date: i64::from(i.interaction_date), reaction })
+    });
+    Ok(StoryViewers {
+        total: pagina.total_count.max(0) as u32,
+        viewers: viewers.collect(),
+        next_offset: pagina.next_offset,
+    })
 }
 
 /// Cambia el texto de un mensaje propio o, si lleva multimedia, su pie.
@@ -1728,22 +1893,16 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
                 }
             }
             estado.usuarios.insert(u.id, (nombre, bot));
+            if u.active_story_state.is_some() {
+                estado.usuarios_con_historias.insert(u.id);
+            } else {
+                estado.usuarios_con_historias.remove(&u.id);
+            }
             estado.presencias.insert(u.id, presencia(&u.status));
         }
-        U::ChatActiveStories(u) => {
-            let mut estado = m.estado();
-            let h = u.active_stories;
-            let evento = estado.historias_pedidas.then(|| de_historias(&estado, &h)).flatten();
-            if h.stories.is_empty() {
-                estado.historias.remove(&h.chat_id);
-            } else {
-                estado.historias.insert(h.chat_id, h);
-            }
-            drop(estado);
-            if let Some(evento) = evento {
-                m.salida.evento(events::STORIES, evento);
-            }
-        }
+        U::ChatActiveStories(u) => cambio_historias(m, u.active_stories),
+        U::StoryPostSucceeded(u) => confirmar_historia(m, u.old_story_id, Ok(())),
+        U::StoryPostFailed(u) => confirmar_historia(m, u.story.id, Err(u.error.message)),
         U::UserStatus(u) => {
             let eventos = {
                 let mut estado = m.estado();
@@ -2066,6 +2225,32 @@ fn cambio_chat(m: &Modulo, id: i64, cambio: impl FnOnce(&mut Chat)) {
     };
     if let Some(resumen) = aviso {
         m.salida.evento(events::CHAT_UPDATED, resumen);
+    }
+}
+
+fn cambio_historias(m: &Modulo, h: types::ChatActiveStories) {
+    let mut estado = m.estado();
+    let evento = estado.historias_pedidas.then(|| de_historias(&estado, &h)).flatten();
+    if h.stories.is_empty() {
+        estado.historias.remove(&h.chat_id);
+    } else {
+        estado.historias.insert(h.chat_id, h);
+    }
+    drop(estado);
+    if let Some(evento) = evento {
+        m.salida.evento(events::STORIES, evento);
+    }
+}
+
+fn confirmar_historia(m: &Modulo, temporal: i32, resultado: Result<(), String>) {
+    let mut estado = m.estado();
+    match estado.publicando.remove(&temporal) {
+        Some(tx) => {
+            let _ = tx.send(resultado);
+        }
+        None => {
+            estado.publicados.insert(temporal, resultado);
+        }
     }
 }
 

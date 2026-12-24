@@ -55,6 +55,10 @@ impl Conversacion {
             let con = con.clone();
             move || con(&|c, app| c.reenviar(app))
         });
+        v.on_ver_estados({
+            let con = con.clone();
+            move || con(&|c, app| crate::historias::abrir(app, Some((&c.cuenta, &c.chat))))
+        });
         v.on_cerrar_compartir(move || con(&|c, _| c.cerrar_compartir()));
     }
 

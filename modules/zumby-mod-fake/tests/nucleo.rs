@@ -673,7 +673,7 @@ fn canal_vistas_silenciar_y_dejar() {
 #[test]
 fn estados() {
     use zumby_core::nucleo::HechoHistoria;
-    use zumby_core::protocolo::{StoryContent, StoryRef};
+    use zumby_core::protocolo::{PostStoryParams, StoryAudience, StoryContent, StoryRef};
     let datos = carpeta("estados");
     let clave = Clave::generar().unwrap();
     let (tx, rx) = mpsc::channel();
@@ -718,10 +718,68 @@ fn estados() {
     );
     assert!(hecho().is_err());
 
+    // Publicar, ver quién lo ha visto y eliminar.
+    assert_eq!(nucleo.cuentas_con_historias(), ["fake-1"]);
+    nucleo.permiso_historia("fake-1");
+    esperar(&rx, |a| matches!(a, Aviso::PermisoHistoria { resultado: Ok(p), .. } if p.allowed));
+    let foto = datos.join("preparada.jpg");
+    std::fs::write(&foto, b"jpg").unwrap();
+    let nueva = PostStoryParams {
+        path: foto.display().to_string(),
+        video: false,
+        duration_ms: 0,
+        caption: FormattedText::plain("De paseo"),
+        audience: StoryAudience::CloseFriends,
+    };
+    nucleo.publicar_historia("fake-1", nueva);
+    // La respuesta y el evento pueden llegar en cualquier orden.
+    let (mut publicada, mut en_la_lista) = (false, false);
+    while !(publicada && en_la_lista) {
+        match esperar(&rx, |a| matches!(a, Aviso::HistoriaPublicada { .. } | Aviso::Historias { .. })) {
+            Aviso::HistoriaPublicada { error, .. } => {
+                assert_eq!(error, None);
+                publicada = true;
+            }
+            _ => en_la_lista |= de("yo").stories.len() == 2,
+        }
+    }
+    let mia = StoryRef { chat_id: "yo".into(), story_id: de("yo").stories[1].id.clone() };
+    nucleo.pedir_historia("fake-1", mia.clone());
+    let Aviso::Historia { resultado, .. } = esperar(&rx, |a| matches!(a, Aviso::Historia { .. })) else {
+        unreachable!()
+    };
+    let historia = resultado.unwrap();
+    assert!(historia.can_see_viewers && historia.caption.text == "De paseo");
+    let pagina = |id: &str, desde: &str| {
+        nucleo.espectadores("fake-1", StoryRef { chat_id: "yo".into(), story_id: id.into() }, desde.into());
+        match esperar(&rx, |a| matches!(a, Aviso::Espectadores { .. })) {
+            Aviso::Espectadores { resultado, .. } => resultado.unwrap(),
+            _ => unreachable!(),
+        }
+    };
+    let primera = pagina("1", "");
+    assert_eq!((primera.total, primera.viewers.len()), (14, 10));
+    let segunda = pagina("1", &primera.next_offset);
+    assert_eq!((segunda.viewers.len(), segunda.next_offset.as_str()), (4, ""));
+    nucleo.eliminar_historia("fake-1", mia);
+    assert_eq!(hecho(), Ok(HechoHistoria::Eliminada));
+    nucleo.eliminar_historia("fake-1", StoryRef { chat_id: "1".into(), story_id: "1".into() });
+    assert!(hecho().is_err(), "los de los demás no se pueden eliminar");
+    nucleo.ocultar_historias("fake-1", StoryRef { chat_id: "1".into(), story_id: "1".into() }, true);
+    assert_eq!(hecho(), Ok(HechoHistoria::Ocultas(true)));
+    let limite = Instant::now() + Duration::from_secs(5);
+    while !de("1").hidden || de("yo").stories.len() != 1 {
+        assert!(Instant::now() < limite, "no han llegado los cambios");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
     // En pausa no hay estados.
     nucleo.pausar("fake-1");
-    esperar(&rx, |a| matches!(a, Aviso::Historias { .. }));
-    assert!(nucleo.historias().is_empty());
+    // En la cola puede quedar algún aviso de los cambios de antes.
+    while !nucleo.historias().is_empty() {
+        esperar(&rx, |a| matches!(a, Aviso::Historias { .. }));
+    }
+    assert!(nucleo.cuentas_con_historias().is_empty());
     drop(nucleo);
     let _ = std::fs::remove_dir_all(datos);
 }

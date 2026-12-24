@@ -279,6 +279,7 @@ impl Conversacion {
         ventana.set_subtitulo(if sala { "Sala" } else { subtitulo(chat.kind) }.into());
         ventana.set_grupo(chat.kind == ChatKind::Group);
         ventana.set_bot(chat.kind == ChatKind::Bot);
+        ventana.set_con_estados(crate::historias::marca_de(app, cuenta, &chat.id));
         Self::limpiar_bot(&ventana);
         Self::limpiar_canal(&ventana, chat);
         let (pie, cifrado) = pie(&crate::nombre_cuenta(cuenta), crate::cuentas::servicio(cuenta), chat.encryption);

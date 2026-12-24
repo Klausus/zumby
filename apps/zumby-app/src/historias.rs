@@ -16,10 +16,11 @@ use slint::{
     Color, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel,
 };
 use zumby_core::nucleo::HechoHistoria;
-use zumby_core::protocolo::{ChatStories, FormattedText, Story, StoryContent, StoryRef};
+use zumby_core::protocolo::{ChatStories, FormattedText, Story, StoryContent, StoryRef, StoryViewers};
 
+use crate::publicar::Publicar;
 use crate::video::{Integrado, Video};
-use crate::{App, FilaEstado, ReaccionEstado, VentanaEstados, conversacion, cuentas, lista, visor};
+use crate::{App, FilaEspectador, FilaEstado, ReaccionEstado, VentanaEstados, conversacion, cuentas, lista, visor};
 
 /// Lo que se ve una foto o un texto.
 const SEGUNDOS: f32 = 6.0;
@@ -32,6 +33,8 @@ pub struct Historias {
     visor: RefCell<Option<Rc<Visor>>>,
     /// Se ven los ocultos (plegados, por defecto).
     ocultos: Cell<bool>,
+    /// El estado que se está preparando o publicando (sigue aunque se cierre la ventana).
+    publicar: Publicar,
 }
 
 /// Quién se está viendo y por dónde se va.
@@ -66,6 +69,10 @@ struct Visor {
     sin_sonido: Cell<bool>,
     video: Rc<Integrado>,
     aviso: Timer,
+    /// Se está mirando quién lo ha visto: los que han llegado y desde dónde pedir más.
+    viendo_quien: Cell<bool>,
+    espectadores: Rc<VecModel<FilaEspectador>>,
+    mas_espectadores: RefCell<String>,
 }
 
 // ───────────────────────────── La lista ─────────────────────────────
@@ -76,11 +83,15 @@ enum Seccion {
     Recientes,
     Vistos,
     Ocultos,
+    /// De quien no sigues: solo se ven desde su conversación.
+    Sueltos,
 }
 
 fn seccion(h: &ChatStories) -> Seccion {
     if h.is_self {
         Seccion::Propios
+    } else if h.unlisted {
+        Seccion::Sueltos
     } else if h.hidden {
         Seccion::Ocultos
     } else if h.stories.iter().any(|s| !s.seen) {
@@ -189,9 +200,25 @@ fn filas(todas: &[(String, ChatStories)], activa: Option<(&str, &str)>, ocultos:
     filas
 }
 
+/// Para la conversación con alguien: 0 no tiene estados, 1 vistos, 2 alguno nuevo.
+fn marca(todas: &[(String, ChatStories)], cuenta: &str, chat: &str) -> i32 {
+    let suyos = todas.iter().find(|(c, h)| c == cuenta && h.chat_id == chat && !h.is_self && !h.stories.is_empty());
+    suyos.map_or(0, |(_, h)| if h.stories.iter().any(|s| !s.seen) { 2 } else { 1 })
+}
+
+pub fn marca_de(app: &App, cuenta: &str, chat: &str) -> i32 {
+    marca(&app.nucleo.historias(), cuenta, chat)
+}
+
 /// Pinta la lista en la pestaña «Estados», en la ventana (si está abierta) y los contadores.
 pub fn pintar(app: &App) {
     let mut todas = app.nucleo.historias();
+    for c in app.conversaciones.borrow().values() {
+        c.ventana.set_con_estados(marca(&todas, &c.cuenta, &c.chat));
+    }
+    todas.retain(|(_, h)| !h.unlisted);
+    let publica = !app.nucleo.cuentas_con_historias().is_empty();
+    app.principal.set_puede_publicar(publica);
     // Las que solo tenían un directo se quedan sin nada.
     todas.retain(|(_, h)| !h.stories.is_empty());
     ordenar(&mut todas);
@@ -203,6 +230,7 @@ pub fn pintar(app: &App) {
     let (ahora, ocultos) = (crate::ahora(), app.historias.ocultos.get());
     let visor = app.historias.visor.borrow().clone();
     if let Some(v) = visor {
+        v.ventana.set_puede_publicar(publica);
         let actual = v.actual.borrow();
         let activa = actual.as_ref().map(|a| (a.cuenta.as_str(), a.de.chat_id.as_str()));
         v.ventana.set_filas(ModelRc::new(VecModel::from(filas(&todas, activa, ocultos, ahora))));
@@ -254,6 +282,78 @@ pub fn abrir(app: &Rc<App>, quien: Option<(&str, &str)>) {
         Some((cuenta, chat)) => v.ver(app, cuenta, chat),
         None => pintar(app),
     }
+}
+
+/// Abre la ventana para publicar un estado.
+pub fn publicar(app: &Rc<App>) {
+    abrir(app, None);
+    con(|app, v| {
+        v.dejar(app);
+        app.historias.publicar.empezar(app, &v.ventana);
+        v.ventana.set_tipo(5);
+        pintar(app);
+    });
+}
+
+/// Con lo que se está publicando, si la ventana está abierta.
+pub fn con_publicar(f: impl FnOnce(&Rc<App>, &Publicar, &VentanaEstados)) {
+    con(|app, v| f(app, &app.historias.publicar, &v.ventana));
+}
+
+/// Ha terminado de publicarse. Si no se ha podido, se vuelve a enseñar para reintentarlo.
+pub fn publicada(app: &Rc<App>, error: Option<String>) {
+    if error.is_some() && app.historias.visor.borrow().is_none() {
+        abrir(app, None);
+    }
+    let visor = app.historias.visor.borrow().clone();
+    // Se cerró la ventana y ha salido bien: no hay nada que decir.
+    let Some(v) = visor else { return app.historias.publicar.soltar() };
+    let bien = app.historias.publicar.terminado(&v.ventana, error);
+    if bien && v.ventana.get_tipo() == 5 {
+        // TODO(i18n): con Fluent (§9).
+        v.avisar_en_grande("Estado publicado. Lo tienes en «Mi estado».");
+    } else if !bien && v.ventana.get_tipo() != 5 {
+        v.dejar(app);
+        v.ventana.set_tipo(5);
+    }
+}
+
+/// Una página de quién ha visto el estado (tuyo) que se está mirando.
+pub fn espectadores(cuenta: &str, historia: &StoryRef, primera: bool, resultado: Result<StoryViewers, String>) {
+    con(|_, v| {
+        let es_la_actual = v.actual.borrow().as_ref().is_some_and(|a| a.cuenta == cuenta && a.historia() == *historia);
+        if !es_la_actual || !v.viendo_quien.get() {
+            return;
+        }
+        if primera {
+            v.espectadores.set_vec(Vec::new());
+        }
+        // TODO(i18n): con Fluent (§9).
+        match resultado {
+            Ok(p) => {
+                let ahora = crate::ahora();
+                v.espectadores.extend(p.viewers.iter().map(|q| {
+                    let nombre = if q.name.is_empty() { "Alguien".into() } else { crate::texto::una_linea(&q.name) };
+                    let (fondo, tinta) = conversacion::colores_avatar(&nombre);
+                    FilaEspectador {
+                        detalle: hace(q.date, ahora).into(),
+                        reaccion: q.reaction.as_deref().map(crate::texto::emoji).unwrap_or_default().into(),
+                        iniciales: conversacion::iniciales(&nombre).into(),
+                        nombre: nombre.into(),
+                        fondo,
+                        tinta,
+                    }
+                }));
+                v.ventana.set_espectadores_aviso("Todavía no lo ha visto nadie.".into());
+                v.ventana.set_mas_espectadores(!p.next_offset.is_empty());
+                *v.mas_espectadores.borrow_mut() = p.next_offset;
+            }
+            Err(e) => {
+                v.ventana.set_espectadores_aviso(format!("No se puede saber: {e}").into());
+                v.ventana.set_mas_espectadores(false);
+            }
+        }
+    });
 }
 
 /// Con el visor, si está abierto.
@@ -317,7 +417,7 @@ pub fn descargado(app: &Rc<App>, cuenta: &str, fichero: &str, ruta: &Result<Path
 
 /// Se ha contestado o reaccionado (o no se ha podido).
 pub fn hecho(cuenta: &str, historia: &StoryRef, resultado: Result<HechoHistoria, String>) {
-    con(|_, v| {
+    con(|app, v| {
         let es_la_actual = v.actual.borrow().as_ref().is_some_and(|a| a.cuenta == cuenta && a.historia() == *historia);
         // TODO(i18n): con Fluent (§9).
         match resultado {
@@ -328,8 +428,25 @@ pub fn hecho(cuenta: &str, historia: &StoryRef, resultado: Result<HechoHistoria,
                     v.pintar_reacciones(h);
                 }
             }
-            Ok(_) => {}
-            Err(e) => v.avisar(&format!("No se pudo enviar: {e}")),
+            Ok(HechoHistoria::Reaccion(_)) => {}
+            Ok(HechoHistoria::Eliminada) => {
+                if es_la_actual {
+                    v.dejar(app);
+                    v.avisar_en_grande("Estado eliminado.");
+                    pintar(app);
+                }
+            }
+            Ok(HechoHistoria::Ocultas(si)) => {
+                if es_la_actual {
+                    v.ventana.set_oculto(si);
+                    v.avisar(if si {
+                        "Ahora está en «Ocultos», también en el móvil"
+                    } else {
+                        "Vuelve a salir con los demás"
+                    });
+                }
+            }
+            Err(e) => v.avisar(&format!("No se ha podido: {e}")),
         }
     });
 }
@@ -351,8 +468,33 @@ impl Visor {
             sin_sonido: Cell::new(false),
             video: Rc::default(),
             aviso: Timer::default(),
+            viendo_quien: Cell::new(false),
+            espectadores: Rc::default(),
+            mas_espectadores: RefCell::default(),
         });
         let w = &v.ventana;
+        w.set_espectadores(ModelRc::from(v.espectadores.clone()));
+        w.on_publicar(|| con(|app, _| publicar(app)));
+        w.on_elegir_fichero(|| con_publicar(|_, p, w| p.elegir(w)));
+        w.on_cambiar_cuenta(|i| con_publicar(|app, p, w| p.cambiar_cuenta(app, w, i)));
+        w.on_publicar_ya(|pie, quien| con_publicar(|app, p, w| p.publicar(app, w, &pie, quien)));
+        w.on_cancelar_publicar(|| {
+            con(|app, v| {
+                v.dejar(app);
+                app.historias.publicar.soltar();
+                v.ventana.invoke_enfocar();
+                pintar(app);
+            })
+        });
+        w.on_ver_quien(|| con(|app, v| v.ver_quien(app, !v.viendo_quien.get())));
+        w.on_ver_mas_espectadores(|| con(|app, v| v.pedir_espectadores(app)));
+        w.on_eliminar(|| con(|app, v| v.con_actual(|a| app.nucleo.eliminar_historia(&a.cuenta, a.historia()))));
+        w.on_ocultar(|| {
+            con(|app, v| {
+                let oculto = v.ventana.get_oculto();
+                v.con_actual(|a| app.nucleo.ocultar_historias(&a.cuenta, a.historia(), !oculto));
+            })
+        });
         w.on_arrastrar(|| con(|_, v| crate::arrastrar(v.ventana.window())));
         w.on_minimizar(|| {
             con(|_, v| {
@@ -364,6 +506,7 @@ impl Visor {
         w.on_cerrar(|| {
             con(|app, v| {
                 v.dejar(app);
+                app.historias.publicar.soltar();
                 let _ = v.ventana.hide();
                 // Se suelta en otro momento: aquí aún se está dentro de su callback.
                 let visor = app.historias.visor.borrow_mut().take();
@@ -421,7 +564,11 @@ impl Visor {
             return;
         };
         let suya = seccion(de);
-        let cola = todas.iter().filter(|(_, h)| seccion(h) == suya).map(|(c, h)| (c.clone(), h.chat_id.clone()));
+        let cola = todas
+            .iter()
+            // Los de quien no sigues, sueltos: al acabar no se pasa a otra persona.
+            .filter(|(c, h)| seccion(h) == suya && (suya != Seccion::Sueltos || (c == cuenta && h.chat_id == chat)))
+            .map(|(c, h)| (c.clone(), h.chat_id.clone()));
         *self.cola.borrow_mut() = cola.collect();
         let de = de.clone();
         self.empezar(app, cuenta, de);
@@ -439,6 +586,9 @@ impl Visor {
         w.set_nombre_corto(nombre.split(' ').next().unwrap_or_default().into());
         w.set_titulo(if de.is_self { "Mi estado".into() } else { nombre.into() });
         w.set_total(de.stories.len() as i32);
+        w.set_propio(de.is_self);
+        w.set_oculto(de.hidden);
+        w.set_puede_ocultar(!de.is_self && !de.unlisted);
         *self.actual.borrow_mut() = Some(Actual { cuenta: cuenta.into(), de, indice, visto: false });
         self.poner_pausa(false);
         self.cargar(app);
@@ -462,6 +612,8 @@ impl Visor {
         self.ventana.set_foto(Image::default());
         self.ventana.set_aviso(SharedString::new());
         self.ventana.invoke_vaciar_respuesta();
+        self.ventana.set_eliminando(false);
+        self.ver_quien(app, false);
         if let Some(a) = self.actual.borrow_mut().as_mut()
             && std::mem::take(&mut a.visto)
         {
@@ -525,6 +677,8 @@ impl Visor {
         w.set_pie(SharedString::new());
         w.set_puede_responder(false);
         w.set_reacciones(ModelRc::default());
+        w.set_visualizaciones("Visualizaciones".into());
+        w.set_puede_ver_quien(false);
         w.set_detalle(format!("{} · {}", hace(fecha, crate::ahora()), cuentas::nombre(&cuenta)).into());
         self.avisar_en_grande("Cargando…");
         if self.pedidas.borrow().contains_key(&historia.story_id) {
@@ -565,9 +719,9 @@ impl Visor {
         w.set_puede_responder(h.can_reply);
         self.pintar_reacciones(&h);
         // TODO(i18n): con Fluent (§9).
-        if let Some(n) = h.views.filter(|_| self.actual.borrow().as_ref().is_some_and(|a| a.de.is_self)) {
-            w.set_aviso(if n == 1 { "1 visualización".into() } else { format!("{n} visualizaciones").into() });
-        }
+        let n = h.views.unwrap_or(0);
+        w.set_visualizaciones(if n == 1 { "1 visualización".into() } else { format!("{n} visualizaciones").into() });
+        w.set_puede_ver_quien(h.can_see_viewers);
         match &h.content {
             StoryContent::Text { text, background } => {
                 let c = background.unwrap_or(0x2b_4c_7e);
@@ -689,13 +843,42 @@ impl Visor {
             self.aplicar_pausa();
         }
         self.ventana.set_progreso(segundo / self.segundos.get().1);
-        if terminado && !self.escribiendo.get() {
+        if terminado && !self.escribiendo.get() && !self.viendo_quien.get() {
             self.pasar(app, true);
         }
     }
 
     fn parado(&self) -> bool {
-        self.pausado.get() || self.escribiendo.get()
+        self.pausado.get() || self.escribiendo.get() || self.viendo_quien.get()
+    }
+
+    fn con_actual(&self, f: impl FnOnce(&Actual)) {
+        if let Some(a) = self.actual.borrow().as_ref() {
+            f(a);
+        }
+    }
+
+    /// Enseña u oculta la lista de quién ha visto este estado. Mientras, no corre el tiempo.
+    fn ver_quien(&self, app: &App, si: bool) {
+        if self.viendo_quien.replace(si) == si {
+            return;
+        }
+        self.espectadores.set_vec(Vec::new());
+        self.mas_espectadores.borrow_mut().clear();
+        self.ventana.set_viendo_quien(si);
+        self.ventana.set_mas_espectadores(false);
+        if si {
+            self.ventana.set_espectadores_aviso("Cargando…".into());
+            self.pedir_espectadores(app);
+        }
+        self.aplicar_pausa();
+    }
+
+    fn pedir_espectadores(&self, app: &App) {
+        // Hasta que llegue la página no se puede pedir otra.
+        self.ventana.set_mas_espectadores(false);
+        let desde = self.mas_espectadores.borrow().clone();
+        self.con_actual(|a| app.nucleo.espectadores(&a.cuenta, a.historia(), desde));
     }
 
     fn poner_pausa(&self, si: bool) {
@@ -789,6 +972,12 @@ fn foto_lista(app: &Rc<App>, v: &Visor, turno: u64, foto: Result<SharedPixelBuff
 
 /// Para las pruebas (`--estados`, con `--accion estados:QUE`).
 pub fn probar(que: &str) {
+    if let Some(ruta) = que.strip_prefix("publicar=") {
+        return con(|app, _| {
+            publicar(app);
+            con_publicar(|_, p, w| p.preparar(w, ruta.into()));
+        });
+    }
     con(|app, v| match que {
         "siguiente" => v.pasar(app, true),
         "pausar" => v.poner_pausa(true),
@@ -799,6 +988,19 @@ pub fn probar(que: &str) {
             }
         }
         "responder" => v.responder(app, "¡Qué envidia!"),
+        "publicar-ya" => {
+            v.ventana.invoke_poner_pie("Desde Zumby 🎉".into());
+            v.ventana.invoke_mandar();
+        }
+        "mio" => {
+            let mio = app.nucleo.historias().into_iter().find(|(_, h)| h.is_self);
+            mio.into_iter().for_each(|(c, h)| v.ver(app, &c, &h.chat_id));
+        }
+        "quien" => v.ver_quien(app, true),
+        "mas" => v.pedir_espectadores(app),
+        "eliminar" => v.ventana.set_eliminando(true),
+        "eliminar-ya" => v.ventana.invoke_eliminar(),
+        "ocultar" => v.ventana.invoke_ocultar(),
         _ => eprintln!("[zumby] no se sabe probar «{que}» en los estados"),
     });
 }
@@ -826,6 +1028,7 @@ mod tests {
             kind: ChatKind::Direct,
             is_self: nombre == "yo",
             hidden: nombre == "oculto",
+            unlisted: false,
             stories: stories.collect(),
         }
     }

@@ -2,6 +2,7 @@
 // pestaña de la lista de contactos y en la ventana) y el visor.
 import { ListView, Palette } from "std-widgets.slint";
 import { BarraTitulo, Estilo, Etiqueta, MarcoVentana } from "comunes.slint";
+import { EstadoNuevo, PanelPublicar, Pildora } from "publicar.slint";
 
 export struct FilaEstado {
     // «Recientes», «Vistos» u «Ocultos».
@@ -36,14 +37,69 @@ export struct ReaccionEstado {
     elegida: bool,
 }
 
+// Alguien que ha visto un estado tuyo.
+export struct FilaEspectador {
+    nombre: string,
+    detalle: string,
+    reaccion: string,
+    iniciales: string,
+    fondo: color,
+    tinta: color,
+}
+
 export component ListaEstados inherits Rectangle {
     in property <[FilaEstado]> filas;
     // Cuando no hay ninguna.
     in property <string> vacio;
+    // Hay alguna cuenta en la que publicar.
+    in property <bool> puede-publicar;
     callback abrir(string, string);
     callback plegar();
+    callback publicar();
 
     VerticalLayout {
+        if root.puede-publicar: Rectangle {
+            height: 40px;
+            background: zona-publicar.has-hover ? #eef5fd : transparent;
+            accessible-role: button;
+            accessible-label: "Publicar un estado";
+            HorizontalLayout {
+                padding-left: 14px;
+                spacing: 8px;
+                Path {
+                    width: 14px;
+                    height: 14px;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    commands: "M 8 2 L 8 14 M 2 8 L 14 8";
+                    stroke: #1f5fb8;
+                    stroke-width: 1.8px;
+                    fill: transparent;
+                }
+
+                Text {
+                    text: "Publicar un estado…";
+                    color: #1f4f8a;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: #e1e9f3;
+            }
+
+            zona-publicar := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.publicar();
+                }
+            }
+        }
         Rectangle {
             vertical-stretch: 1;
             if root.filas.length == 0: Text {
@@ -238,7 +294,7 @@ export component VentanaEstados inherits Window {
     default-font-size: 13px;
 
     in property <[FilaEstado]> filas;
-    // Lo que se está viendo: 0 nada, 1 foto, 2 texto, 3 vídeo, 4 un aviso (`estado`).
+    // Lo que se está viendo: 0 nada, 1 foto, 2 texto, 3 vídeo, 4 un aviso (`estado`), 5 publicar uno.
     in property <int> tipo;
     in property <string> estado;
     in property <string> titulo;
@@ -263,6 +319,22 @@ export component VentanaEstados inherits Window {
     in property <string> aviso;
     // El vídeo no se puede ver aquí dentro (Linux): se ofrece la ventana aparte.
     in property <bool> video-fuera;
+    in property <bool> puede-publicar;
+    in property <EstadoNuevo> nuevo;
+    // Lo que se ve es tuyo: cuántos lo han visto y si se puede saber quiénes.
+    in property <bool> propio;
+    in property <string> visualizaciones;
+    in property <bool> puede-ver-quien;
+    // La lista de quién lo ha visto, a la derecha.
+    in property <bool> viendo-quien;
+    in property <[FilaEspectador]> espectadores;
+    // «Cargando…», «Nadie todavía»…
+    in property <string> espectadores-aviso;
+    in property <bool> mas-espectadores;
+    // Los de esa persona están ocultos, y si se puede cambiar.
+    in property <bool> oculto;
+    in property <bool> puede-ocultar;
+    in-out property <bool> eliminando;
     out property <length> hueco-x: hueco.absolute-position.x;
     out property <length> hueco-y: hueco.absolute-position.y;
     out property <length> hueco-ancho: hueco.width;
@@ -284,9 +356,24 @@ export component VentanaEstados inherits Window {
     // El cuadro de responder tiene el foco: mientras, no se pasa al siguiente.
     callback escribiendo(bool);
     callback abrir-video-fuera();
+    callback publicar();
+    callback elegir-fichero();
+    callback cambiar-cuenta(int);
+    callback publicar-ya(string, int);
+    callback cancelar-publicar();
+    callback ver-quien();
+    callback ver-mas-espectadores();
+    callback eliminar();
+    callback ocultar();
 
     public function enfocar() {
         teclas.focus();
+    }
+    public function poner-pie(texto: string) {
+        panel.poner-pie(texto);
+    }
+    public function mandar() {
+        panel.mandar();
     }
     public function vaciar-respuesta() {
         respuesta.text = "";
@@ -300,7 +387,13 @@ export component VentanaEstados inherits Window {
         teclas := FocusScope {
             key-pressed(e) => {
                 if (e.text == Key.Escape) {
-                    root.cerrar();
+                    if (root.tipo == 5) {
+                        root.cancelar-publicar();
+                    } else if (root.viendo-quien) {
+                        root.ver-quien();
+                    } else {
+                        root.cerrar();
+                    }
                     return accept;
                 }
                 if (e.text == Key.LeftArrow) {
@@ -343,6 +436,10 @@ export component VentanaEstados inherits Window {
                         background: #fbfdff;
                         filas: root.filas;
                         vacio: "No hay estados recientes.";
+                        puede-publicar: root.puede-publicar;
+                        publicar => {
+                            root.publicar();
+                        }
                         abrir(cuenta, id) => {
                             root.abrir(cuenta, id);
                         }
@@ -360,8 +457,25 @@ export component VentanaEstados inherits Window {
                             color: #b8c4d2;
                         }
 
+                        panel := PanelPublicar {
+                            visible: root.tipo == 5;
+                            nuevo: root.nuevo;
+                            elegir-fichero => {
+                                root.elegir-fichero();
+                            }
+                            cambiar-cuenta(i) => {
+                                root.cambiar-cuenta(i);
+                            }
+                            publicar(pie, quien) => {
+                                root.publicar-ya(pie, quien);
+                            }
+                            cancelar => {
+                                root.cancelar-publicar();
+                            }
+                        }
+
                         VerticalLayout {
-                            visible: root.tipo != 0;
+                            visible: root.tipo != 0 && root.tipo != 5;
                             padding-left: 20px;
                             padding-right: 20px;
                             padding-top: 12px;
@@ -442,6 +556,16 @@ export component VentanaEstados inherits Window {
                                             + (root.sin-sonido ? " M 11.5 6 L 15 10 M 15 6 L 11.5 10" : " M 11.5 5.5 A 3.5 3.5 0 0 1 11.5 10.5");
                                         clicked => {
                                             root.sonido();
+                                        }
+                                    }
+                                }
+                                if root.puede-ocultar: VerticalLayout {
+                                    alignment: center;
+                                    Pildora {
+                                        height: 28px;
+                                        texto: root.oculto ? "Dejar de ocultar" : "Ocultar";
+                                        clicked => {
+                                            root.ocultar();
                                         }
                                     }
                                 }
@@ -556,6 +680,84 @@ export component VentanaEstados inherits Window {
                                         }
                                     }
                                 }
+
+                                // Al lado, no encima: sobre un vídeo no se puede dibujar.
+                                if root.viendo-quien: Rectangle {
+                                    width: 210px;
+                                    border-radius: 8px;
+                                    background: #1c2838;
+                                    clip: true;
+                                    if root.espectadores.length == 0: Text {
+                                        width: parent.width - 24px;
+                                        text: root.espectadores-aviso;
+                                        color: #b8c4d2;
+                                        horizontal-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+                                    VerticalLayout {
+                                        padding-top: 6px;
+                                        padding-bottom: 6px;
+                                        ListView {
+                                            for q in root.espectadores: HorizontalLayout {
+                                                height: 44px;
+                                                padding-left: 10px;
+                                                padding-right: 10px;
+                                                spacing: 8px;
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    Rectangle {
+                                                        width: 30px;
+                                                        height: 30px;
+                                                        border-radius: 15px;
+                                                        background: q.fondo;
+                                                        Text {
+                                                            text: q.iniciales;
+                                                            color: q.tinta;
+                                                            font-size: 11px;
+                                                            font-weight: 700;
+                                                        }
+                                                    }
+                                                }
+
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    alignment: center;
+                                                    Text {
+                                                        text: q.nombre;
+                                                        color: #ffffff;
+                                                        font-size: 12px;
+                                                        overflow: elide;
+                                                    }
+
+                                                    Text {
+                                                        text: q.detalle;
+                                                        color: #b8c4d2;
+                                                        font-size: 11px;
+                                                        overflow: elide;
+                                                    }
+                                                }
+
+                                                Text {
+                                                    text: q.reaccion;
+                                                    font-family: Estilo.fuente-emojis;
+                                                    font-size: 15px;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+
+                                        if root.mas-espectadores: HorizontalLayout {
+                                            alignment: center;
+                                            Pildora {
+                                                height: 26px;
+                                                texto: "Ver más";
+                                                clicked => {
+                                                    root.ver-mas-espectadores();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             if root.tipo == 3 && root.pie != "": Text {
@@ -579,6 +781,51 @@ export component VentanaEstados inherits Window {
                             HorizontalLayout {
                                 height: 36px;
                                 spacing: 8px;
+                                if root.propio && !root.eliminando: VerticalLayout {
+                                    alignment: center;
+                                    Pildora {
+                                        texto: root.visualizaciones;
+                                        elegida: root.viendo-quien;
+                                        activa: root.puede-ver-quien;
+                                        clicked => {
+                                            root.ver-quien();
+                                        }
+                                    }
+                                }
+                                if root.propio && !root.eliminando: VerticalLayout {
+                                    alignment: center;
+                                    Pildora {
+                                        texto: "Eliminar…";
+                                        clicked => {
+                                            root.eliminando = true;
+                                        }
+                                    }
+                                }
+                                if root.propio && root.eliminando: Text {
+                                    text: "¿Eliminarlo para todos?";
+                                    color: #ffffff;
+                                    vertical-alignment: center;
+                                }
+                                if root.propio && root.eliminando: VerticalLayout {
+                                    alignment: center;
+                                    Pildora {
+                                        texto: "Eliminar";
+                                        peligro: true;
+                                        clicked => {
+                                            root.eliminando = false;
+                                            root.eliminar();
+                                        }
+                                    }
+                                }
+                                if root.propio && root.eliminando: VerticalLayout {
+                                    alignment: center;
+                                    Pildora {
+                                        texto: "Cancelar";
+                                        clicked => {
+                                            root.eliminando = false;
+                                        }
+                                    }
+                                }
                                 campo := Rectangle {
                                     visible: root.puede-responder;
                                     horizontal-stretch: 1;

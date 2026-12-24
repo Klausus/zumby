@@ -49,7 +49,7 @@ fn fichero_cache(ruta: &Path, lado: u32, cache: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn extraer(ruta: &Path, lado: u32) -> Result<RgbaImage, String> {
+pub fn extraer(ruta: &Path, lado: u32) -> Result<RgbaImage, String> {
     use objc2_av_foundation::{AVAssetImageGenerator, AVURLAsset};
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     use objc2_core_graphics::{
@@ -151,7 +151,7 @@ pub fn guardar_miniatura(ruta: &Path, lado: u32, destino: &Path) -> Result<(), S
 }
 
 #[cfg(not(target_os = "macos"))]
-fn extraer(_ruta: &Path, _lado: u32) -> Result<RgbaImage, String> {
+pub fn extraer(_ruta: &Path, _lado: u32) -> Result<RgbaImage, String> {
     Err("las miniaturas de vídeo aún no se generan en este sistema".into())
 }
 

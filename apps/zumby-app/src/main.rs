@@ -30,6 +30,7 @@
 //!   --accion canal:QUE    (con --abrir 7) «silenciar», «compartir», «dejar» (el diálogo) o «dejar-ya» (también en un grupo)
 //!   --estados CHAT        abre los estados de CHAT de la primera cuenta que los tenga («», solo la ventana).
 //!                         Con `--accion estados:siguiente|pausar|reaccionar|responder`; con --captura, la guarda
+//!                         También `publicar=RUTA` (y `publicar-ya`), `mio`, `quien`, `mas`, `eliminar`, `eliminar-ya` y `ocultar`
 //!   --pestana N           pestaña de la lista (0 contactos, 1 estados, 2 canales)
 //!   --descubrir TEXTO     abre «Descubrir canales» y busca TEXTO («», los recomendados). Con
 //!                         `--accion descubrir:ver` abre el primero, y con `descubrir:seguir` lo
@@ -96,6 +97,7 @@ mod medios;
 mod paquetes;
 mod presencia;
 mod procesos;
+mod publicar;
 mod sonido;
 mod sonidos;
 mod texto;
@@ -465,6 +467,10 @@ fn conectar_principal(app: &Rc<App>) {
     p.on_ajustes({
         let con = con.clone();
         move || con(&|app| app.abrir_ajustes(None))
+    });
+    p.on_publicar_estado({
+        let con = con.clone();
+        move || con(&|app| historias::publicar(app))
     });
     p.on_abrir_estado({
         let con = con.clone();
@@ -990,6 +996,13 @@ impl App {
                 historias::recibida(self, &cuenta, &historia, resultado);
             }
             Aviso::HistoriaHecho { cuenta, historia, resultado } => historias::hecho(&cuenta, &historia, resultado),
+            Aviso::PermisoHistoria { cuenta, resultado } => {
+                historias::con_publicar(|_, p, w| p.permiso(w, &cuenta, resultado));
+            }
+            Aviso::HistoriaPublicada { error, .. } => historias::publicada(self, error),
+            Aviso::Espectadores { cuenta, historia, primera, resultado } => {
+                historias::espectadores(&cuenta, &historia, primera, resultado);
+            }
             Aviso::Reacciones { cuenta, chat, id } => {
                 let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
                 if let Some(c) = abierta {

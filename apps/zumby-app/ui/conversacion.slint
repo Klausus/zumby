@@ -1457,12 +1457,55 @@ component FilaMensaje inherits Rectangle {
     }
 }
 
+// «Ver estado», con el anillo de quien tiene alguno (verde, si hay nuevos).
+component VerEstados inherits Rectangle {
+    in property <bool> nuevos;
+    callback clicked();
+    height: 24px;
+    width: fila-ver.preferred-width + 18px;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: root.nuevos ? Estilo.disponible : #b6c2cf;
+    background: zona-ver.has-hover ? #ffffff : #ffffff99;
+    accessible-role: button;
+    accessible-label: "Ver sus estados";
+    fila-ver := HorizontalLayout {
+        x: 9px;
+        spacing: 5px;
+        Rectangle {
+            width: 12px;
+            height: 12px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 6px;
+            border-width: 2px;
+            border-color: root.nuevos ? Estilo.disponible : #b6c2cf;
+        }
+
+        Text {
+            text: "Ver estado";
+            color: Estilo.titulo;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+
+    zona-ver := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 // Columna de imágenes (132 px): arriba el contacto (o el grupo y sus participantes), abajo la
 // tuya. Va a la derecha o a la izquierda según los ajustes (§5).
 component ColumnaImagenes inherits Rectangle {
     in property <bool> grupo;
     in property <bool> bot;
     in property <bool> en-linea;
+    // Tiene estados: 0 no, 1 vistos, 2 alguno nuevo.
+    in property <int> estados;
+    callback ver-estados();
     in property <string> iniciales-contacto;
     in property <color> fondo-contacto;
     in property <color> tinta-contacto;
@@ -1488,6 +1531,15 @@ component ColumnaImagenes inherits Rectangle {
                         tinta: root.tinta-contacto;
                         // Presencia (§5): verde en línea; gris desconectado o desconocida.
                         estado: root.en-linea ? Estilo.disponible : Estilo.sin-presencia;
+                    }
+                }
+                if root.estados > 0: HorizontalLayout {
+                    alignment: center;
+                    VerEstados {
+                        nuevos: root.estados == 2;
+                        clicked => {
+                            root.ver-estados();
+                        }
                     }
                 }
                 if root.grupo || root.bot: HorizontalLayout {
@@ -1734,6 +1786,9 @@ export component VentanaConversacion inherits Window {
     in property <string> presencia;
     in property <color> relleno-presencia: #ffffff;
     in property <color> anillo-presencia: Estilo.sin-presencia;
+    // Estados de quien habla aquí (o del canal): 0 no tiene, 1 vistos, 2 alguno nuevo.
+    in property <int> con-estados;
+    callback ver-estados();
     in property <bool> en-linea;
     // Chat con un bot: icono de robot en lugar del punto de presencia.
     in property <bool> bot;
@@ -1963,6 +2018,15 @@ export component VentanaConversacion inherits Window {
                             }
                         }
                     }
+                    if !root.con-columna && root.con-estados > 0: VerticalLayout {
+                        alignment: center;
+                        VerEstados {
+                            nuevos: root.con-estados == 2;
+                            clicked => {
+                                root.ver-estados();
+                            }
+                        }
+                    }
                     VerticalLayout {
                         horizontal-stretch: 1;
                         spacing: 3px;
@@ -2132,6 +2196,10 @@ export component VentanaConversacion inherits Window {
                     iniciales-propias: root.iniciales-propias;
                     en-linea: root.en-linea;
                     bot: root.bot;
+                    estados: root.con-estados;
+                    ver-estados => {
+                        root.ver-estados();
+                    }
                 }
 
                 if root.con-columna && root.imagenes-izquierda: Rectangle {
@@ -2912,6 +2980,10 @@ export component VentanaConversacion inherits Window {
                     iniciales-propias: root.iniciales-propias;
                     en-linea: root.en-linea;
                     bot: root.bot;
+                    estados: root.con-estados;
+                    ver-estados => {
+                        root.ver-estados();
+                    }
                 }
 
                 // Panel del vídeo (§5). Siempre existe para que `hueco` tenga medidas; sin vídeo

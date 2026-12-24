@@ -41,8 +41,9 @@ use zumby_protocol::{
 };
 use zumby_protocol::{ChatKind, DeleteParams, EditParams, MessageActions, MessageDeletedEvent, MessageRef};
 use zumby_protocol::{
-    ChatRemovedEvent, CheckChatsParams, ForwardParams, JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews,
-    MessageViewsEvent, SearchPostsParams, SearchPublicParams, SetMutedParams, ViewMessagesParams,
+    ChatRemovedEvent, CheckChatsParams, ForwardParams, HideStoriesParams, JoinChatParams, JoinInviteParams,
+    LeaveChatParams, MessageViews, MessageViewsEvent, PostStoryParams, SearchPostsParams, SearchPublicParams,
+    SetMutedParams, StoryViewersParams, ViewMessagesParams,
 };
 use zumby_protocol::{EntityKind, MessageEditedEvent, MessageReactionsEvent, ReactParams, Reaction, TextEntity};
 use zumby_protocol::{ReactStoryParams, ReplyStoryParams, SetStoryOpenParams, StoryRef};
@@ -515,6 +516,34 @@ fn atender(
             contestar(salida.clone(), p.chat_id, enviado.id.clone(), p.text.text);
             Ok(json!(enviado))
         }
+        methods::CAN_POST_STORY => Ok(json!(historias::permiso())),
+        methods::POST_STORY => {
+            let p: PostStoryParams = parametros(params)?;
+            if !std::path::Path::new(&p.path).is_file() {
+                return Err(RpcError::new(1000, "no existe el fichero"));
+            }
+            historias::publicar(p);
+            despues.push((events::STORIES, json!(historias::de(historias::PROPIO))));
+            Ok(Value::Null)
+        }
+        methods::DELETE_STORY => {
+            let p: StoryRef = parametros(params)?;
+            if !historias::eliminar(&p.chat_id, &p.story_id) {
+                return Err(RpcError::new(1000, "ese estado no es tuyo"));
+            }
+            despues.push((events::STORIES, json!(historias::de(historias::PROPIO))));
+            Ok(Value::Null)
+        }
+        methods::STORY_VIEWERS => {
+            let p: StoryViewersParams = parametros(params)?;
+            Ok(json!(historias::espectadores(&p.story_id, &p.offset)))
+        }
+        methods::HIDE_STORIES => {
+            let p: HideStoriesParams = parametros(params)?;
+            historias::ocultar(&p.chat_id, p.hidden);
+            despues.push((events::STORIES, json!(historias::de(&p.chat_id))));
+            Ok(Value::Null)
+        }
         methods::SEARCH_POSTS => {
             let p: SearchPostsParams = parametros(params)?;
             Ok(json!(datos::buscar_publicaciones(&p.query, &p.offset)))
@@ -600,6 +629,10 @@ fn atender(
         }
         methods::DOWNLOAD_FILE => {
             let p: DownloadFileParams = parametros(params)?;
+            // Lo que se ha publicado en esta sesión.
+            if let Some(path) = historias::publicado(&p.file_id) {
+                return Ok(json!(DownloadFileResult { path }));
+            }
             let carpeta = datos::MEDIOS.get().ok_or_else(|| RpcError::new(1000, "sin multimedia de prueba"))?;
             // Solo nombres de fichero, nada de rutas.
             if p.file_id.contains(['/', '\\']) || p.file_id.starts_with('.') {

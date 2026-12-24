@@ -72,6 +72,7 @@ pub fn historia(h: &types::Story, reactions: Vec<String>) -> Story {
             Some(enums::ReactionType::Emoji(e)) => Some(e.emoji.clone()),
             _ => None,
         },
+        can_see_viewers: h.can_get_interactions,
         views: h.interaction_info.as_ref().and_then(|i| u32::try_from(i.view_count).ok()),
     }
 }

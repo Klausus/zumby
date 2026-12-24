@@ -267,7 +267,9 @@ export component MainWindow inherits Window {
     in property <[FilaEstado]> estados;
     in property <string> estados-vacio;
     callback abrir-estado(string, string);
+    in property <bool> puede-publicar;
     callback plegar-estados();
+    callback publicar-estado();
     in property <int> canales-sin-leer;
     in property <[FiltroCuenta]> filtros;
     in property <[FilaLista]> filas;
@@ -632,6 +634,10 @@ export component MainWindow inherits Window {
                 vertical-stretch: 1;
                 filas: root.estados;
                 vacio: root.estados-vacio;
+                puede-publicar: root.puede-publicar;
+                publicar => {
+                    root.publicar-estado();
+                }
                 abrir(cuenta, id) => {
                     root.abrir-estado(cuenta, id);
                 }

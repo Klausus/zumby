@@ -717,7 +717,14 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - **Telegram:** `loadActiveStories` (principal y archivo), `updateChatActiveStories`, `getStory` (no marca), `openStory`/`closeStory`. Del vídeo, la versión H.264 (`alternative_video`) si la hay. Los directos no salen. Las listas solo traen a tus contactos y a los canales que sigues: con la cuenta real (24/12/2026), ninguno, y una historia de alguien que no es contacto (`User.active_story_state`), que no sale.
      - Mandar `v.muted = false` a un vídeo que ya suena lo para 1 s: solo se repite el silencio.
      - Pruebas: `--estados CHAT` con `--accion estados:siguiente,pausar,reaccionar,responder` y `--espera`. Las capturas no incluyen el vídeo (vista nativa). **Sin abrir ninguno real de Telegram** (el autor lo vería).
-     - Pendiente: el anillo en la conversación de quien no es contacto, publicar los tuyos, quién los ha visto y silenciar a alguien desde Zumby.
+     - **Publicar los tuyos (25/12/2026):** «Publicar un estado…» encima de la lista → panel en la misma ventana (`ui/publicar.slint`, `src/publicar.rs`) con la vista previa, el pie, la cuenta (si hay varias) y quién lo ve: contactos (por defecto), amigos íntimos o todo el mundo. 24 horas.
+       - Las fotos se componen a 1080 × 1920 (entera sobre un fondo borroso de ella misma) y los vídeos a 720 × 1280 en H.265 con el **ffmpeg del sistema**, como mucho el primer minuto. Sin ffmpeg, solo fotos (al distribuir, el ffmpeg incluido tendría que llevar H.265: libx265 es GPL).
+       - `can_post_story` → `StoryPermission` (si se puede, por qué no y el máximo de letras), `post_story`. Si falla con la ventana cerrada, se vuelve a abrir para reintentarlo.
+     - **En los tuyos:** «14 visualizaciones» abre la lista de quién lo ha visto, con su reacción (`story_viewers`, por páginas), y «Eliminar…», con confirmación (`delete_story`).
+     - **Ocultar a alguien:** en el visor; se cambia en el servicio, también en el móvil (`hide_stories`).
+     - **«Ver estado» en la conversación** de quien tenga alguno, también si no es contacto (`ChatStories.unlisted`: no sale en la lista; en Telegram se piden con `getChatActiveStories` al abrir el chat).
+     - Pruebas: `--estados "" --accion estados:publicar=RUTA,publicar-ya`, y con `--estados yo`, `quien`, `mas` y `eliminar`. **Sin probar en Telegram real:** publicar, eliminar, ocultar y la lista de quién lo ha visto.
+     - Pendiente: estados de solo texto y privacidad por personas.
 8. **Módulo Signal.**
 9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.
 

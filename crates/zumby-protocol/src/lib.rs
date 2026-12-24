@@ -71,6 +71,19 @@ pub mod methods {
     /// Contesta a un estado (`ReplyStoryParams`). Va al chat con quien lo publicó: contesta con el
     /// `ChatMessage` enviado.
     pub const REPLY_STORY: &str = "reply_story";
+    /// Si se puede publicar un estado ahora. Contesta con
+    /// [`StoryPermission`](crate::StoryPermission).
+    pub const CAN_POST_STORY: &str = "can_post_story";
+    /// Publica un estado (`PostStoryParams`). Contesta cuando el servicio lo tiene; el estado nuevo
+    /// llega con el evento `stories`.
+    pub const POST_STORY: &str = "post_story";
+    /// Elimina un estado tuyo, para todos (`StoryRef`).
+    pub const DELETE_STORY: &str = "delete_story";
+    /// Quién ha visto un estado tuyo (`StoryViewersParams`). Contesta con
+    /// [`StoryViewers`](crate::StoryViewers).
+    pub const STORY_VIEWERS: &str = "story_viewers";
+    /// Oculta los estados de alguien, o los vuelve a mostrar, en el servicio (`HideStoriesParams`).
+    pub const HIDE_STORIES: &str = "hide_stories";
     /// Pone o quita una reacción tuya (`ReactParams`). Los cambios llegan con `message_reactions`.
     pub const REACT: &str = "react";
     /// Pulsa un botón de un bot (`PressButtonParams`). Contesta con `PressButtonResult` cuando
@@ -1051,6 +1064,9 @@ pub struct ChatStories {
     /// El usuario los tiene ocultos o silenciados en el servicio.
     #[serde(default)]
     pub hidden: bool,
+    /// De alguien que no sigues: se ofrecen en su conversación, pero no salen en la lista.
+    #[serde(default)]
+    pub unlisted: bool,
     /// Del más antiguo al más nuevo.
     pub stories: Vec<StoryItem>,
 }
@@ -1082,6 +1098,9 @@ pub struct Story {
     /// Cuántos lo han visto, si el servicio lo dice (sobre todo, en los tuyos).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub views: Option<u32>,
+    /// Se puede pedir quién lo ha visto (`story_viewers`).
+    #[serde(default)]
+    pub can_see_viewers: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1134,6 +1153,78 @@ pub struct ReplyStoryParams {
     pub chat_id: String,
     pub story_id: String,
     pub text: FormattedText,
+}
+
+/// Respuesta de `can_post_story`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoryPermission {
+    pub allowed: bool,
+    /// Por qué no se puede, para enseñarlo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Cuántas letras puede tener el pie, si el servicio tiene un máximo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption_max: Option<u32>,
+}
+
+/// Quién puede ver un estado tuyo.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoryAudience {
+    Everyone,
+    #[default]
+    Contacts,
+    CloseFriends,
+}
+
+/// Parámetros de `post_story`: una foto (JPEG de 1080 × 1920) o un vídeo (MP4 H.265 de 720 × 1280,
+/// de 60 s como mucho), ya preparados.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PostStoryParams {
+    pub path: String,
+    #[serde(default)]
+    pub video: bool,
+    /// Lo que dura el vídeo, en milisegundos.
+    #[serde(default)]
+    pub duration_ms: u32,
+    #[serde(default)]
+    pub caption: FormattedText,
+    #[serde(default)]
+    pub audience: StoryAudience,
+}
+
+/// Parámetros de `story_viewers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoryViewersParams {
+    pub story_id: String,
+    /// De la página anterior (`next_offset`); vacío, la primera.
+    #[serde(default)]
+    pub offset: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoryViewers {
+    pub total: u32,
+    pub viewers: Vec<StoryViewer>,
+    /// Vacío: no hay más.
+    #[serde(default)]
+    pub next_offset: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoryViewer {
+    pub name: String,
+    /// Cuándo, en segundos desde la época Unix.
+    pub date: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reaction: Option<String>,
+}
+
+/// Parámetros de `hide_stories`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HideStoriesParams {
+    pub chat_id: String,
+    pub hidden: bool,
 }
 
 /// Parámetros de `leave_chat`.

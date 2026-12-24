@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -29,9 +30,10 @@ use zumby_protocol::{
     methods,
 };
 use zumby_protocol::{
-    ChatRemovedEvent, CheckChatsParams, ForwardParams, FoundChat, FoundPosts, JoinChatParams, JoinInviteParams,
-    LeaveChatParams, MessageViews, MessageViewsEvent, SearchPostsParams, SearchPublicParams, SetChatOpenParams,
-    SetMutedParams, ViewMessagesParams,
+    ChatRemovedEvent, CheckChatsParams, ForwardParams, FoundChat, FoundPosts, HideStoriesParams, JoinChatParams,
+    JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, PostStoryParams, SearchPostsParams,
+    SearchPublicParams, SetChatOpenParams, SetMutedParams, StoryPermission, StoryViewers, StoryViewersParams,
+    ViewMessagesParams,
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 
@@ -151,6 +153,24 @@ pub enum Aviso {
         cuenta: String,
         historia: StoryRef,
         resultado: Result<HechoHistoria, String>,
+    },
+    /// Si se puede publicar un estado ([`Nucleo::permiso_historia`]).
+    PermisoHistoria {
+        cuenta: String,
+        resultado: Result<StoryPermission, String>,
+    },
+    /// Ha terminado [`Nucleo::publicar_historia`].
+    HistoriaPublicada {
+        cuenta: String,
+        error: Option<String>,
+    },
+    /// Una página de quién ha visto un estado tuyo ([`Nucleo::espectadores`]).
+    Espectadores {
+        cuenta: String,
+        historia: StoryRef,
+        /// Es la primera página.
+        primera: bool,
+        resultado: Result<StoryViewers, String>,
     },
     /// Se ha entrado con un enlace de invitación ([`Nucleo::unirse_con_enlace`]).
     Unido {
@@ -330,6 +350,10 @@ pub enum HechoHistoria {
     Respondida,
     /// Tu reacción ahora.
     Reaccion(Option<String>),
+    /// Eliminado (era tuyo).
+    Eliminada,
+    /// Los de esa persona, ocultos (o ya no).
+    Ocultas(bool),
 }
 
 struct CuentaViva {
@@ -341,6 +365,8 @@ struct CuentaViva {
     al_dia: Mutex<std::collections::HashSet<String>>,
     /// Los estados sin caducar, por chat. No se guardan: el módulo los da al vincularse.
     historias: Mutex<HashMap<String, ChatStories>>,
+    /// El servicio tiene estados y ya ha contestado con ellos.
+    con_historias: AtomicBool,
 }
 
 struct Interno {
@@ -389,6 +415,7 @@ impl Interno {
             nombre_propio: Mutex::new(None),
             al_dia: Mutex::default(),
             historias: Mutex::default(),
+            con_historias: AtomicBool::new(false),
         };
         self.cuentas.write().unwrap_or_else(|e| e.into_inner()).insert(d.id, Arc::new(viva));
         Ok(())
@@ -784,6 +811,95 @@ impl Nucleo {
             .iter()
             .flat_map(|(id, v)| v.historias().values().map(|h| (id.clone(), h.clone())).collect::<Vec<_>>())
             .collect()
+    }
+
+    /// Las cuentas conectadas en las que se pueden publicar estados.
+    pub fn cuentas_con_historias(&self) -> Vec<String> {
+        let mut cuentas = self.interno.todas();
+        cuentas.retain(|(_, v)| v.con_historias.load(Ordering::SeqCst));
+        cuentas.into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// Pregunta si se puede publicar un estado ahora. Llega con `Aviso::PermisoHistoria`.
+    pub fn permiso_historia(&self, cuenta: &str) {
+        let Some(runtime) = &self.runtime else { return };
+        let (interno, cuenta) = (self.interno.clone(), cuenta.to_string());
+        runtime.spawn(async move {
+            let pedir = async {
+                let valor = interno.cuenta(&cuenta)?.cuenta.llamar(methods::CAN_POST_STORY, Value::Null).await?;
+                Ok::<_, NucleoError>(serde_json::from_value(valor).map_err(ModuloError::from)?)
+            };
+            let resultado = pedir.await.map_err(|e| e.to_string());
+            (interno.avisar)(Aviso::PermisoHistoria { cuenta, resultado });
+        });
+    }
+
+    /// Publica un estado con un fichero ya preparado (se copia: el original se puede borrar cuando
+    /// llegue `Aviso::HistoriaPublicada`).
+    pub fn publicar_historia(&self, cuenta: &str, mut nueva: PostStoryParams) {
+        let Some(runtime) = &self.runtime else { return };
+        let carpeta = self.interno.carpeta.join("cuentas").join(cuenta).join("enviados");
+        let (interno, cuenta) = (self.interno.clone(), cuenta.to_string());
+        runtime.spawn(async move {
+            let publicar = async {
+                nueva.path = copiar_para_enviar(Path::new(&nueva.path), &carpeta)?.display().to_string();
+                interno.cuenta(&cuenta)?.cuenta.llamar(methods::POST_STORY, json!(nueva)).await?;
+                Ok::<_, NucleoError>(())
+            };
+            let error = publicar.await.err().map(|e| e.to_string());
+            (interno.avisar)(Aviso::HistoriaPublicada { cuenta, error });
+        });
+    }
+
+    /// Elimina un estado tuyo, para todos. Termina con `Aviso::HistoriaHecho`.
+    pub fn eliminar_historia(&self, cuenta: &str, historia: StoryRef) {
+        let params = json!(historia);
+        self.hacer_con_historia(cuenta, historia, methods::DELETE_STORY, params, HechoHistoria::Eliminada);
+    }
+
+    /// Oculta (o deja de ocultar) en el servicio los estados de quien publicó este. Termina con
+    /// `Aviso::HistoriaHecho`.
+    pub fn ocultar_historias(&self, cuenta: &str, historia: StoryRef, ocultar: bool) {
+        let params = json!(HideStoriesParams { chat_id: historia.chat_id.clone(), hidden: ocultar });
+        self.hacer_con_historia(cuenta, historia, methods::HIDE_STORIES, params, HechoHistoria::Ocultas(ocultar));
+    }
+
+    fn hacer_con_historia(
+        &self,
+        cuenta: &str,
+        historia: StoryRef,
+        metodo: &'static str,
+        params: Value,
+        hecho: HechoHistoria,
+    ) {
+        let Some(runtime) = &self.runtime else { return };
+        let (interno, cuenta) = (self.interno.clone(), cuenta.to_string());
+        runtime.spawn(async move {
+            let hacer = async {
+                interno.cuenta(&cuenta)?.cuenta.llamar(metodo, params).await?;
+                Ok::<_, NucleoError>(hecho)
+            };
+            let resultado = hacer.await.map_err(|e| e.to_string());
+            (interno.avisar)(Aviso::HistoriaHecho { cuenta, historia, resultado });
+        });
+    }
+
+    /// Quién ha visto un estado tuyo, desde `desde` (vacío, los primeros). Llega con
+    /// `Aviso::Espectadores`.
+    pub fn espectadores(&self, cuenta: &str, historia: StoryRef, desde: String) {
+        let Some(runtime) = &self.runtime else { return };
+        let (interno, cuenta) = (self.interno.clone(), cuenta.to_string());
+        runtime.spawn(async move {
+            let primera = desde.is_empty();
+            let params = StoryViewersParams { story_id: historia.story_id.clone(), offset: desde };
+            let pedir = async {
+                let viva = interno.cuenta(&cuenta)?;
+                let valor = viva.cuenta.llamar(methods::STORY_VIEWERS, json!(params)).await?;
+                Ok::<_, NucleoError>(serde_json::from_value(valor).map_err(ModuloError::from)?)
+            };
+            let resultado = pedir.await.map_err(|e| e.to_string());
+            (interno.avisar)(Aviso::Espectadores { cuenta, historia, primera, resultado });
+        });
     }
 
     /// Pide un estado entero, sin que cuente como visto. Llega con `Aviso::Historia`.
@@ -1300,8 +1416,9 @@ async fn atender_eventos(interno: Arc<Interno>, mut rx: mpsc::UnboundedReceiver<
                 // Sin conexión no se pueden ver los estados: al volver se piden otra vez.
                 if !matches!(estado, EstadoCuenta::Conectada { .. })
                     && let Ok(viva) = interno.cuenta(&cuenta)
-                    && !std::mem::take(&mut *viva.historias()).is_empty()
+                    && viva.con_historias.swap(false, Ordering::SeqCst)
                 {
+                    viva.historias().clear();
                     (interno.avisar)(Aviso::Historias { cuenta: cuenta.clone() });
                 }
                 (interno.avisar)(Aviso::Estado { cuenta, estado });
@@ -1590,6 +1707,7 @@ async fn sincronizar_historias(interno: Arc<Interno>, cuenta: String) {
         for de in todas {
             poner_historias(&viva, de);
         }
+        viva.con_historias.store(true, Ordering::SeqCst);
         (interno.avisar)(Aviso::Historias { cuenta: cuenta.clone() });
         Ok::<_, NucleoError>(())
     };

@@ -237,14 +237,20 @@ fn decodificar(ruta: PathBuf, turno: u64) {
     }
 }
 
-/// La foto con su giro (EXIF) y reducida a `LADO_MAXIMO` como mucho.
-pub fn cargar(ruta: &Path) -> Result<SharedPixelBuffer<Rgba8Pixel>, String> {
+/// La foto, con su giro (EXIF).
+pub fn leer(ruta: &Path) -> Result<image::DynamicImage, String> {
     use image::ImageDecoder;
     let lector = image::ImageReader::open(ruta).and_then(|l| l.with_guessed_format()).map_err(|e| e.to_string())?;
     let mut decodificador = lector.into_decoder().map_err(|e| e.to_string())?;
     let giro = decodificador.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut imagen = image::DynamicImage::from_decoder(decodificador).map_err(|e| e.to_string())?;
     imagen.apply_orientation(giro);
+    Ok(imagen)
+}
+
+/// La foto con su giro (EXIF) y reducida a `LADO_MAXIMO` como mucho.
+pub fn cargar(ruta: &Path) -> Result<SharedPixelBuffer<Rgba8Pixel>, String> {
+    let mut imagen = leer(ruta)?;
     if imagen.width().max(imagen.height()) > LADO_MAXIMO {
         imagen = imagen.resize(LADO_MAXIMO, LADO_MAXIMO, image::imageops::FilterType::Triangle);
     }
