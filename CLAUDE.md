@@ -723,7 +723,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - **En los tuyos:** «14 visualizaciones» abre la lista de quién lo ha visto, con su reacción (`story_viewers`, por páginas), y «Eliminar…», con confirmación (`delete_story`).
      - **Ocultar a alguien:** en el visor; se cambia en el servicio, también en el móvil (`hide_stories`).
      - **«Ver estado» en la conversación** de quien tenga alguno, también si no es contacto (`ChatStories.unlisted`: no sale en la lista; en Telegram se piden con `getChatActiveStories` al abrir el chat).
-     - Pruebas: `--estados "" --accion estados:publicar=RUTA,publicar-ya`, y con `--estados yo`, `quien`, `mas` y `eliminar`. **Sin probar en Telegram real:** publicar, eliminar, ocultar y la lista de quién lo ha visto.
+     - Pruebas: `--estados "" --accion estados:publicar=RUTA,publicar-ya`, y con `--estados yo`, `quien`, `mas` y `eliminar`. Comprobado con Telegram real, solo leyendo: el permiso para publicar y la lista de quién lo ha visto. **Sin probar:** publicar, eliminar y ocultar.
      - Pendiente: estados de solo texto y privacidad por personas.
 8. **Módulo Signal.**
 9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.
