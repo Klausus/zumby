@@ -30,8 +30,8 @@ use zumby_protocol::{
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 use zumby_protocol::{
-    FoundChat, FoundPosts, JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent,
-    SearchPostsParams, SearchPublicParams, SetChatOpenParams, SetMutedParams, ViewMessagesParams,
+    ForwardParams, FoundChat, FoundPosts, JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews,
+    MessageViewsEvent, SearchPostsParams, SearchPublicParams, SetChatOpenParams, SetMutedParams, ViewMessagesParams,
 };
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
@@ -162,6 +162,13 @@ pub enum Aviso {
         cuenta: String,
         turno: u64,
         resultados: Result<Vec<FoundChat>, String>,
+    },
+    /// Ha terminado [`Nucleo::reenviar`]: a qué chats ha llegado y, si alguno ha fallado, por qué.
+    Reenviado {
+        cuenta: String,
+        chat: String,
+        a: Vec<String>,
+        error: Option<String>,
     },
     /// Publicaciones encontradas ([`Nucleo::buscar_publicaciones`]). `turno` es el de la petición.
     Publicaciones {
@@ -564,6 +571,32 @@ impl Nucleo {
             let valor = viva.cuenta.llamar(methods::SEND_TEXT, json!(params)).await?;
             let mensaje: ChatMessage = serde_json::from_value(valor).map_err(ModuloError::from)?;
             guardar_y_avisar(&interno, &id, mensaje, false)
+        });
+    }
+
+    /// Reenvía mensajes de `chat` a otros de la misma cuenta, uno detrás de otro. Al terminar llega
+    /// `Aviso::Reenviado`.
+    pub fn reenviar(&self, cuenta: &str, chat: &str, mensajes: Vec<String>, a: Vec<String>) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let (cuenta, chat) = (cuenta.to_string(), chat.to_string());
+        runtime.spawn(async move {
+            let (mut hechos, mut error) = (Vec::new(), None);
+            for destino in a {
+                let params =
+                    ForwardParams { chat_id: chat.clone(), message_ids: mensajes.clone(), to_chat_id: destino.clone() };
+                let enviar = async {
+                    let viva = interno.cuenta(&cuenta)?;
+                    let valor = viva.cuenta.llamar(methods::FORWARD, json!(params)).await?;
+                    let nuevos: Vec<ChatMessage> = serde_json::from_value(valor).map_err(ModuloError::from)?;
+                    nuevos.into_iter().try_for_each(|m| guardar_y_avisar(&interno, &cuenta, m, false))
+                };
+                match enviar.await {
+                    Ok(()) => hechos.push(destino),
+                    Err(e) => error = Some(e.to_string()),
+                }
+            }
+            (interno.avisar)(Aviso::Reenviado { cuenta, chat, a: hechos, error });
         });
     }
 

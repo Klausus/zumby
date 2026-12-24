@@ -31,6 +31,8 @@ pub fn mensaje(
             _ => None,
         },
         forwarded: m.forward_info.is_some(),
+        // El nombre lo pone `convertido`, que conoce a los usuarios y los chats.
+        forwarded_from: None,
         status: None,
         reactions: reacciones(m.interaction_info.as_ref()),
         views: vistas(m),
@@ -115,6 +117,7 @@ pub fn botones(r: Option<&enums::ReplyMarkup>) -> Vec<Vec<BotButton>> {
             // Sin identificarse en la web con la cuenta de Telegram.
             T::LoginUrl(u) => ButtonAction::Url { url: u.url.clone() },
             T::SwitchInline(s) if matches!(s.target_chat, enums::TargetChat::Current) => ButtonAction::Inline,
+            T::SwitchInline(s) if matches!(s.target_chat, enums::TargetChat::Chosen(_)) => ButtonAction::InlineOther,
             T::CopyText(c) => ButtonAction::Copy { value: c.text.clone() },
             _ => ButtonAction::Unsupported,
         },

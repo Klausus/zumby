@@ -1,7 +1,7 @@
 //! Chats con bots (CLAUDE.md §11): los botones debajo de sus mensajes, los comandos con «/», el
 //! teclado que ponen debajo del cuadro de escribir y «Reiniciar bot».
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -26,6 +26,8 @@ pub const ENLACE_COMANDO: &str = "zumby-comando:";
 pub struct Bot {
     comandos: RefCell<Vec<BotCommand>>,
     teclado: RefCell<Option<BotKeyboard>>,
+    /// El último botón pulsado pide elegir otro chat.
+    en_otro_chat: Cell<bool>,
     /// La web que se está preguntando si abrir.
     web: RefCell<Option<String>>,
     /// La búsqueda en marcha o la que se está viendo (`@bot texto`).
@@ -76,6 +78,7 @@ pub fn filas(botones: &[Vec<BotButton>]) -> ModelRc<FilaBotones> {
             ButtonAction::Url { .. } => TipoBoton::Web,
             ButtonAction::Copy { .. } => TipoBoton::Copiar,
             ButtonAction::Inline => TipoBoton::Buscar,
+            ButtonAction::InlineOther => TipoBoton::Compartir,
             ButtonAction::Unsupported => TipoBoton::NoSoportado,
         },
     };
@@ -93,6 +96,16 @@ fn que_encajan<'a>(comandos: &'a [BotCommand], escrito: &str) -> Vec<&'a BotComm
     comandos.iter().filter(|c| c.command.to_lowercase().starts_with(&principio)).collect()
 }
 
+/// `estado` del bot `despliegues_bot` es `/estado@despliegues_bot`: así solo contesta ese.
+fn comandos_de_grupo(bots: &[BotInfo]) -> Vec<BotCommand> {
+    let de = |b: &BotInfo| {
+        let nombre = b.username.as_ref().map(|u| format!("@{u}")).unwrap_or_default();
+        let comando = |c: &BotCommand| BotCommand { command: format!("{}{nombre}", c.command), ..c.clone() };
+        b.commands.iter().map(comando).collect::<Vec<_>>()
+    };
+    bots.iter().flat_map(de).collect()
+}
+
 fn subtitulo(bot: &BotInfo, descripcion: Option<&str>) -> String {
     let usuario = bot.username.as_ref().map(|u| format!("@{u}"));
     let descripcion = descripcion.map(crate::texto::una_linea);
@@ -106,6 +119,12 @@ impl Conversacion {
         self.ventana.set_subtitulo(subtitulo(bot, descripcion).into());
         self.bot.comandos.replace(bot.commands.clone());
         self.ventana.set_con_comandos(!bot.commands.is_empty());
+        self.filtrar_comandos();
+    }
+
+    /// Los comandos de los bots de un grupo: salen al escribir «/», con el nombre de su bot.
+    pub fn poner_bots_de_grupo(&self, bots: &[BotInfo]) {
+        self.bot.comandos.replace(comandos_de_grupo(bots));
         self.filtrar_comandos();
     }
 
@@ -355,7 +374,8 @@ impl Conversacion {
         let Some(boton) = g.mensaje.buttons.get(f as usize).and_then(|x| x.get(c as usize)) else { return };
         // TODO(i18n): con Fluent (§9).
         match &boton.action {
-            ButtonAction::Callback | ButtonAction::Inline => {
+            ButtonAction::Callback | ButtonAction::Inline | ButtonAction::InlineOther => {
+                self.bot.en_otro_chat.set(boton.action == ButtonAction::InlineOther);
                 let texto = format!("Has pulsado «{}»…", crate::texto::una_linea(&boton.text));
                 self.envio.avisar(self, texto, false);
                 // Lo que conteste se tiene que ver, aunque se haya subido para leer el menú.
@@ -374,18 +394,19 @@ impl Conversacion {
     }
 
     /// Lo que contesta el bot a un botón.
-    pub fn respuesta_boton(&self, respuesta: Result<PressButtonResult, String>) {
+    pub fn respuesta_boton(&self, app: &App, respuesta: Result<PressButtonResult, String>) {
         match respuesta {
             Err(e) => self.envio.avisar(self, format!("El botón no ha funcionado: {e}"), true),
+            Ok(PressButtonResult { compose: Some(texto), .. }) if self.bot.en_otro_chat.get() => {
+                self.avisar_un_rato(String::new());
+                self.elegir_donde_escribir(app, texto);
+            }
             Ok(PressButtonResult { compose: Some(texto), .. }) => {
                 self.avisar_un_rato(String::new());
                 if let Some((bot, _)) = busqueda_en(&texto) {
                     self.bot.busqueda.borrow_mut().conocidos.insert(bot);
                 }
-                let fin = texto.len() as i32;
-                self.ventana.set_borrador(texto.into());
-                self.ventana.invoke_enfocar_entrada();
-                self.ventana.invoke_seleccionar_entrada(fin, fin);
+                self.escribir_en_el_cuadro(&texto);
             }
             Ok(PressButtonResult { url: Some(url), .. }) => {
                 self.avisar_un_rato(String::new());
@@ -504,6 +525,19 @@ fn comando(c: &BotCommand) -> Comando {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comandos_de_los_bots_de_un_grupo() {
+        let c = |n: &str| BotCommand { command: n.into(), description: "d".into() };
+        let bots = [
+            BotInfo { username: Some("uno_bot".into()), commands: vec![c("estado"), c("ayuda")] },
+            BotInfo { username: None, commands: vec![c("ayuda")] },
+        ];
+        let todos = comandos_de_grupo(&bots);
+        let nombres: Vec<&str> = todos.iter().map(|c| c.command.as_str()).collect();
+        assert_eq!(nombres, ["estado@uno_bot", "ayuda@uno_bot", "ayuda"]);
+        assert_eq!(que_encajan(&todos, "/ay").len(), 2);
+    }
 
     #[test]
     fn comandos_por_el_principio() {

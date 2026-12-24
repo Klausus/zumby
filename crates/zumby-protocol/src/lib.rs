@@ -36,6 +36,8 @@ pub mod methods {
     /// `ChatSummary` de un chat aparte, que solo tiene esos comentarios: sus mensajes se piden, se
     /// escriben y se avisan con ese id, como los de cualquier otro.
     pub const OPEN_COMMENTS: &str = "open_comments";
+    /// Reenvía mensajes a otro chat (`ForwardParams`). Contesta con los `ChatMessage` nuevos.
+    pub const FORWARD: &str = "forward";
     /// Silencia o deja de silenciar un chat en el servicio (`SetMutedParams`).
     pub const SET_MUTED: &str = "set_muted";
     /// Deja de seguir un canal o sale de un grupo (`LeaveChatParams`).
@@ -367,6 +369,9 @@ pub struct ChatMessage {
     pub reply_to: Option<String>,
     #[serde(default)]
     pub forwarded: bool,
+    /// De quién es un mensaje reenviado, si se sabe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forwarded_from: Option<String>,
     /// Solo en los propios: enviado, entregado o leído (✓ y ✓✓). `None` si el servicio no lo
     /// dice (p. ej. lo publicado en un canal).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -410,6 +415,8 @@ pub enum ButtonAction {
     /// Busca con el bot en este chat: `press_button` contesta con lo que hay que poner en el
     /// cuadro de escribir (`compose`).
     Inline,
+    /// Lo mismo, en otro chat que elige el usuario.
+    InlineOther,
     /// Algo que solo hace la app oficial (mini apps, pagos, juegos…).
     #[serde(other)]
     Unsupported,
@@ -630,6 +637,9 @@ pub struct ChatInfo {
     /// Si es un bot: su nombre de usuario y sus comandos.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot: Option<BotInfo>,
+    /// Los bots de un grupo que tienen comandos.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_bots: Vec<BotInfo>,
     /// El teclado que ha puesto un bot en el chat, si hay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard: Option<BotKeyboard>,
@@ -774,9 +784,21 @@ pub struct MessageActions {
     /// Borrarlo para todos los del chat.
     #[serde(default)]
     pub can_delete_for_all: bool,
+    /// Reenviarlo a otro chat (hay chats que no lo dejan).
+    #[serde(default)]
+    pub can_forward: bool,
     /// Las reacciones que se le pueden poner (vacío: ninguna).
     #[serde(default)]
     pub reactions: Vec<String>,
+}
+
+/// Parámetros de `forward`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardParams {
+    /// De dónde son los mensajes.
+    pub chat_id: String,
+    pub message_ids: Vec<String>,
+    pub to_chat_id: String,
 }
 
 /// Parámetros de `react`.

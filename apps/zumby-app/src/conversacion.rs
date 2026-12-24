@@ -197,6 +197,7 @@ pub struct Conversacion {
     /// Lo propio de los canales.
     pub canal: crate::canales::Canal,
     pub bot: crate::bots::Bot,
+    pub compartir: crate::compartir::Compartir,
 }
 
 /// Ir a un mensaje citado o a una publicación encontrada que aún no está en la lista.
@@ -219,6 +220,7 @@ struct Edicion {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Accion {
+    Reenviar,
     Reaccionar,
     Editar,
     Eliminar,
@@ -332,6 +334,7 @@ impl Conversacion {
             salto: RefCell::new(None),
             sincronizando: Cell::new(true),
             bot: Default::default(),
+            compartir: Default::default(),
             canal: Default::default(),
             fin_destacado: Timer::default(),
         });
@@ -392,6 +395,7 @@ impl Conversacion {
         self.cancelar_respuesta();
         self.cerrar_borrado();
         self.cerrar_reacciones();
+        self.cerrar_compartir();
         self.guardar_borrador(app);
         self.cerrar_video();
         self.escribiendo.stop();
@@ -574,6 +578,7 @@ impl Conversacion {
                     "comentarios" => app.nucleo.abrir_comentarios(&c.cuenta, &c.chat, &id),
                     "editar" => c.pedir_acciones(app, &id, Accion::Editar),
                     "eliminar" => c.pedir_acciones(app, &id, Accion::Eliminar),
+                    "reenviar" => c.pedir_acciones(app, &id, Accion::Reenviar),
                     "copiar" => {
                         if let Ok(Some(g)) = app.nucleo.mensaje(&c.cuenta, &c.chat, &id) {
                             c.ventana.invoke_copiar_texto(g.mensaje.content.text().into());
@@ -606,6 +611,7 @@ impl Conversacion {
             }
         });
         self.conectar_emojis();
+        self.conectar_compartir(app);
         v.on_mostrar_barra_formato({
             let con = con.clone();
             move |ver| con(&|_, app| app.marcar_ajuste("barra_formato", ver))
@@ -962,6 +968,7 @@ impl Conversacion {
                 can_edit: propio,
                 can_delete_for_me: true,
                 can_delete_for_all: propio,
+                can_forward: true,
                 reactions: Vec::new(),
             }
         });
@@ -991,6 +998,10 @@ impl Conversacion {
                 self.ventana.set_reacciones_posibles(ModelRc::new(VecModel::from(posibles)));
                 self.ventana.set_reaccionando(true);
                 *self.reaccionando.borrow_mut() = Some(id.to_string());
+            }
+            Accion::Reenviar if acciones.can_forward => self.empezar_reenvio(app, id),
+            Accion::Reenviar => {
+                self.envio.avisar(self, "No se puede reenviar: el chat no lo permite.".into(), true);
             }
             Accion::Editar if acciones.can_edit => self.empezar_edicion(app, id),
             Accion::Editar => self.envio.avisar(self, "Este mensaje ya no se puede editar.".into(), true),
@@ -1108,7 +1119,7 @@ impl Conversacion {
 
     /// Quién escribió el mensaje `id`, un trozo en una línea y su color, para citarlo. Si no está
     /// guardado (es más antiguo que lo que se ha bajado), sin autor.
-    fn cita(&self, app: &App, id: &str) -> (String, String, u32) {
+    pub fn cita(&self, app: &App, id: &str) -> (String, String, u32) {
         // TODO(i18n): con Fluent (§9).
         let Ok(Some(g)) = app.nucleo.mensaje(&self.cuenta, &self.chat, id) else {
             return (String::new(), "Mensaje anterior".into(), COLORES_AUTOR[0]);
@@ -1217,6 +1228,7 @@ impl Conversacion {
             }
             return;
         }
+        self.poner_bots_de_grupo(&info.group_bots);
         self.ventana.set_canal_con_enlace(info.link.is_some());
         self.ventana.set_es_tuyo(info.is_owner);
         let recibidos = info.members.len() as u32;
@@ -1551,6 +1563,8 @@ impl Conversacion {
             cuerpo,
             solo_emojis,
             editado: m.edit_date.is_some() && !g.borrado,
+            reenviado: if m.forwarded && !g.borrado { reenviado(m.forwarded_from.as_deref()) } else { String::new() }
+                .into(),
             id: m.id.as_str().into(),
             necesita_medio: info.medio.as_ref().is_some_and(|m| m.imagen.is_some() || m.animacion.is_some())
                 && imagen.is_none(),
@@ -1681,7 +1695,7 @@ impl Conversacion {
     }
 
     /// Los mensajes que se ven juntos con `id`: los de su álbum, o solo él.
-    fn juntos(&self, id: &str) -> Vec<String> {
+    pub fn juntos(&self, id: &str) -> Vec<String> {
         let filas = self.filas.borrow();
         let album = filas.iter().find(|f| f.id == id).and_then(|f| f.album.clone());
         match album {
@@ -2691,6 +2705,15 @@ fn onda(valores: Option<&[u8]>) -> Vec<i32> {
             2 + i32::from(maximo) * 22 / 31
         })
         .collect()
+}
+
+/// «Reenviado de Ana», encima del mensaje.
+fn reenviado(de: Option<&str>) -> String {
+    // TODO(i18n): con Fluent (§9).
+    match de.map(crate::texto::una_linea).filter(|n| !n.is_empty()) {
+        Some(nombre) => format!("Reenviado de {nombre}"),
+        None => "Reenviado".into(),
+    }
 }
 
 pub fn descripcion(contenido: &MessageContent) -> String {

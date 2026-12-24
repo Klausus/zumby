@@ -42,8 +42,8 @@ use zumby_protocol::{
 use zumby_protocol::{ChatKind, DeleteParams, EditParams, MessageActions, MessageDeletedEvent, MessageRef};
 use zumby_protocol::{EntityKind, MessageEditedEvent, MessageReactionsEvent, ReactParams, Reaction, TextEntity};
 use zumby_protocol::{
-    JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, SearchPostsParams,
-    SearchPublicParams, SetMutedParams, ViewMessagesParams,
+    ForwardParams, JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent,
+    SearchPostsParams, SearchPublicParams, SetMutedParams, ViewMessagesParams,
 };
 use zumby_protocol::{ReactStoryParams, ReplyStoryParams, SetStoryOpenParams, StoryRef};
 
@@ -352,6 +352,8 @@ fn atender(
                 can_edit: m.outgoing
                     && !matches!(m.content, MessageContent::Sticker { .. } | MessageContent::Voice { .. }),
                 can_delete_for_me: !canal,
+                // La sala no lo deja.
+                can_forward: p.chat_id != "8",
                 can_delete_for_all: !canal && (m.outgoing || tipo == Some(ChatKind::Direct)),
                 reactions: ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "🎉"].map(String::from).to_vec(),
             }))
@@ -446,6 +448,22 @@ fn atender(
                 despues.push((events::MESSAGE_VIEWS, json!(e)));
             }
             Ok(json!(vistas))
+        }
+        methods::FORWARD => {
+            let p: ForwardParams = parametros(params)?;
+            std::thread::sleep(Duration::from_millis(300));
+            let mut enviados = Vec::new();
+            for id in &p.message_ids {
+                let original = buscar_mensaje(&p.chat_id, id)?;
+                let mut m = mensaje_nuevo(&p.to_chat_id, None, original.content);
+                m.forwarded = true;
+                m.forwarded_from =
+                    original.forwarded_from.or(original.sender_name).or(Some(datos::NOMBRE_PROPIO.into()));
+                m.album = original.album.map(|a| format!("{a}-{}", p.to_chat_id));
+                recordar(&m);
+                enviados.push(m);
+            }
+            Ok(json!(enviados))
         }
         methods::OPEN_COMMENTS => {
             let p: MessageRef = parametros(params)?;
@@ -654,6 +672,7 @@ fn mensaje_nuevo(chat: &str, autor: Option<(&str, &str)>, content: MessageConten
         edit_date: None,
         reply_to: None,
         forwarded: false,
+        forwarded_from: None,
         status: autor.is_none().then_some(MessageStatus::Sent),
         reactions: Vec::new(),
         views: None,

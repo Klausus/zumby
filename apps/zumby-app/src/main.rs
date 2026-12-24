@@ -73,6 +73,7 @@ mod animacion;
 mod avisos;
 mod bots;
 mod canales;
+mod compartir;
 mod conversacion;
 mod corrector;
 mod cuentas;
@@ -682,6 +683,15 @@ fn main() -> Result<(), Box<dyn Error>> {
                             _ => v.invoke_dejar_canal(true),
                         }
                     });
+                } else if let Some(destinos) = que.strip_prefix("reenviar-a-") {
+                    // Marca esos chats («2+5») y pulsa «Reenviar», cuando el módulo dice que se puede.
+                    c.ventana.invoke_accion_mensaje(id.into(), "reenviar".into());
+                    let (v, destinos) = (c.ventana.as_weak(), destinos.to_string());
+                    Timer::single_shot(Duration::from_millis(700), move || {
+                        let Some(v) = v.upgrade() else { return };
+                        destinos.split('+').for_each(|d| v.invoke_elegir_destino(d.into()));
+                        v.invoke_reenviar();
+                    });
                 } else if que == "citado" {
                     // Cuando la lista ya ha bajado al final.
                     let (v, id) = (c.ventana.as_weak(), id.to_string());
@@ -1008,7 +1018,7 @@ impl App {
             Aviso::Boton { cuenta, chat, respuesta } => {
                 let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
                 if let Some(c) = abierta {
-                    c.respuesta_boton(respuesta);
+                    c.respuesta_boton(self, respuesta);
                 }
             }
             Aviso::Encontrado { cuenta, chat, turno, pagina, resultados } => {
@@ -1058,6 +1068,12 @@ impl App {
                 let descubrir = self.descubrir.borrow().clone();
                 if let Some(d) = descubrir {
                     d.recibidos(self, turno, resultados);
+                }
+            }
+            Aviso::Reenviado { cuenta, chat, a, error } => {
+                let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
+                if let Some(c) = abierta {
+                    c.reenviado(self, &a, error);
                 }
             }
             Aviso::Publicaciones { turno, resultado, .. } => {

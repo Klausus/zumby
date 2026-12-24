@@ -352,6 +352,7 @@ mod tests {
             edit_date: None,
             reply_to: None,
             forwarded: false,
+            forwarded_from: None,
             status: None,
             reactions: Vec::new(),
             views: None,

@@ -727,6 +727,43 @@ fn estados() {
 }
 
 #[test]
+fn reenviar_a_varios() {
+    let datos = carpeta("reenviar");
+    let clave = Clave::generar().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&[])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+    esperar(&rx, |a| matches!(a, Aviso::Estado { estado: EstadoCuenta::Conectada { .. }, .. }));
+    nucleo.ponerse_al_dia("fake-1", "1");
+    let limite = Instant::now() + Duration::from_secs(10);
+    let de_otro = loop {
+        let guardados = nucleo.historial("fake-1", "1", None, 50).unwrap();
+        if let Some(g) = guardados.into_iter().rev().find(|g| !g.mensaje.outgoing) {
+            break g.mensaje;
+        }
+        assert!(Instant::now() < limite, "no ha llegado el historial");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    nucleo.reenviar("fake-1", "1", vec![de_otro.id.clone()], vec!["2".into(), "3".into()]);
+    let hecho = esperar(&rx, |a| matches!(a, Aviso::Reenviado { .. }));
+    assert!(matches!(&hecho, Aviso::Reenviado { a, error: None, .. } if a.len() == 2), "{hecho:?}");
+    for chat in ["2", "3"] {
+        let guardados = nucleo.historial("fake-1", chat, None, 5).unwrap();
+        let m = &guardados.iter().find(|g| g.mensaje.forwarded).expect("reenviado").mensaje;
+        assert!(m.outgoing && m.content == de_otro.content);
+        assert_eq!(m.forwarded_from, de_otro.sender_name);
+    }
+    // Uno que no existe: no llega a nadie y se dice por qué.
+    nucleo.reenviar("fake-1", "1", vec!["999999".into()], vec!["2".into()]);
+    let fallo = esperar(&rx, |a| matches!(a, Aviso::Reenviado { .. }));
+    assert!(matches!(&fallo, Aviso::Reenviado { a, error: Some(_), .. } if a.is_empty()), "{fallo:?}");
+    drop(nucleo);
+    let _ = std::fs::remove_dir_all(datos);
+}
+
+#[test]
 fn buscar_en_publicaciones() {
     let datos = carpeta("publicaciones");
     let clave = Clave::generar().unwrap();

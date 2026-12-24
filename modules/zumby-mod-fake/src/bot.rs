@@ -56,7 +56,10 @@ fn estado() -> (FormattedText, Vec<Vec<BotButton>>) {
             boton("Copiar versión", ButtonAction::Copy { value: "v2.14.0".into() }),
             boton("Mini app", ButtonAction::Unsupported),
         ],
-        vec![boton("Buscar una versión 🔎", ButtonAction::Inline)],
+        vec![
+            boton("Buscar una versión 🔎", ButtonAction::Inline),
+            boton("Compartir una versión", ButtonAction::InlineOther),
+        ],
     ];
     (texto, botones)
 }
@@ -82,6 +85,7 @@ pub fn del_historial(contestado: bool) -> ChatMessage {
         edit_date: None,
         reply_to: None,
         forwarded: false,
+        forwarded_from: None,
         status: (!contestado).then_some(MessageStatus::Read),
         reactions: Vec::new(),
         views: None,
@@ -293,7 +297,7 @@ fn desplegar(salida: &Salida, entorno: &str) {
 pub fn pulsar(salida: &Salida, p: &PressButtonParams) -> Result<PressButtonResult, RpcError> {
     let m = buscar_mensaje(&p.chat_id, &p.message_id)?;
     let boton = m.buttons.get(p.row as usize).and_then(|f| f.get(p.column as usize));
-    if boton.is_some_and(|b| b.action == ButtonAction::Inline && b.text == p.text) {
+    if boton.is_some_and(|b| matches!(b.action, ButtonAction::Inline | ButtonAction::InlineOther) && b.text == p.text) {
         return Ok(PressButtonResult { compose: Some(format!("@{USUARIO} ")), ..Default::default() });
     }
     if !boton.is_some_and(|b| b.action == ButtonAction::Callback && b.text == p.text) {

@@ -38,7 +38,7 @@ pub enum AlmacenError {
 
 /// Columnas que lee `leer_mensaje`, en su orden.
 const COLUMNAS: &str = "id, chat, autor, nombre_autor, propio, fecha, editado, respuesta_a, reenviado, borrado,
-                        contenido, estado, reacciones, botones, vistas, album, comentarios";
+                        contenido, estado, reacciones, botones, vistas, album, comentarios, reenviado_de";
 
 /// Orden de un chat (del más antiguo al más nuevo). A igual fecha (las fotos de un álbum), por el
 /// número del mensaje si lo es (Telegram): al bajar páginas antiguas, el de llegada va al revés.
@@ -154,6 +154,10 @@ const MIGRACIONES: &[&str] = &[
     -- realidad los comentarios de una publicación (nunca sale en la lista: va con `sin_seguir`).
     ALTER TABLE mensajes ADD COLUMN comentarios INTEGER;
     ALTER TABLE chats ADD COLUMN son_comentarios INTEGER NOT NULL DEFAULT 0;
+",
+    r"
+    -- De quién es un mensaje reenviado (NULL: no se sabe o no lo es).
+    ALTER TABLE mensajes ADD COLUMN reenviado_de TEXT;
 ",
 ];
 
@@ -678,15 +682,15 @@ fn guardar_en(tx: &rusqlite::Transaction, m: &ChatMessage) -> Result<Guardado, A
     tx.prepare_cached(
         "INSERT INTO mensajes (chat, id, autor, nombre_autor, propio, fecha, editado, respuesta_a,
                                reenviado, contenido, texto, estado, reacciones, botones, vistas, album,
-                               comentarios)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                               comentarios, reenviado_de)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
          ON CONFLICT (chat, id) DO UPDATE SET autor = ?3, nombre_autor = ?4, propio = ?5, fecha = ?6,
              editado = ?7, respuesta_a = ?8, reenviado = ?9, contenido = ?10,
              texto = CASE WHEN borrado THEN '' ELSE ?11 END,
              -- El estado solo avanza (un «leído» que ya llegó no vuelve a «enviado»).
              estado = CASE WHEN ?12 IS NULL THEN estado ELSE max(coalesce(estado, 0), ?12) END,
              reacciones = ?13, botones = ?14, vistas = CASE WHEN ?15 IS NULL THEN vistas ELSE max(coalesce(vistas, 0), ?15) END,
-             album = ?16, comentarios = ?17",
+             album = ?16, comentarios = ?17, reenviado_de = ?18",
     )?
     .execute(params![
         m.chat_id,
@@ -706,6 +710,7 @@ fn guardar_en(tx: &rusqlite::Transaction, m: &ChatMessage) -> Result<Guardado, A
         m.views,
         m.album,
         m.comments,
+        m.forwarded_from,
     ])?;
     tx.prepare_cached(
         "UPDATE chats SET ultimo_mensaje = ?2, ultima_actividad = ?3
@@ -746,6 +751,7 @@ fn leer_mensaje(f: &rusqlite::Row) -> rusqlite::Result<Fila> {
             edit_date: f.get(6)?,
             reply_to: f.get(7)?,
             forwarded: f.get(8)?,
+            forwarded_from: f.get(17)?,
             status: f.get::<_, Option<i64>>(11)?.and_then(MessageStatus::de_numero),
             // Si no se entiende, sin reacciones (no es motivo para perder el mensaje).
             reactions: f.get::<_, Option<String>>(12)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
@@ -844,6 +850,7 @@ mod tests {
             edit_date: None,
             reply_to: None,
             forwarded: false,
+            forwarded_from: None,
             status: None,
             reactions: Vec::new(),
             views: None,

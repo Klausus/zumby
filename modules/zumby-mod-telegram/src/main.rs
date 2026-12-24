@@ -33,7 +33,7 @@ use zumby_protocol::{
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 use zumby_protocol::{
-    FoundChat, FoundPost, FoundPosts, JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews,
+    ForwardParams, FoundChat, FoundPost, FoundPosts, JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews,
     MessageViewsEvent, PostSearchLimits, SearchPostsParams, SearchPublicParams, SetChatOpenParams, SetMutedParams,
     ViewMessagesParams,
 };
@@ -330,6 +330,10 @@ async fn atender(m: &Arc<Modulo>, metodo: &str, mut params: Value) -> Result<Val
     };
     params["chat_id"] = json!(hilo.grupo.to_string());
     let mut resultado = atender_chat(m, metodo, params, Some(hilo)).await?;
+    // Lo reenviado ya es de otro chat.
+    if metodo == methods::FORWARD {
+        return Ok(resultado);
+    }
     let raices = m.estado().raices.get(&hilo).cloned().unwrap_or_default();
     hilo.poner_en(&mut resultado, &raices);
     Ok(resultado)
@@ -417,6 +421,7 @@ async fn atender_chat(m: &Arc<Modulo>, metodo: &str, params: Value, hilo: Option
                 can_edit: x.can_be_edited,
                 can_delete_for_me: x.can_be_deleted_only_for_self,
                 can_delete_for_all: x.can_be_deleted_for_all_users,
+                can_forward: x.can_be_forwarded,
                 reactions: reacciones_posibles(m, chat, id).await,
             }))
         }
@@ -530,6 +535,10 @@ async fn atender_chat(m: &Arc<Modulo>, metodo: &str, params: Value, hilo: Option
                 functions::close_chat(chat, m.cliente()).await.map_err(error_td)?;
             }
             Ok(Value::Null)
+        }
+        methods::FORWARD => {
+            let p: ForwardParams = parametros(params)?;
+            Ok(json!(reenviar(m, &p).await?))
         }
         methods::OPEN_COMMENTS => {
             let p: MessageRef = parametros(params)?;
@@ -1300,6 +1309,37 @@ async fn enviar(
     esperar_envio(m, temporal.id, espera).await
 }
 
+/// De quién es un mensaje reenviado.
+fn origen(estado: &Estado, o: &enums::MessageOrigin) -> Option<String> {
+    use enums::MessageOrigin as O;
+    let de = |chat_id: i64| estado.chats.get(&chat_id).map(|c| c.titulo.clone());
+    match o {
+        O::User(u) => estado.usuarios.get(&u.sender_user_id).map(|(nombre, _)| nombre.clone()),
+        O::HiddenUser(u) => Some(u.sender_name.clone()).filter(|n| !n.is_empty()),
+        O::Chat(c) => de(c.sender_chat_id),
+        O::Channel(c) => de(c.chat_id),
+    }
+}
+
+/// Reenvía mensajes a otro chat y espera a que lleguen. Falla si no se puede ninguno.
+async fn reenviar(m: &Arc<Modulo>, p: &ForwardParams) -> Result<Vec<proto::ChatMessage>, RpcError> {
+    let (de, a) = (id_numerico(&p.chat_id)?, id_numerico(&p.to_chat_id)?);
+    let mut ids = p.message_ids.iter().map(|id| id_numerico(id)).collect::<Result<Vec<_>, _>>()?;
+    // TDLib los quiere en orden.
+    ids.sort_unstable();
+    ids.dedup();
+    let enums::Messages::Messages(r) =
+        functions::forward_messages(a, None, de, ids, None, false, false, m.cliente()).await.map_err(error_td)?;
+    let (mut enviados, mut error) = (Vec::new(), RpcError::new(1000, "este mensaje no se puede reenviar"));
+    for x in r.messages.into_iter().flatten() {
+        match esperar_envio(m, x.id, ESPERA_ENVIO).await {
+            Ok(x) => enviados.push(x),
+            Err(e) => error = e,
+        }
+    }
+    if enviados.is_empty() { Err(error) } else { Ok(enviados) }
+}
+
 fn tema(hilo: Option<Hilo>) -> Option<enums::MessageTopic> {
     hilo.map(|h| enums::MessageTopic::Thread(types::MessageTopicThread { message_thread_id: h.hilo }))
 }
@@ -1540,6 +1580,7 @@ async fn info_chat(m: &Arc<Modulo>, chat: i64) -> Result<ChatInfo, RpcError> {
                 info.is_owner = matches!(b.status, enums::ChatMemberStatus::Creator(_));
             }
             info.description = Some(i.description).filter(|d| !d.is_empty());
+            info.group_bots = bots_de_grupo(m, i.bot_commands).await;
             i.members
         }
         enums::ChatType::Supergroup(g) => {
@@ -1549,10 +1590,12 @@ async fn info_chat(m: &Arc<Modulo>, chat: i64) -> Result<ChatInfo, RpcError> {
             let nombre = s.usernames.as_ref().and_then(|n| n.active_usernames.first());
             info.is_owner = matches!(s.status, enums::ChatMemberStatus::Creator(_));
             info.link = nombre.map(|n| format!("https://t.me/{n}"));
-            if g.is_channel
-                && let Ok(enums::SupergroupFullInfo::SupergroupFullInfo(i)) =
-                    functions::get_supergroup_full_info(g.supergroup_id, m.cliente()).await
+            if let Ok(enums::SupergroupFullInfo::SupergroupFullInfo(i)) =
+                functions::get_supergroup_full_info(g.supergroup_id, m.cliente()).await
             {
+                if !g.is_channel {
+                    info.group_bots = bots_de_grupo(m, i.bot_commands).await;
+                }
                 info.description = Some(i.description).filter(|d| !d.is_empty());
                 info.member_count = info.member_count.or(u32::try_from(i.member_count).ok().filter(|n| *n > 0));
             }
@@ -1592,11 +1635,7 @@ async fn info_chat(m: &Arc<Modulo>, chat: i64) -> Result<ChatInfo, RpcError> {
                         functions::get_user(u.user_id, m.cliente()).await.map_err(error_td)?;
                     info.bot = Some(BotInfo {
                         username: usuario.usernames.and_then(|n| n.active_usernames.into_iter().next()),
-                        commands: b
-                            .commands
-                            .into_iter()
-                            .map(|c| BotCommand { command: c.command, description: c.description })
-                            .collect(),
+                        commands: b.commands.into_iter().map(comando).collect(),
                     });
                 }
             }
@@ -1617,6 +1656,21 @@ async fn info_chat(m: &Arc<Modulo>, chat: i64) -> Result<ChatInfo, RpcError> {
         })
         .collect();
     Ok(info)
+}
+
+fn comando(c: types::BotCommand) -> BotCommand {
+    BotCommand { command: c.command, description: c.description }
+}
+
+/// Los bots de un grupo que tienen comandos, con su nombre de usuario.
+async fn bots_de_grupo(m: &Modulo, bots: Vec<types::BotCommands>) -> Vec<BotInfo> {
+    let mut lista = Vec::new();
+    for b in bots.into_iter().filter(|b| !b.commands.is_empty()).take(10) {
+        let Ok(enums::User::User(u)) = functions::get_user(b.bot_user_id, m.cliente()).await else { continue };
+        let username = u.usernames.and_then(|n| n.active_usernames.into_iter().next());
+        lista.push(BotInfo { username, commands: b.commands.into_iter().map(comando).collect() });
+    }
+    lista
 }
 
 fn remitente(estado: &Estado, r: &enums::MessageSender) -> (String, Option<String>) {
@@ -1936,6 +1990,7 @@ async fn pedir_miembros(m: Arc<Modulo>, supergrupos: Vec<i64>) {
 fn convertido(estado: &Estado, msg: &types::Message) -> proto::ChatMessage {
     let mut mensaje = convertir::mensaje(msg, |r| remitente(estado, r));
     mensaje.status = estado_envio(estado, msg);
+    mensaje.forwarded_from = msg.forward_info.as_ref().and_then(|f| origen(estado, &f.origin));
     mensaje
 }
 

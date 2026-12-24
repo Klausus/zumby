@@ -550,6 +550,8 @@ pub fn info(chat: &str) -> zumby_protocol::ChatInfo {
         description: Some("Grupo de prueba".into()),
         // La sala la has creado tú.
         is_owner: chat == "8",
+        // En el del trabajo está el bot de los despliegues.
+        group_bots: if chat == "5" { crate::bot::info().bot.into_iter().collect() } else { Vec::new() },
         ..Default::default()
     }
 }
@@ -827,6 +829,7 @@ fn mensaje(chat: &str, n: u32) -> ChatMessage {
     let separacion: i64 = (1..=n as i64).map(|i| 60 * (1 + i * 37 % 14) + if i % 40 == 0 { 86_400 } else { 0 }).sum();
     let todo: i64 = (1..=total as i64).map(|i| 60 * (1 + i * 37 % 14) + if i % 40 == 0 { 86_400 } else { 0 }).sum();
     let album = en_album(chat, n);
+    let reenviado = tipo == ChatKind::Group && !chat.contains('#') && total - n == 2;
     // Todas las de un álbum llevan la misma fecha.
     let fecha = base() - (todo - separacion) - desfase(chat);
     let fecha = if album.is_some() { base() - 600 } else { fecha };
@@ -840,7 +843,9 @@ fn mensaje(chat: &str, n: u32) -> ChatMessage {
         edit_date: None,
         // De vez en cuando, una respuesta a un mensaje de un poco antes.
         reply_to: (n % 9 == 4 && n > 3).then(|| (n - 3).to_string()),
-        forwarded: false,
+        // En los grupos, alguno reenviado.
+        forwarded: reenviado,
+        forwarded_from: reenviado.then(|| "Noticias Tech".into()),
         status: propio.then_some(MessageStatus::Read),
         reactions: reacciones_de(chat, n),
         views: vistas(chat, &n.to_string()),

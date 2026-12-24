@@ -1,0 +1,188 @@
+// Elegir a quién: para reenviar un mensaje (uno o varios chats) o para el botón de un bot que pide
+// elegir un chat (uno, y se abre).
+import { ListView } from "std-widgets.slint";
+import { BotonSecundario, Estilo, IconoBot, IconoGrupo } from "comunes.slint";
+import { Entrada } from "principal.slint";
+
+export struct Destino {
+    id: string,
+    titulo: string,
+    iniciales: string,
+    fondo: color,
+    tinta: color,
+    grupo: bool,
+    bot: bool,
+    elegido: bool,
+}
+
+export component DialogoCompartir inherits Rectangle {
+    in property <string> titulo;
+    // Un trozo de lo que se reenvía.
+    in property <string> que;
+    in property <[Destino]> destinos;
+    // Se elige uno y ya está; si no, se marcan y se envía con el botón.
+    in property <bool> uno;
+    in property <int> elegidos;
+    callback buscar(string);
+    callback elegir(string);
+    callback enviar();
+    callback cerrar();
+    background: #1b263340;
+    init => {
+        buscador.enfocar();
+    }
+    TouchArea { }
+
+    FocusScope {
+        key-pressed(evento) => {
+            if (evento.text == Key.Escape) {
+                root.cerrar();
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            width: min(parent.width - 40px, 380px);
+            height: min(parent.height - 40px, 440px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: #ffffff;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Estilo.borde-ventana;
+            drop-shadow-blur: 14px;
+            drop-shadow-offset-y: 3px;
+            drop-shadow-color: #00000040;
+            VerticalLayout {
+                padding-top: 16px;
+                padding-bottom: 14px;
+                spacing: 8px;
+                VerticalLayout {
+                    vertical-stretch: 0;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 8px;
+                    Text {
+                        text: root.titulo;
+                        color: Estilo.titulo;
+                        font-size: 14px;
+                        font-weight: 600;
+                    }
+
+                    if root.que != "": Text {
+                        text: root.que;
+                        color: Estilo.secundario;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 4px;
+                        border-width: 1px;
+                        border-color: buscador.enfocada ? Estilo.acento : Estilo.borde-control;
+                        buscador := Entrada {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            aviso: "Buscar un chat...";
+                            editado(t) => {
+                                root.buscar(t);
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    if root.destinos.length == 0: Text {
+                        text: "Ningún chat con ese nombre.";
+                        color: Estilo.secundario-2;
+                        font-size: 12px;
+                    }
+                    ListView {
+                        for d in root.destinos: Rectangle {
+                            height: 40px;
+                            background: d.elegido ? #e3effc : zona.has-hover ? #f3f8fe : transparent;
+                            accessible-role: list-item;
+                            accessible-label: d.titulo;
+                            zona := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.elegir(d.id);
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 18px;
+                                spacing: 10px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 28px;
+                                        height: 28px;
+                                        border-radius: 14px;
+                                        background: d.fondo;
+                                        if d.grupo: IconoGrupo {
+                                            width: 14px;
+                                            height: 14px;
+                                            stroke: d.tinta;
+                                        }
+                                        if d.bot: IconoBot {
+                                            width: 16px;
+                                            height: 16px;
+                                            stroke: d.tinta;
+                                        }
+                                        if !d.grupo && !d.bot: Text {
+                                            text: d.iniciales;
+                                            color: d.tinta;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: d.titulo;
+                                    color: Estilo.texto;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                if d.elegido: Text {
+                                    text: "✓";
+                                    color: Estilo.acento;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    padding-right: 16px;
+                    spacing: 8px;
+                    alignment: end;
+                    BotonSecundario {
+                        texto: "Cancelar";
+                        clicked => {
+                            root.cerrar();
+                        }
+                    }
+
+                    if !root.uno: BotonSecundario {
+                        texto: root.elegidos > 1 ? "Reenviar a " + root.elegidos : "Reenviar";
+                        habilitado: root.elegidos > 0;
+                        clicked => {
+                            root.enviar();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
