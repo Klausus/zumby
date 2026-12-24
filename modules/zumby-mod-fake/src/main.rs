@@ -40,11 +40,11 @@ use zumby_protocol::{
     ReceiptEvent, Response, RpcError, SendTextParams, TypingEvent, events, methods,
 };
 use zumby_protocol::{ChatKind, DeleteParams, EditParams, MessageActions, MessageDeletedEvent, MessageRef};
-use zumby_protocol::{EntityKind, MessageEditedEvent, MessageReactionsEvent, ReactParams, Reaction, TextEntity};
 use zumby_protocol::{
-    ForwardParams, JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent,
-    SearchPostsParams, SearchPublicParams, SetMutedParams, ViewMessagesParams,
+    ChatRemovedEvent, CheckChatsParams, ForwardParams, JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews,
+    MessageViewsEvent, SearchPostsParams, SearchPublicParams, SetMutedParams, ViewMessagesParams,
 };
+use zumby_protocol::{EntityKind, MessageEditedEvent, MessageReactionsEvent, ReactParams, Reaction, TextEntity};
 use zumby_protocol::{ReactStoryParams, ReplyStoryParams, SetStoryOpenParams, StoryRef};
 
 /// La salida es compartida: responden el bucle principal y los hilos que simulan al contacto.
@@ -465,6 +465,11 @@ fn atender(
             }
             Ok(json!(enviados))
         }
+        methods::CHECK_CHATS => {
+            let p: CheckChatsParams = parametros(params)?;
+            // El grupo del que «se ha salido desde el móvil» con la app cerrada.
+            Ok(json!(p.chat_ids.into_iter().filter(|c| c == "de-antes").collect::<Vec<_>>()))
+        }
         methods::OPEN_COMMENTS => {
             let p: MessageRef = parametros(params)?;
             let resumen = comentarios::resumen(&p.chat_id, &p.message_id);
@@ -562,6 +567,10 @@ fn atender(
             // Al escribir por primera vez a un bot o a una persona, su chat pasa a la lista.
             if datos::es_nuevo(&p.chat_id) {
                 despues.push((events::CHAT_UPDATED, json!(datos::seguir(&p.chat_id))));
+            }
+            // Para las pruebas: como si se saliera del chat desde el móvil.
+            if p.text.text == "/salir-desde-el-movil" {
+                despues.push((events::CHAT_REMOVED, json!(ChatRemovedEvent { chat_id: p.chat_id.clone() })));
             }
             let mut enviado = mensaje_nuevo(&p.chat_id, None, MessageContent::plain_text(p.text.clone()));
             enviado.reply_to = p.reply_to.clone();

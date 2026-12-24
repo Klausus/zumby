@@ -31,12 +31,12 @@ use zumby_protocol::{
     ReplyStoryParams, Response, RpcError, SendInlineResultParams, SendMediaParams, SendTextParams, SetStoryOpenParams,
     Story, StoryItem, StoryRef, TypingEvent, events, methods,
 };
-use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 use zumby_protocol::{
-    ForwardParams, FoundChat, FoundPost, FoundPosts, JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews,
-    MessageViewsEvent, PostSearchLimits, SearchPostsParams, SearchPublicParams, SetChatOpenParams, SetMutedParams,
-    ViewMessagesParams,
+    ChatRemovedEvent, CheckChatsParams, ForwardParams, FoundChat, FoundPost, FoundPosts, JoinChatParams,
+    JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, PostSearchLimits, SearchPostsParams,
+    SearchPublicParams, SetChatOpenParams, SetMutedParams, ViewMessagesParams,
 };
+use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 
 /// Chats que se cargan de la lista principal (los más recientes).
 const MAX_CHATS: usize = 200;
@@ -539,6 +539,16 @@ async fn atender_chat(m: &Arc<Modulo>, metodo: &str, params: Value, hilo: Option
         methods::FORWARD => {
             let p: ForwardParams = parametros(params)?;
             Ok(json!(reenviar(m, &p).await?))
+        }
+        methods::CHECK_CHATS => {
+            let p: CheckChatsParams = parametros(params)?;
+            let mut dejados = Vec::new();
+            for id in p.chat_ids {
+                if ya_no_esta(m, id_numerico(&id)?).await {
+                    dejados.push(id);
+                }
+            }
+            Ok(json!(dejados))
         }
         methods::OPEN_COMMENTS => {
             let p: MessageRef = parametros(params)?;
@@ -1340,6 +1350,22 @@ async fn reenviar(m: &Arc<Modulo>, p: &ForwardParams) -> Result<Vec<proto::ChatM
     if enviados.is_empty() { Err(error) } else { Ok(enviados) }
 }
 
+/// ¿Has salido (o te han echado) de este grupo o canal? De los demás chats, o si no se sabe, no.
+async fn ya_no_esta(m: &Modulo, chat: i64) -> bool {
+    use enums::ChatMemberStatus::{Banned, Left};
+    let Ok(enums::Chat::Chat(c)) = functions::get_chat(chat, m.cliente()).await else { return false };
+    let estado = match c.r#type {
+        enums::ChatType::Supergroup(g) => functions::get_supergroup(g.supergroup_id, m.cliente())
+            .await
+            .map(|enums::Supergroup::Supergroup(s)| s.status),
+        enums::ChatType::BasicGroup(g) => functions::get_basic_group(g.basic_group_id, m.cliente())
+            .await
+            .map(|enums::BasicGroup::BasicGroup(b)| b.status),
+        _ => return false,
+    };
+    matches!(estado, Ok(Left | Banned(_)))
+}
+
 fn tema(hilo: Option<Hilo>) -> Option<enums::MessageTopic> {
     hilo.map(|h| enums::MessageTopic::Thread(types::MessageTopicThread { message_thread_id: h.hilo }))
 }
@@ -1801,10 +1827,26 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
             }
         }),
         U::ChatPosition(p) => {
-            if matches!(p.position.list, enums::ChatList::Main)
-                && let Some(c) = m.estado().chats.get_mut(&p.chat_id)
-            {
-                c.orden = p.position.order;
+            if matches!(p.position.list, enums::ChatList::Main) {
+                let antes = {
+                    let mut estado = m.estado();
+                    let cargada = estado.lista_cargada;
+                    let Some(c) = estado.chats.get_mut(&p.chat_id) else { return };
+                    let antes = std::mem::replace(&mut c.orden, p.position.order);
+                    if !cargada {
+                        return;
+                    }
+                    antes
+                };
+                match (antes > 0, p.position.order > 0) {
+                    // Vuelve a la lista (o entra ahora).
+                    (false, true) => cambio_chat(m, p.chat_id, |_| {}),
+                    (true, false) if autorizado(m) => {
+                        let evento = ChatRemovedEvent { chat_id: p.chat_id.to_string() };
+                        m.salida.evento(events::CHAT_REMOVED, evento);
+                    }
+                    _ => {}
+                }
             }
         }
         U::ChatReadInbox(r) => cambio_chat(m, r.chat_id, |c| c.no_leidos = r.unread_count),

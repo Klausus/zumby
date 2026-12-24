@@ -533,6 +533,22 @@ impl Almacen {
         Ok(cambiados > 0)
     }
 
+    /// Saca un chat de la lista sin borrar lo guardado (se olvida al volver a arrancar, como los
+    /// que se ven sin seguirlos). Devuelve `false` si no estaba.
+    pub fn sacar_de_la_lista(&self, chat: &str) -> Result<bool, AlmacenError> {
+        let cambiados = self
+            .db
+            .execute("UPDATE chats SET sin_seguir = 1, no_leidos = 0 WHERE id = ?1 AND sin_seguir = 0", [chat])?;
+        Ok(cambiados > 0)
+    }
+
+    /// Los ids de los chats de la lista.
+    pub fn ids_en_la_lista(&self) -> Result<Vec<String>, AlmacenError> {
+        let mut sentencia = self.db.prepare_cached("SELECT id FROM chats WHERE sin_seguir = 0")?;
+        let ids = sentencia.query_map([], |f| f.get(0))?.collect::<Result<_, _>>()?;
+        Ok(ids)
+    }
+
     /// Quita un chat con todos sus mensajes (al dejar de seguir un canal).
     pub fn quitar_chat(&mut self, chat: &str) -> Result<(), AlmacenError> {
         let tx = self.db.transaction()?;

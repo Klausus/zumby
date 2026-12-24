@@ -38,6 +38,9 @@ pub mod methods {
     pub const OPEN_COMMENTS: &str = "open_comments";
     /// Reenvía mensajes a otro chat (`ForwardParams`). Contesta con los `ChatMessage` nuevos.
     pub const FORWARD: &str = "forward";
+    /// De unos chats guardados que no han venido en `list_chats` (`CheckChatsParams`), los ids de
+    /// aquellos en los que ya no estás. Si no se sabe seguro, no van.
+    pub const CHECK_CHATS: &str = "check_chats";
     /// Silencia o deja de silenciar un chat en el servicio (`SetMutedParams`).
     pub const SET_MUTED: &str = "set_muted";
     /// Deja de seguir un canal o sale de un grupo (`LeaveChatParams`).
@@ -123,6 +126,9 @@ pub mod events {
     pub const STORIES: &str = "stories";
     pub const PRESENCE: &str = "presence";
     pub const CHAT_UPDATED: &str = "chat_updated";
+    /// Un chat ya no está en la lista (`ChatRemovedEvent`): has salido, lo has borrado o lo has
+    /// archivado desde otro dispositivo. Si vuelve, llega con `chat_updated`.
+    pub const CHAT_REMOVED: &str = "chat_removed";
     pub const DISCONNECTED: &str = "disconnected";
 }
 
@@ -799,6 +805,18 @@ pub struct ForwardParams {
     pub chat_id: String,
     pub message_ids: Vec<String>,
     pub to_chat_id: String,
+}
+
+/// Parámetros de `check_chats`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckChatsParams {
+    pub chat_ids: Vec<String>,
+}
+
+/// Parámetros del evento `chat_removed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatRemovedEvent {
+    pub chat_id: String,
 }
 
 /// Parámetros de `react`.

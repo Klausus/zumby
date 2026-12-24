@@ -28,11 +28,12 @@ use zumby_protocol::{
     SendInlineResultParams, SendMediaParams, SendTextParams, SetStoryOpenParams, Story, StoryRef, TypingEvent, events,
     methods,
 };
-use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 use zumby_protocol::{
-    ForwardParams, FoundChat, FoundPosts, JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews,
-    MessageViewsEvent, SearchPostsParams, SearchPublicParams, SetChatOpenParams, SetMutedParams, ViewMessagesParams,
+    ChatRemovedEvent, CheckChatsParams, ForwardParams, FoundChat, FoundPosts, JoinChatParams, JoinInviteParams,
+    LeaveChatParams, MessageViews, MessageViewsEvent, SearchPostsParams, SearchPublicParams, SetChatOpenParams,
+    SetMutedParams, ViewMessagesParams,
 };
+use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
 use crate::clave::Clave;
@@ -1368,6 +1369,12 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
             viva.almacen().guardar_chats(&[chat])?;
             (interno.avisar)(Aviso::Chats { cuenta: cuenta.into() });
         }
+        events::CHAT_REMOVED => {
+            let e: ChatRemovedEvent = serde_json::from_value(params).map_err(json)?;
+            if viva.almacen().sacar_de_la_lista(&e.chat_id)? {
+                (interno.avisar)(Aviso::Chats { cuenta: cuenta.into() });
+            }
+        }
         events::TYPING => {
             let evento: TypingEvent = serde_json::from_value(params).map_err(json)?;
             (interno.avisar)(Aviso::Escribiendo { cuenta: cuenta.into(), evento });
@@ -1591,6 +1598,28 @@ async fn sincronizar_historias(interno: Arc<Interno>, cuenta: String) {
     }
 }
 
+/// Con la app cerrada se puede haber salido de un grupo desde el móvil. Que un chat guardado no
+/// venga en la lista no basta (los servicios solo dan los más recientes): se pregunta por ellos.
+async fn quitar_los_dejados(viva: &CuentaViva, cuenta: &str, lista: &[ChatSummary]) -> Result<(), NucleoError> {
+    let de_la_lista: std::collections::HashSet<&str> = lista.iter().map(|c| c.id.as_str()).collect();
+    let mut chat_ids = viva.almacen().ids_en_la_lista()?;
+    chat_ids.retain(|id| !de_la_lista.contains(id.as_str()));
+    if chat_ids.is_empty() {
+        return Ok(());
+    }
+    match viva.cuenta.llamar(methods::CHECK_CHATS, json!(CheckChatsParams { chat_ids })).await {
+        Ok(valor) => {
+            let dejados: Vec<String> = serde_json::from_value(valor).map_err(ModuloError::from)?;
+            for chat in dejados {
+                viva.almacen().sacar_de_la_lista(&chat)?;
+            }
+        }
+        // Un módulo que no lo sabe hacer: se quedan como estaban.
+        Err(e) => eprintln!("[nucleo] {cuenta}: no se sabe si siguen los chats que faltan: {e}"),
+    }
+    Ok(())
+}
+
 async fn sincronizar(interno: Arc<Interno>, cuenta: String) {
     let resultado: Result<(), NucleoError> = async {
         let viva = interno.cuenta(&cuenta)?;
@@ -1600,6 +1629,7 @@ async fn sincronizar(interno: Arc<Interno>, cuenta: String) {
         let valor = viva.cuenta.llamar(methods::LIST_CHATS, Value::Null).await?;
         let chats: Vec<ChatSummary> = serde_json::from_value(valor).map_err(ModuloError::from)?;
         viva.almacen().guardar_chats(&chats)?;
+        quitar_los_dejados(&viva, &cuenta, &chats).await?;
         (interno.avisar)(Aviso::Chats { cuenta: cuenta.clone() });
 
         // Aparte: los estados no deben retrasar los mensajes, ni al revés.

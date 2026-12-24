@@ -727,6 +727,40 @@ fn estados() {
 }
 
 #[test]
+fn salir_desde_otro_dispositivo() {
+    use zumby_core::almacen::Almacen;
+    use zumby_core::protocolo::ChatSummary;
+    let datos = carpeta("salir-fuera");
+    let clave = Clave::generar().unwrap();
+    // De otra sesión quedan dos chats que ya no vienen en la lista: de uno se ha salido.
+    let base = datos.join("cuentas/fake-1/zumby.sqlite");
+    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+    let viejo = |id: &str| ChatSummary::new(id.to_string(), id.to_string(), ChatKind::Group);
+    Almacen::abrir(&base, &clave).unwrap().guardar_chats(&[viejo("de-antes"), viejo("poco-reciente")]).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&[])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+    let en_lista = |id: &str| nucleo.chats().unwrap().iter().any(|(_, c)| c.id == id);
+    let esperar_a = |que: &dyn Fn() -> bool, porque: &str| {
+        let limite = Instant::now() + Duration::from_secs(8);
+        while !que() {
+            assert!(Instant::now() < limite, "{porque}");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    };
+    esperar_a(&|| en_lista("4") && !en_lista("de-antes"), "sigue el grupo del que se salió");
+    assert!(en_lista("poco-reciente"), "que no venga en la lista no basta para quitarlo");
+    // Con la app abierta: sale de la lista, y lo guardado sigue ahí mientras tanto.
+    nucleo.enviar_texto("fake-1", "4", FormattedText::plain("/salir-desde-el-movil"), None);
+    esperar_a(&|| !en_lista("4"), "sigue en la lista");
+    assert!(nucleo.chat("fake-1", "4").unwrap().is_some_and(|c| c.not_joined));
+    drop((nucleo, rx));
+    let _ = std::fs::remove_dir_all(datos);
+}
+
+#[test]
 fn reenviar_a_varios() {
     let datos = carpeta("reenviar");
     let clave = Clave::generar().unwrap();
