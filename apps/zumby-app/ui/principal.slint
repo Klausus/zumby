@@ -749,6 +749,10 @@ export component MainWindow inherits Window {
                                     horizontal-stretch: 1;
                                     min-width: 0;
                                 }
+                                // Sin mensajes: que la etiqueta siga a la derecha.
+                                if fila.preview == "": Rectangle {
+                                    horizontal-stretch: 1;
+                                }
                             }
 
                             if fila.unread > 0: VerticalLayout {

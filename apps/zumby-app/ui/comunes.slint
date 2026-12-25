@@ -221,7 +221,9 @@ export component Etiqueta inherits Rectangle {
     visible: root.texto != "";
     background: root.fondo;
     border-radius: 3px;
-    HorizontalLayout {
+    // Que no se estire si en la fila sobra sitio.
+    width: contenido.preferred-width;
+    contenido := HorizontalLayout {
         padding-left: 4px;
         padding-right: 4px;
         padding-top: 1px;
