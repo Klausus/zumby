@@ -4,7 +4,10 @@
 //! poc-signal CARPETA estado [S]   sincroniza y cuenta lo que hay, S segundos (30 por defecto)
 //! poc-signal CARPETA nota TEXTO   envía TEXTO a «Notas personales»
 //!
-//! Solo escribe recuentos: ni nombres, ni teléfonos, ni mensajes.
+//! poc-signal CARPETA ver          enseña los contactos, los grupos y lo escrito en ellos y en
+//!                                 «Notas personales»
+//!
+//! Salvo `ver`, solo escribe recuentos: ni nombres, ni teléfonos, ni mensajes.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -21,7 +24,8 @@ use presage::libsignal_service::content::{ContentBody, DataMessage};
 use presage::manager::Registered;
 use presage::model::identity::OnNewIdentity;
 use presage::model::messages::Received;
-use presage::store::ContentsStore;
+use presage::proto::sync_message;
+use presage::store::{ContentsStore, Thread};
 use presage_store_sqlite::SqliteStore;
 
 type Cuenta = Manager<SqliteStore, Registered>;
@@ -47,6 +51,7 @@ async fn main() -> Result<()> {
                     let segundos = resto.first().and_then(|s| s.parse().ok()).unwrap_or(30);
                     estado(almacen.clone(), Duration::from_secs(segundos)).await
                 }
+                "ver" => ver(almacen.clone()).await,
                 "nota" => nota(almacen.clone(), resto.join(" ")).await,
                 otra => bail!("orden desconocida: {otra}"),
             };
@@ -182,5 +187,46 @@ async fn nota(almacen: SqliteStore, texto: String) -> Result<()> {
     let inicio = Instant::now();
     cuenta.send_message(yo, mensaje, ahora).await?;
     println!("nota enviada en {:.2} s", inicio.elapsed().as_secs_f32());
+    Ok(())
+}
+
+async fn ver(almacen: SqliteStore) -> Result<()> {
+    let mut cuenta = Manager::load_registered(almacen.clone()).await.context("sin vincular")?;
+    recibir(&mut cuenta, Duration::from_secs(15)).await?;
+    let yo = cuenta.registration_data().service_ids.aci();
+    println!("\nContactos:");
+    for c in almacen.contacts().await?.flatten() {
+        println!("  {}{}", c.name, if c.uuid.to_string() == yo.service_id_string() { " (tú)" } else { "" });
+    }
+    println!("\nNotas personales:");
+    mensajes(&almacen, &Thread::Contact(yo.into())).await?;
+    for (clave, g) in almacen.groups().await?.flatten() {
+        println!("\nGrupo «{}» ({} miembros):", g.title, g.members.len());
+        mensajes(&almacen, &Thread::Group(clave)).await?;
+    }
+    Ok(())
+}
+
+async fn mensajes(almacen: &SqliteStore, hilo: &Thread) -> Result<()> {
+    for m in almacen.messages(hilo, ..).await? {
+        let m = m?;
+        // Lo enviado desde el móvil llega como sincronización.
+        let (desde, datos) = match &m.body {
+            ContentBody::DataMessage(d) => ("recibido", Some(d)),
+            ContentBody::SynchronizeMessage(s) => match &s.content {
+                Some(sync_message::Content::Sent(e)) => ("enviado", e.message.as_ref()),
+                _ => continue,
+            },
+            otro => {
+                println!("  [{}]", tipo(otro));
+                continue;
+            }
+        };
+        let Some(d) = datos else { continue };
+        let aparato = u32::from(m.metadata.sender_device);
+        let texto = d.body.as_deref().unwrap_or("(sin texto: aviso del grupo, adjunto…)");
+        let cita = if d.quote.is_some() { " (respuesta)" } else { "" };
+        println!("  {desde}, dispositivo {aparato}{cita}: {texto}");
+    }
     Ok(())
 }

@@ -734,7 +734,8 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - Su almacén no es `Send` (`LocalSet`), y no se debe enviar mientras se descifra (incidencia 524: se pierden mensajes).
      - Sin historial al vincular (propuesta 447). «Escribiendo…» y confirmaciones de lectura, sin función propia (propuesta 540).
      - Al enviar un enlace, presage visita la web para la vista previa: tendrá que respetar el ajuste de privacidad.
-     - Uso: `poc-signal CARPETA vincular|estado|nota`; los datos, en `datos-dev/signal-poc`. Solo escribe recuentos.
+     - Llega lo enviado desde el móvil, en «Notas personales» y en un grupo nuevo, que aparece solo con su título (no hay que pedirlo).
+     - Uso: `poc-signal CARPETA vincular|estado|nota|ver`; los datos, en `datos-dev/signal-poc`. Salvo `ver`, solo escribe recuentos.
 9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.
 
 **Siguiente tarea (17/12/2026):** las fases 1 y 2 están hechas y probadas con una cuenta real de Telegram, y la multimedia se ha adelantado (ver la fase 2: recibir, y desde el 17/12/2026 también enviar y grabar notas de voz, pendiente de probar con Telegram y el micrófono real). La fase 3 (interfaz estilo MSN) está hecha y probada. La fase 4 (WhatsApp) espera a tener un número secundario. Lo siguiente lo decide el propietario: la fase 5 (contenido), lo pendiente de la multimedia o la presencia. La UI se sigue desarrollando contra `zumby-mod-fake`.
