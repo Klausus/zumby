@@ -743,6 +743,7 @@ export component VentanaAjustes inherits Window {
     // Privacidad y datos.
     in property <string> carpeta-datos;
     in property <string> donde-clave;
+    in property <bool> avisar-escribiendo;
 
     callback arrastrar();
     callback cerrar();
@@ -1469,6 +1470,28 @@ export component VentanaAjustes inherits Window {
                             // Privacidad y datos.
                             if root.seccion == 5: VerticalLayout {
                                 spacing: 16px;
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Subtitulo {
+                                        text: "Lo que ven los demás";
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        Casilla {
+                                            texto: "Avisar de que estás escribiendo";
+                                            marcada: root.avisar-escribiendo;
+                                            cambiada(m) => {
+                                                root.marcar("avisar_escribiendo", m);
+                                            }
+                                        }
+                                    }
+
+                                    Nota {
+                                        text: "En Signal manda también su propio ajuste, que se cambia en el móvil.";
+                                    }
+                                }
+
                                 VerticalLayout {
                                     spacing: 6px;
                                     Subtitulo {

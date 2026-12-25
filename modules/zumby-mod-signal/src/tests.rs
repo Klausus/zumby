@@ -485,6 +485,32 @@ async fn encuestas_y_contactos() {
 }
 
 #[tokio::test]
+async fn contactos_para_enviar() {
+    let p = Prueba::nueva("agenda").await;
+    let mut agenda = p.m.agenda().await.unwrap();
+    agenda.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(agenda.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Ana", "Marc"]);
+    assert_eq!(agenda[0].phones, ["+34 600 00 00 02"]);
+    let c = ContactCard {
+        name: "Lucía Ferrer Mas".into(),
+        organization: Some("Taller".into()),
+        phones: vec!["+34600000000".into()],
+        emails: vec!["lucia@ejemplo.dev".into()],
+    };
+    let d = DataMessage { contact: vec![convertir::contacto_signal(&c)], ..Default::default() };
+    let v = convertir::contenidos(&d, &Nombres::new(), "");
+    let ContactCard { name, organization, phones, emails } = c;
+    assert_eq!(v, [MessageContent::Contact { name, organization, phones, emails }]);
+
+    // Solo se cierra una encuesta propia.
+    let ana = Thread::Contact(quien(ANA));
+    let encuesta = data_message::PollCreate { options: vec!["a".into(), "b".into()], ..Default::default() };
+    let suya = DataMessage { poll_create: Some(encuesta), ..texto(T, "") };
+    p.llega(&ana, sobre(ANA, YO, T, suya)).await;
+    assert!(p.m.cerrar_encuesta(&id_chat(&ana), T).await.unwrap_err().message.contains("tuya"));
+}
+
+#[tokio::test]
 async fn encuesta_del_historial() {
     let p = Prueba::nueva("encuesta-historial").await;
     let ana = Thread::Contact(quien(ANA));

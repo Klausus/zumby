@@ -311,6 +311,8 @@ pub fn crear_chats_extra(n: u32) {
             let participantes: &'static [(&'static str, &'static str)] = Box::leak(Box::new([(id, nombre)]));
             (id, nombre, ChatKind::Direct, 0, participantes, 30)
         })
+        // Y uno sin ningún mensaje.
+        .chain([("sin-mensajes", "Contacto sin mensajes", ChatKind::Direct, 0, &[] as &[_], 0)])
         .collect();
     let _ = CHATS_EXTRA.set(chats);
 }
@@ -570,6 +572,33 @@ pub fn info(chat: &str) -> zumby_protocol::ChatInfo {
         group_bots: if chat == "5" { crate::bot::info().bot.into_iter().collect() } else { Vec::new() },
         ..Default::default()
     }
+}
+
+/// En los canales no; en los grupos se puede elegir si son anónimas (como en Telegram) y en los
+/// demás no lo son (como en Signal).
+pub fn encuestas(chat: &str) -> Option<zumby_protocol::PollLimits> {
+    use zumby_protocol::PollAnonymity::{Never, Optional};
+    let tipo = tipo(chat).filter(|t| *t != ChatKind::Channel)?;
+    Some(zumby_protocol::PollLimits {
+        options: 10,
+        question_length: 255,
+        option_length: 100,
+        anonymity: if tipo == ChatKind::Group { Optional } else { Never },
+    })
+}
+
+pub fn agenda() -> Vec<zumby_protocol::ContactCard> {
+    let personas = CHATS.iter().filter(|c| c.2 == ChatKind::Direct).map(|c| c.1);
+    let mas = ["Lucía Ferrer", "Òscar Riera", "Zoe Martín", "Bruno Sala", "Carla Pons"];
+    personas
+        .chain(mas)
+        .zip(1..)
+        .map(|(nombre, i)| zumby_protocol::ContactCard {
+            name: nombre.into(),
+            phones: vec![format!("+34 600 000 0{i:02}")],
+            ..Default::default()
+        })
+        .collect()
 }
 
 /// Quién contesta cuando escribes en un chat: el contacto o, en un grupo, los dos primeros

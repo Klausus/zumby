@@ -25,6 +25,7 @@ pub mod methods {
     pub const SEND_TEXT: &str = "send_text";
     pub const SEND_MEDIA: &str = "send_media";
     pub const MARK_READ: &str = "mark_read";
+    /// Que estás escribiendo o que lo has dejado (`SetTypingParams`).
     pub const SET_TYPING: &str = "set_typing";
     /// El usuario tiene abierto (o ha cerrado) el chat (`SetChatOpenParams`). Algunos servicios
     /// solo mandan todas las novedades de los chats abiertos (Telegram, en canales y grupos grandes).
@@ -88,6 +89,15 @@ pub mod methods {
     pub const REACT: &str = "react";
     /// Vota o quita un voto en una encuesta (`VoteParams`). El cambio llega con `message_edited`.
     pub const VOTE: &str = "vote";
+    /// Cierra una encuesta tuya (`MessageRef`): ya no se puede votar. El cambio llega con
+    /// `message_edited`.
+    pub const CLOSE_POLL: &str = "close_poll";
+    /// Envía una encuesta (`SendPollParams`). Contesta con el `ChatMessage` enviado.
+    pub const SEND_POLL: &str = "send_poll";
+    /// Envía los datos de una persona (`SendContactParams`). Contesta con el `ChatMessage` enviado.
+    pub const SEND_CONTACT: &str = "send_contact";
+    /// Los contactos de la cuenta de los que se sabe el teléfono: `Vec<ContactCard>`.
+    pub const LIST_CONTACTS: &str = "list_contacts";
     /// Pulsa un botón de un bot (`PressButtonParams`). Contesta con `PressButtonResult` cuando
     /// contesta el bot.
     pub const PRESS_BUTTON: &str = "press_button";
@@ -709,8 +719,33 @@ pub struct ChatInfo {
     /// El teclado que ha puesto un bot en el chat, si hay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard: Option<BotKeyboard>,
+    /// Se pueden enviar encuestas, y cómo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polls: Option<PollLimits>,
 }
 
+/// Cómo pueden ser las encuestas de un chat.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PollLimits {
+    /// Cuántas opciones, como mucho.
+    pub options: u32,
+    /// Letras de la pregunta y de cada opción.
+    pub question_length: u32,
+    pub option_length: u32,
+    pub anonymity: PollAnonymity,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PollAnonymity {
+    /// Todos ven quién vota qué.
+    #[default]
+    Never,
+    Always,
+    /// Lo decide quien la hace.
+    Optional,
+}
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotInfo {
     /// Sin la arroba.
@@ -898,6 +933,45 @@ pub struct VoteParams {
     pub option: u32,
     /// Votarla (si solo se puede una, en lugar de la que hubiera); si no, quitar el voto.
     pub add: bool,
+}
+
+/// Parámetros de `send_poll`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SendPollParams {
+    pub chat_id: String,
+    pub question: String,
+    pub options: Vec<String>,
+    /// Se puede elegir más de una.
+    pub multiple: bool,
+    pub anonymous: bool,
+    pub reply_to: Option<String>,
+}
+
+/// Los datos de una persona.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ContactCard {
+    pub name: String,
+    pub organization: Option<String>,
+    pub phones: Vec<String>,
+    pub emails: Vec<String>,
+}
+
+/// Parámetros de `send_contact`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SendContactParams {
+    pub chat_id: String,
+    pub contact: ContactCard,
+    pub reply_to: Option<String>,
+}
+
+/// Parámetros de `set_typing`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetTypingParams {
+    pub chat_id: String,
+    pub typing: bool,
 }
 
 /// Parámetros de `press_button`: el botón, por su sitio en `ChatMessage::buttons`, y su texto. Si

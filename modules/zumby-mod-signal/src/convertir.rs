@@ -11,7 +11,9 @@ use presage::libsignal_service::zkgroup::GroupMasterKeyBytes;
 use presage::proto::body_range::{AssociatedValue, Style};
 use presage::proto::{AttachmentPointer, BodyRange, attachment_pointer, call_message, data_message, sync_message};
 use presage::store::{ContentExt, Thread};
-use zumby_protocol::{EntityKind, FormattedText, LinkPreview, MediaFile, MessageContent, Poll, PollOption, TextEntity};
+use zumby_protocol::{
+    ContactCard, EntityKind, FormattedText, LinkPreview, MediaFile, MessageContent, Poll, PollOption, TextEntity,
+};
 
 /// Nombres conocidos, por identificador.
 pub type Nombres = HashMap<String, String>;
@@ -261,6 +263,21 @@ fn contacto(c: &data_message::Contact) -> Option<MessageContent> {
     });
     let name = nombre.or_else(|| organization.clone()).or_else(|| phones.first().or(emails.first()).cloned())?;
     Some(MessageContent::Contact { name, organization, phones, emails })
+}
+
+pub fn contacto_signal(c: &ContactCard) -> data_message::Contact {
+    use data_message::contact::{Email, Name, Phone, email, phone};
+    let (nombre, apellidos) = c.name.trim().split_once(' ').unwrap_or((c.name.trim(), ""));
+    let dato = |t: &str| Some(t.trim().to_string()).filter(|t| !t.is_empty());
+    let movil = |t: &String| Phone { value: dato(t), r#type: Some(phone::Type::Mobile as i32), label: None };
+    let correo = |t: &String| Email { value: dato(t), r#type: Some(email::Type::Home as i32), label: None };
+    data_message::Contact {
+        name: Some(Name { given_name: dato(nombre), family_name: dato(apellidos), ..Default::default() }),
+        number: c.phones.iter().map(movil).collect(),
+        email: c.emails.iter().map(correo).collect(),
+        organization: c.organization.as_deref().and_then(dato),
+        ..Default::default()
+    }
 }
 
 /// Lo que importó una versión anterior sin todos sus datos: se puede volver a importar.

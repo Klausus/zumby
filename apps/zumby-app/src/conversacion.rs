@@ -45,6 +45,10 @@ use crate::{
 const PAGINA: u32 = 50;
 /// Si pasa más que esto entre dos mensajes del mismo autor, se repite la cabecera.
 const NUEVA_CABECERA: i64 = 5 * 60;
+/// «Está escribiendo…» dura unos segundos en los demás: se repite mientras se sigue escribiendo.
+const REPETIR_TECLEO: Duration = Duration::from_secs(4);
+/// Sin teclear este rato, se ha dejado de escribir.
+const FIN_TECLEO: Duration = Duration::from_secs(5);
 /// Espera desde la última tecla antes de pasar el corrector (§5).
 const RETARDO_CORRECTOR: Duration = Duration::from_millis(400);
 /// Tiempo mínimo entre dos zumbidos enviados (§8).
@@ -217,6 +221,10 @@ pub struct Conversacion {
     pub canal: crate::canales::Canal,
     pub bot: crate::bots::Bot,
     pub compartir: crate::compartir::Compartir,
+    pub formularios: crate::formularios::Formularios,
+    /// Cuándo se avisó de que estás escribiendo (`None`: no se ha avisado, o ya se ha dejado).
+    tecleando: Cell<Option<Instant>>,
+    fin_tecleo: Timer,
 }
 
 /// Ir a un mensaje citado o a una publicación encontrada que aún no está en la lista.
@@ -299,6 +307,7 @@ impl Conversacion {
         ventana.set_grupo(chat.kind == ChatKind::Group);
         ventana.set_bot(chat.kind == ChatKind::Bot);
         ventana.set_con_estados(crate::historias::marca_de(app, cuenta, &chat.id));
+        ventana.set_con_encuestas(false);
         Self::limpiar_bot(&ventana);
         Self::limpiar_canal(&ventana, chat);
         let (pie, cifrado) = pie(&crate::nombre_cuenta(cuenta), crate::cuentas::servicio(cuenta), chat.encryption);
@@ -356,6 +365,9 @@ impl Conversacion {
             sincronizando: Cell::new(true),
             bot: Default::default(),
             compartir: Default::default(),
+            formularios: Default::default(),
+            tecleando: Cell::default(),
+            fin_tecleo: Timer::default(),
             canal: Default::default(),
             fin_destacado: Timer::default(),
         });
@@ -417,6 +429,8 @@ impl Conversacion {
         self.cerrar_borrado();
         self.cerrar_reacciones();
         self.cerrar_compartir();
+        self.cerrar_formulario();
+        self.dejar_de_escribir(app);
         self.guardar_borrador(app);
         self.cerrar_video();
         self.escribiendo.stop();
@@ -600,6 +614,7 @@ impl Conversacion {
                     "editar" => c.pedir_acciones(app, &id, Accion::Editar),
                     "eliminar" => c.pedir_acciones(app, &id, Accion::Eliminar),
                     "reenviar" => c.pedir_acciones(app, &id, Accion::Reenviar),
+                    "cerrar-encuesta" => app.nucleo.cerrar_encuesta(&c.cuenta, &c.chat, &id),
                     "copiar" => {
                         if let Ok(Some(g)) = app.nucleo.mensaje(&c.cuenta, &c.chat, &id) {
                             c.ventana.invoke_copiar_texto(g.mensaje.content.text().into());
@@ -647,6 +662,7 @@ impl Conversacion {
         });
         self.conectar_emojis();
         self.conectar_compartir(app);
+        self.conectar_formularios(app);
         v.on_mostrar_barra_formato({
             let con = con.clone();
             move |ver| con(&|_, app| app.marcar_ajuste("barra_formato", ver))
@@ -735,6 +751,7 @@ impl Conversacion {
             let con = con.clone();
             move |_| {
                 con(&|c, app| {
+                    c.he_tecleado(app);
                     let (c2, app2) = (Rc::downgrade(c), Rc::downgrade(app));
                     c.espera_corrector.start(TimerMode::SingleShot, RETARDO_CORRECTOR, move || {
                         if let (Some(c), Some(app)) = (c2.upgrade(), app2.upgrade()) {
@@ -1149,7 +1166,39 @@ impl Conversacion {
     pub fn tomar_respuesta(&self) -> Option<String> {
         let id = self.respuesta.borrow_mut().take();
         self.ventana.set_respondiendo(false);
+        // Lo siguiente es enviar: el mensaje ya dice que has dejado de escribir.
+        self.tecleando.set(None);
+        self.fin_tecleo.stop();
         id
+    }
+
+    pub fn a_quien_responde(&self) -> Option<String> {
+        self.respuesta.borrow().clone()
+    }
+
+    /// Ha cambiado el cuadro: los demás ven que estás escribiendo, si no se ha quitado en Ajustes.
+    fn he_tecleado(self: &Rc<Self>, app: &Rc<App>) {
+        let vacio = self.ventana.get_borrador().trim().is_empty();
+        if vacio || self.edicion.borrow().is_some() || self.solo_lectura() || !app.prefs().avisar_escribiendo {
+            return self.dejar_de_escribir(app);
+        }
+        if self.tecleando.get().is_none_or(|t| t.elapsed() > REPETIR_TECLEO) {
+            self.tecleando.set(Some(Instant::now()));
+            app.nucleo.escribiendo(&self.cuenta, &self.chat, true);
+        }
+        let (c, a) = (Rc::downgrade(self), Rc::downgrade(app));
+        self.fin_tecleo.start(TimerMode::SingleShot, FIN_TECLEO, move || {
+            if let (Some(c), Some(app)) = (c.upgrade(), a.upgrade()) {
+                c.dejar_de_escribir(&app);
+            }
+        });
+    }
+
+    fn dejar_de_escribir(&self, app: &App) {
+        self.fin_tecleo.stop();
+        if self.tecleando.take().is_some() {
+            app.nucleo.escribiendo(&self.cuenta, &self.chat, false);
+        }
     }
 
     /// Quién escribió el mensaje `id`, un trozo en una línea y su color, para citarlo. Si no está
@@ -1245,6 +1294,7 @@ impl Conversacion {
     /// Han llegado los datos del chat: participantes (en un grupo) o la bio del contacto.
     pub fn info_recibida(&self, info: &ChatInfo) {
         self.poner_teclado(info.keyboard.clone());
+        self.limites_de_encuesta(info.polls.clone());
         // De unos comentarios no hay más que decir.
         if self.ventana.get_comentarios() {
             return;

@@ -382,6 +382,58 @@ fn atender(
             despues.push((events::MESSAGE_REACTIONS, json!(evento)));
             Ok(json!({}))
         }
+        methods::SEND_POLL => {
+            let p: zumby_protocol::SendPollParams = parametros(params)?;
+            // Para probar un fallo.
+            if p.question == "error" {
+                return Err(RpcError::new(1000, "el servicio no la ha aceptado"));
+            }
+            let opcion = |text: String| zumby_protocol::PollOption { text, votes: Some(0), ..Default::default() };
+            let encuesta = zumby_protocol::Poll {
+                question: p.question,
+                options: p.options.into_iter().map(opcion).collect(),
+                multiple: p.multiple,
+                can_vote: true,
+                ..Default::default()
+            };
+            let mut m = mensaje_nuevo(&p.chat_id, None, MessageContent::Poll(encuesta));
+            m.reply_to = p.reply_to;
+            recordar(&m);
+            Ok(json!(m))
+        }
+        methods::SEND_CONTACT => {
+            let p: zumby_protocol::SendContactParams = parametros(params)?;
+            let c = p.contact;
+            let contenido = MessageContent::Contact {
+                name: c.name,
+                organization: c.organization,
+                phones: c.phones,
+                emails: c.emails,
+            };
+            let mut m = mensaje_nuevo(&p.chat_id, None, contenido);
+            m.reply_to = p.reply_to;
+            recordar(&m);
+            Ok(json!(m))
+        }
+        methods::LIST_CONTACTS => Ok(json!(datos::agenda())),
+        methods::CLOSE_POLL => {
+            let p: MessageRef = parametros(params)?;
+            let mut m = buscar_mensaje(&p.chat_id, &p.message_id)?;
+            let MessageContent::Poll(e) = &mut m.content else {
+                return Err(RpcError::new(1000, "no es una encuesta"));
+            };
+            (e.closed, e.can_vote) = (true, false);
+            recordar(&m);
+            let evento = MessageEditedEvent {
+                chat_id: m.chat_id,
+                message_id: m.id,
+                content: Some(m.content),
+                edit_date: None,
+                buttons: None,
+            };
+            despues.push((events::MESSAGE_EDITED, json!(evento)));
+            Ok(json!({}))
+        }
         methods::VOTE => {
             let p: zumby_protocol::VoteParams = parametros(params)?;
             let mut m = buscar_mensaje(&p.chat_id, &p.message_id)?;
@@ -607,7 +659,12 @@ fn atender(
             datos::dejar(p.chat_id);
             Ok(Value::Null)
         }
-        methods::SET_CHAT_OPEN | methods::LOGOUT | methods::MARK_READ | methods::SET_TYPING => Ok(Value::Null),
+        methods::SET_TYPING => {
+            let p: zumby_protocol::SetTypingParams = parametros(params)?;
+            eprintln!("[mod-fake] en el chat {} {}", p.chat_id, if p.typing { "escribes" } else { "ya no escribes" });
+            Ok(Value::Null)
+        }
+        methods::SET_CHAT_OPEN | methods::LOGOUT | methods::MARK_READ => Ok(Value::Null),
         methods::LIST_CHATS => {
             for p in datos::presencias() {
                 despues.push((events::PRESENCE, json!(p)));
@@ -652,7 +709,9 @@ fn atender(
         }
         methods::GET_CHAT_INFO => {
             let p: zumby_protocol::GetChatInfoParams = parametros(params)?;
-            Ok(json!(datos::info(&p.chat_id)))
+            let mut info = datos::info(&p.chat_id);
+            info.polls = datos::encuestas(&p.chat_id);
+            Ok(json!(info))
         }
         methods::DOWNLOAD_FILE => {
             let p: DownloadFileParams = parametros(params)?;

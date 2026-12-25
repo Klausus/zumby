@@ -10,6 +10,7 @@ import { EntradaTexto } from "entrada.slint";
 import { BotonReaccionar, BotonComentarios, VistasYHora, DialogoDejar } from "canales.slint";
 import { ListaEncontrado, Encontrado, BotonesMensaje, ListaComandos, TecladoBot, FilaBotones, FilaTeclas, Comando } from "bots.slint";
 import { DialogoCompartir, Destino } from "compartir.slint";
+import { FormularioEncuesta, FormularioContacto, FilaAgenda } from "formularios.slint";
 import { SelectorEmojis, FilaEmojis } from "emojis.slint";
 import { BotonVentana, Etiqueta, Avatar, BarraTitulo, MarcoVentana, Estilo, Punto, AvatarGrupo, Participante, BotonPrincipal, BotonBarra, BotonSecundario, Candado, IconoGrupo, IconoBot } from "comunes.slint";
 import { PanelLite, BarraPestanas, BarraCuentas, FilaLite, PestanaLite } from "lite.slint";
@@ -1121,6 +1122,13 @@ component FilaMensaje inherits Rectangle {
                 }
             }
 
+            if root.puede-responder && root.mensaje.propio && root.mensaje.tipo == TipoMensaje.encuesta && !root.mensaje.encuesta.cerrada: MenuItem {
+                title: "Cerrar la encuesta";
+                activated => {
+                    root.accion(root.mensaje.id, "cerrar-encuesta");
+                }
+            }
+
             if root.puede-eliminar: MenuItem {
                 title: "Eliminar…";
                 activated => {
@@ -1797,6 +1805,31 @@ export component VentanaConversacion inherits Window {
     callback elegir-destino(string);
     callback reenviar();
     callback cerrar-compartir();
+    // Hacer una encuesta o enviar un contacto (src/formularios.rs): "", "encuesta" o "contacto".
+    in property <string> formulario;
+    in property <string> error-formulario;
+    in property <bool> enviando-formulario;
+    // El servicio admite encuestas en este chat.
+    in property <bool> con-encuestas;
+    in-out property <string> pregunta-encuesta;
+    in property <[string]> opciones-encuesta;
+    in-out property <bool> encuesta-multiple;
+    in-out property <bool> encuesta-anonima;
+    in property <bool> anonimato-elegible;
+    in property <[FilaAgenda]> agenda;
+    in property <bool> hay-agenda;
+    in-out property <string> contacto-nombre;
+    in-out property <string> contacto-telefono;
+    in-out property <string> contacto-correo;
+    in-out property <string> contacto-empresa;
+    callback nueva-encuesta();
+    callback opcion-encuesta(int, string);
+    callback enviar-encuesta();
+    callback nuevo-contacto();
+    callback buscar-agenda(string);
+    callback elegir-agenda(int);
+    callback enviar-contacto();
+    callback cerrar-formulario();
     in property <bool> borrando;
     in property <string> borrado-texto;
     in property <string> borrado-nota;
@@ -2465,7 +2498,33 @@ export component VentanaConversacion inherits Window {
                                                     // Clip.
                                                     icono: "M 10.5 4.5 L 5.4 9.6 A 1.5 1.5 0 0 0 7.5 11.7 L 12.9 6.3 A 2.9 2.9 0 0 0 8.8 2.2 L 3.3 7.7 A 4.3 4.3 0 0 0 9.4 13.8 L 13.6 9.6";
                                                     clicked => {
-                                                        root.adjuntar();
+                                                        menu-adjuntar.show({ x: 0px, y: 28px });
+                                                    }
+                                                }
+
+                                                menu-adjuntar := ContextMenuArea {
+                                                    height: 0px;
+                                                    Menu {
+                                                        MenuItem {
+                                                            title: "Fotos y ficheros…";
+                                                            activated => {
+                                                                root.adjuntar();
+                                                            }
+                                                        }
+
+                                                        MenuItem {
+                                                            title: "Contacto…";
+                                                            activated => {
+                                                                root.nuevo-contacto();
+                                                            }
+                                                        }
+
+                                                        if root.con-encuestas: MenuItem {
+                                                            title: "Encuesta…";
+                                                            activated => {
+                                                                root.nueva-encuesta();
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -3187,6 +3246,47 @@ export component VentanaConversacion inherits Window {
                 }
                 cerrar => {
                     root.cerrar-compartir();
+                }
+            }
+
+            if root.formulario == "encuesta": FormularioEncuesta {
+                error: root.error-formulario;
+                enviando: root.enviando-formulario;
+                pregunta <=> root.pregunta-encuesta;
+                opciones: root.opciones-encuesta;
+                multiple <=> root.encuesta-multiple;
+                anonima <=> root.encuesta-anonima;
+                anonimato-elegible: root.anonimato-elegible;
+                opcion(i, t) => {
+                    root.opcion-encuesta(i, t);
+                }
+                enviar => {
+                    root.enviar-encuesta();
+                }
+                cerrar => {
+                    root.cerrar-formulario();
+                }
+            }
+            if root.formulario == "contacto": FormularioContacto {
+                error: root.error-formulario;
+                enviando: root.enviando-formulario;
+                agenda: root.agenda;
+                hay-agenda: root.hay-agenda;
+                nombre <=> root.contacto-nombre;
+                telefono <=> root.contacto-telefono;
+                correo <=> root.contacto-correo;
+                empresa <=> root.contacto-empresa;
+                buscar(t) => {
+                    root.buscar-agenda(t);
+                }
+                elegir(i) => {
+                    root.elegir-agenda(i);
+                }
+                enviar => {
+                    root.enviar-contacto();
+                }
+                cerrar => {
+                    root.cerrar-formulario();
                 }
             }
 

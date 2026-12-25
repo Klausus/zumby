@@ -760,7 +760,13 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - **Signal:** cada voto es un mensaje y vale el último de cada persona (`convertir::Votos`). Los del historial van en `estado.bin`. `message_format` 2.
      - **Telegram:** los votos de cada opción no se saben hasta votar; un cuestionario se contesta una vez. `message_format` 8.
      - Lo importado antes de esto no tiene las opciones, los datos ni los stickers: se completa volviendo a vincular (`convertir::incompleto`).
-     - `zumby-mod-fake --medios`: una encuesta y un contacto en el chat con Ana (385 y 386). Prueba: `--accion 385:votar:1`. **Sin probar:** votar de verdad. Falta crear encuestas y enviar contactos.
+     - `zumby-mod-fake --medios`: una encuesta y un contacto en el chat con Ana (385 y 386). Prueba: `--accion 385:votar:1`. **Sin probar:** votar de verdad.
+   - **Enviar encuestas y contactos (25/12/2026):** «Adjuntar» abre un menú: «Fotos y ficheros…», «Contacto…» y «Encuesta…» (`src/formularios.rs`, `ui/formularios.slint`). Con clic derecho en una tuya, «Cerrar la encuesta».
+     - Protocolo: `send_poll`, `close_poll`, `send_contact`, `list_contacts` y `ChatInfo.polls` (`PollLimits`: si se puede, cuántas opciones, letras y si es anónima; sin ello, «Encuesta…» no sale). En el núcleo, `Aviso::TarjetaEnviada` y `Aviso::Agenda`. Si falla, el formulario se queda como estaba.
+     - **Telegram:** no admite encuestas entre dos personas, solo en grupos y canales (con permiso; en los canales, siempre anónimas), con bots y en «Mensajes guardados». El correo, la empresa y los demás teléfonos de un contacto van en su vCard, que ahora también se lee.
+     - **Signal:** solo en los grupos, como en sus apps; nunca son anónimas. Casi ningún contacto trae el teléfono, así que casi siempre hay que escribirlo.
+     - Pruebas: `--accion formulario:encuesta|contacto` (con `-ya`, lo envía). **Sin probar con cuentas reales.**
+   - **Avisar de que escribes (25/12/2026), en Telegram:** `set_typing`, repetido cada 4 s; se quita a los 5 s sin teclear, al enviar o al cerrar. Ajustes › Privacidad y datos › «Avisar de que estás escribiendo» (sí por defecto; `avisar_escribiendo`).
    - **Falta del paso 2:** reacciones, editar y borrar, avisar de que escribes y estados.
 9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.
 

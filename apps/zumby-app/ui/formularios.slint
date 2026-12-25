@@ -1,0 +1,263 @@
+// Hacer una encuesta y enviar un contacto (src/formularios.rs).
+import { ListView, ScrollView } from "std-widgets.slint";
+import { BotonPrincipal, BotonSecundario, Casilla, Estilo } from "comunes.slint";
+import { Entrada } from "principal.slint";
+
+export struct FilaAgenda {
+    // Su sitio en la agenda entera.
+    indice: int,
+    nombre: string,
+    telefono: string,
+}
+
+component Campo inherits Rectangle {
+    in property <string> aviso;
+    in-out property <string> texto <=> entrada.texto;
+    callback editado(string);
+    callback aceptado();
+    public function enfocar() {
+        entrada.enfocar();
+    }
+    height: 30px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: entrada.enfocada ? Estilo.acento : Estilo.borde-control;
+    background: #ffffff;
+    entrada := Entrada {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        aviso: root.aviso;
+        editado(t) => {
+            root.editado(t);
+        }
+        aceptado => {
+            root.aceptado();
+        }
+    }
+}
+
+// La caja, con el título, los botones y la línea del error.
+component Formulario inherits Rectangle {
+    in property <string> titulo;
+    in property <string> error;
+    in property <bool> enviando;
+    callback enviar();
+    callback cerrar();
+    background: #1b263340;
+    TouchArea { }
+
+    FocusScope {
+        key-pressed(evento) => {
+            if (evento.text == Key.Escape) {
+                root.cerrar();
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            width: min(parent.width - 40px, 380px);
+            height: min(parent.height - 24px, caja.preferred-height);
+            background: #ffffff;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Estilo.borde-ventana;
+            drop-shadow-blur: 14px;
+            drop-shadow-offset-y: 3px;
+            drop-shadow-color: #00000040;
+            caja := VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                Text {
+                    text: root.titulo;
+                    color: Estilo.titulo;
+                    font-size: 14px;
+                    font-weight: 600;
+                    vertical-stretch: 0;
+                }
+
+                @children
+                if root.error != "": Text {
+                    text: root.error;
+                    color: #a42a25;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    vertical-stretch: 0;
+                }
+
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: 8px;
+                    alignment: end;
+                    VerticalLayout {
+                        alignment: center;
+                        BotonSecundario {
+                            texto: "Cancelar";
+                            clicked => {
+                                root.cerrar();
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        BotonPrincipal {
+                            texto: root.enviando ? "Enviando…" : "Enviar";
+                            clicked => {
+                                root.enviar();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component FormularioEncuesta inherits Formulario {
+    in-out property <string> pregunta <=> campo-pregunta.texto;
+    in property <[string]> opciones;
+    in-out property <bool> multiple;
+    in-out property <bool> anonima;
+    in property <bool> anonimato-elegible;
+    callback opcion(int, string);
+    titulo: "Nueva encuesta";
+    init => {
+        campo-pregunta.enfocar();
+    }
+    campo-pregunta := Campo {
+        aviso: "Pregunta";
+    }
+
+    ScrollView {
+        vertical-stretch: 1;
+        min-height: 90px;
+        preferred-height: min(root.opciones.length, 7) * 36px;
+        content-width: self.visible-width;
+        content-height: lista.preferred-height;
+        lista := VerticalLayout {
+            padding-right: 12px;
+            spacing: 6px;
+            alignment: start;
+            for o[i] in root.opciones: Campo {
+                aviso: "Opción " + (i + 1);
+                texto: o;
+                editado(t) => {
+                    root.opcion(i, t);
+                }
+            }
+        }
+    }
+
+    Casilla {
+        height: 18px;
+        texto: "Se puede elegir más de una";
+        marcada: root.multiple;
+        cambiada(m) => {
+            root.multiple = m;
+        }
+    }
+
+    if root.anonimato-elegible: Casilla {
+        height: 18px;
+        texto: "Voto anónimo";
+        marcada: root.anonima;
+        cambiada(m) => {
+            root.anonima = m;
+        }
+    }
+
+    if !root.anonimato-elegible: Text {
+        text: root.anonima ? "El voto es anónimo." : "Todos ven quién vota cada opción.";
+        color: Estilo.secundario;
+        font-size: 11px;
+    }
+}
+
+export component FormularioContacto inherits Formulario {
+    in property <[FilaAgenda]> agenda;
+    in property <bool> hay-agenda;
+    in-out property <string> nombre <=> campo-nombre.texto;
+    in-out property <string> telefono <=> campo-telefono.texto;
+    in-out property <string> correo <=> campo-correo.texto;
+    in-out property <string> empresa <=> campo-empresa.texto;
+    callback buscar(string);
+    callback elegir(int);
+    titulo: "Enviar un contacto";
+    if root.hay-agenda: VerticalLayout {
+        spacing: 6px;
+        Campo {
+            aviso: "Buscar en tus contactos...";
+            init => {
+                self.enfocar();
+            }
+            editado(t) => {
+                root.buscar(t);
+            }
+        }
+
+        Rectangle {
+            height: 140px;
+            border-width: 1px;
+            border-color: #e1e9f3;
+            border-radius: 4px;
+            clip: true;
+            if root.agenda.length == 0: Text {
+                text: "Ningún contacto con ese nombre.";
+                color: Estilo.secundario-2;
+                font-size: 12px;
+            }
+            ListView {
+                for f in root.agenda: Rectangle {
+                    height: 28px;
+                    background: zona.has-hover ? #eef5fd : transparent;
+                    accessible-role: list-item;
+                    accessible-label: f.nombre;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 14px;
+                        spacing: 10px;
+                        Text {
+                            text: f.nombre;
+                            color: Estilo.texto;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+
+                        Text {
+                            text: f.telefono;
+                            color: Estilo.secundario;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    zona := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.elegir(f.indice);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    campo-nombre := Campo {
+        aviso: "Nombre";
+    }
+
+    campo-telefono := Campo {
+        aviso: "Teléfono, con el prefijo del país";
+    }
+
+    campo-correo := Campo {
+        aviso: "Correo (opcional)";
+    }
+
+    campo-empresa := Campo {
+        aviso: "Empresa (opcional)";
+    }
+}

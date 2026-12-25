@@ -36,6 +36,7 @@
 //!                         `--accion descubrir:ver` abre el primero, y con `descubrir:seguir` lo
 //!                         sigue (`descubrir:ver-y-seguir`, las dos cosas); con `descubrir:publicaciones`,
 //!                         busca en las publicaciones (`descubrir:ver-publicacion`, y abre la primera); con --captura, la guarda (y la del canal, `RUTA-canal.png`)
+//!   --accion formulario:QUE  (con --abrir) «encuesta», «contacto» o, para enviarlos, «encuesta-ya» y «contacto-ya»
 //!   --accion ID:QUE       (con --abrir) «editar», «eliminar» o «citado» (ir al mensaje al que
 //!                         responde) en el mensaje ID (o «ultimo»); con --enviar, guarda
 //!                         la edición; con --borrar todos|mi, confirma el borrado; con
@@ -85,6 +86,7 @@ mod encuestas;
 mod enlaces;
 mod enviar;
 mod formato;
+mod formularios;
 mod fotograma;
 mod fuente_emojis;
 mod grabar;
@@ -648,6 +650,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             if let Some(texto) = &escribir {
                 c.ventana.set_borrador(texto.as_str().into());
+                c.ventana.invoke_texto_cambiado(texto.as_str().into());
             }
             for b in boton.iter().flat_map(|b| b.split(',')) {
                 let partes: Vec<&str> = b.splitn(3, ':').collect();
@@ -672,7 +675,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             if let Some(id) = &responder {
                 c.ventana.invoke_accion_mensaje(id.as_str().into(), "responder".into());
             }
-            if let Some((id, que)) = accion.as_deref().and_then(|a| a.split_once(':')) {
+            if let Some(que) = accion.as_deref().and_then(|a| a.strip_prefix("formulario:")) {
+                c.probar_formulario(&app, que);
+            } else if let Some((id, que)) = accion.as_deref().and_then(|a| a.split_once(':')) {
                 let ultimo = c.ventana.get_mensajes().iter().last().map(|m| m.id.to_string()).unwrap_or_default();
                 let id = if id == "ultimo" { ultimo.as_str() } else { id };
                 if id == "canal" {
@@ -1085,6 +1090,19 @@ impl App {
                 let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
                 if let Some(c) = abierta {
                     c.reenviado(self, &a, error);
+                }
+            }
+            Aviso::Agenda { cuenta, contactos } => {
+                for c in self.conversaciones.borrow().values().filter(|c| c.cuenta == cuenta) {
+                    c.agenda_recibida(&contactos);
+                }
+            }
+            Aviso::TarjetaEnviada { cuenta, chat, error } => {
+                let abierta = self.conversaciones.borrow().get(&(cuenta.clone(), chat)).cloned();
+                match (abierta, error) {
+                    (Some(c), error) => c.tarjeta_enviada(error.as_deref()),
+                    (None, Some(e)) => eprintln!("[zumby] {cuenta}: no se pudo enviar: {e}"),
+                    (None, None) => {}
                 }
             }
             Aviso::Publicaciones { turno, resultado, .. } => {
@@ -1916,6 +1934,7 @@ impl App {
                 "zumbido_grupos" => &mut p.zumbido_grupos,
                 "stickers_siempre" => &mut p.stickers_siempre,
                 "barra_formato" => &mut p.barra_formato,
+                "avisar_escribiendo" => &mut p.avisar_escribiendo,
                 "emoticonos" => &mut p.emoticonos,
                 "emoticonos_letras" => &mut p.emoticonos_letras,
                 "emoticonos_enviar" => &mut p.emoticonos_enviar,

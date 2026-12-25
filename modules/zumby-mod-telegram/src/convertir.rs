@@ -8,8 +8,8 @@
 
 use tdlib_rs::{enums, types};
 use zumby_protocol::{
-    BotButton, BotKeyboard, ButtonAction, ChatMessage, EntityKind, FormattedText, InlineResult, LinkPreview, MediaFile,
-    MessageContent, Poll, PollOption, Story, StoryContent, TextEntity,
+    BotButton, BotKeyboard, ButtonAction, ChatMessage, ContactCard, EntityKind, FormattedText, InlineResult,
+    LinkPreview, MediaFile, MessageContent, Poll, PollOption, Story, StoryContent, TextEntity,
 };
 
 /// Un mensaje de TDLib en el modelo común. `remitente` da el id y el nombre de quien lo envía.
@@ -292,17 +292,80 @@ pub fn contenido(c: &enums::MessageContent) -> MessageContent {
         C::MessagePoll(p) => MessageContent::Poll(encuesta(&p.poll)),
         C::MessageContact(c) => {
             let c = &c.contact;
-            let telefono = no_vacio(&c.phone_number).map(|t| if t.starts_with('+') { t } else { format!("+{t}") });
+            let telefono_propio = no_vacio(&c.phone_number).map(|t| telefono(&t));
+            let mas = de_vcard(&c.vcard);
+            let mut phones: Vec<String> = telefono_propio.clone().into_iter().collect();
+            for t in mas.phones {
+                if !phones.iter().any(|p| cifras(p) == cifras(&t)) {
+                    phones.push(t);
+                }
+            }
             let nombre = format!("{} {}", c.first_name, c.last_name).trim().to_string();
             MessageContent::Contact {
-                name: no_vacio(&nombre).or_else(|| telefono.clone()).unwrap_or_else(|| "Contacto".into()),
-                organization: None,
-                phones: telefono.into_iter().collect(),
-                emails: Vec::new(),
+                name: no_vacio(&nombre).or(telefono_propio).unwrap_or_else(|| "Contacto".into()),
+                organization: mas.organization,
+                phones,
+                emails: mas.emails,
             }
         }
         otro => MessageContent::Unsupported { description: descripcion(otro) },
     }
+}
+
+/// Telegram los da sin el «+».
+pub fn telefono(t: &str) -> String {
+    if t.starts_with('+') { t.into() } else { format!("+{t}") }
+}
+
+fn cifras(t: &str) -> String {
+    t.chars().filter(char::is_ascii_digit).collect()
+}
+
+pub fn contacto_tdlib(c: &ContactCard) -> types::Contact {
+    let (nombre, apellidos) = c.name.trim().split_once(' ').unwrap_or((c.name.trim(), ""));
+    let corto = |t: &str| t.trim().chars().take(64).collect::<String>();
+    // El correo, la empresa y los demás teléfonos solo caben en la vCard.
+    let mas = c.organization.is_some() || !c.emails.is_empty() || c.phones.len() > 1;
+    let vcard = Some(vcard(c)).filter(|v| mas && v.len() <= 2048).unwrap_or_default();
+    types::Contact {
+        phone_number: c.phones.first().map(|t| format!("+{}", cifras(t))).unwrap_or_default(),
+        first_name: corto(nombre),
+        last_name: corto(apellidos),
+        vcard,
+        user_id: 0,
+    }
+}
+
+fn vcard(c: &ContactCard) -> String {
+    let valor = |t: &str| t.replace('\\', "\\\\").replace(',', "\\,").replace(';', "\\;").replace(['\r', '\n'], " ");
+    let mut v = format!("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:{}\r\n", valor(&c.name));
+    let mut linea = |que: &str, t: &str| v.push_str(&format!("{que}:{}\r\n", valor(t)));
+    c.phones.iter().for_each(|t| linea("TEL;TYPE=CELL", t));
+    c.emails.iter().for_each(|t| linea("EMAIL", t));
+    c.organization.iter().for_each(|t| linea("ORG", t));
+    v + "END:VCARD"
+}
+
+/// Los teléfonos, los correos y la empresa de una vCard. La escribe otra persona: lo raro se ignora.
+fn de_vcard(texto: &str) -> ContactCard {
+    // Una línea que empieza por un espacio sigue a la anterior.
+    let entero = texto.replace("\r\n", "\n").replace("\n ", "").replace("\n\t", "");
+    let mut c = ContactCard::default();
+    for (nombre, valor) in entero.lines().filter_map(|l| l.split_once(':')) {
+        let nombre = nombre.split(';').next().unwrap_or_default().rsplit('.').next().unwrap_or_default();
+        let limpio = |t: &str| no_vacio(t.trim());
+        let sin_barras = |t: &str| t.replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\");
+        match nombre.to_ascii_uppercase().as_str() {
+            "TEL" => c.phones.extend(limpio(valor.trim_start_matches("tel:"))),
+            "EMAIL" => c.emails.extend(limpio(&sin_barras(valor))),
+            // «Empresa;Departamento».
+            "ORG" => c.organization = limpio(&sin_barras(valor.trim_end_matches(';'))).map(|o| o.replace(';', ", ")),
+            _ => {}
+        }
+    }
+    c.phones.truncate(10);
+    c.emails.truncate(10);
+    c
 }
 
 fn encuesta(p: &types::Poll) -> Poll {
@@ -746,5 +809,26 @@ mod tests {
         });
         assert!(botones(Some(&k)).is_empty());
         assert_eq!(teclado(Some(&k)).unwrap().rows, [["Sí", "No"]]);
+    }
+
+    #[test]
+    fn contactos_de_ida_y_vuelta() {
+        let c = ContactCard {
+            name: "Lucía Ferrer Mas".into(),
+            organization: Some("Taller, S; L".into()),
+            phones: vec!["+34 600 000 000".into(), "+34 911".into()],
+            emails: vec!["lucia@ejemplo.dev".into()],
+        };
+        let td = contacto_tdlib(&c);
+        assert_eq!((td.first_name.as_str(), td.last_name.as_str()), ("Lucía", "Ferrer Mas"));
+        assert_eq!(td.phone_number, "+34600000000");
+        let leido = de_vcard(&td.vcard);
+        assert_eq!((leido.phones, leido.emails), (c.phones.clone(), c.emails.clone()));
+        assert!(leido.organization.unwrap().starts_with("Taller, S"));
+        // Sin nada más, no hace falta.
+        let solo = ContactCard { name: "Ana".into(), phones: vec!["+34600".into()], ..Default::default() };
+        assert!(contacto_tdlib(&solo).vcard.is_empty());
+        let raro = de_vcard("item1.EMAIL;type=INTERNET:a@b.c\nTEL;x=y\nTEL:+1\n 23\nNOTE:x");
+        assert_eq!((raro.emails, raro.phones), (vec!["a@b.c".to_string()], vec!["+123".to_string()]));
     }
 }

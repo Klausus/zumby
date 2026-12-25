@@ -53,6 +53,8 @@ pub struct Preferencias {
     pub stickers_siempre: bool,
     /// La barra de formato del cuadro de escribir («Aa»), a la vista.
     pub barra_formato: bool,
+    /// Los demás ven que estás escribiendo.
+    pub avisar_escribiendo: bool,
     /// Emoticonos de texto (`emoticonos.rs`): ver `:)` como 🙂, también los de letras (`(L)`), y
     /// enviarlos ya como emoji.
     pub emoticonos: bool,
@@ -97,6 +99,7 @@ impl Default for Preferencias {
             render: "cpu".into(),
             stickers_siempre: false,
             barra_formato: false,
+            avisar_escribiendo: true,
             emoticonos: true,
             emoticonos_letras: false,
             emoticonos_enviar: false,

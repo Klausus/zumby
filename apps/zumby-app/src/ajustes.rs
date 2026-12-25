@@ -209,6 +209,7 @@ impl Ajustes {
             v.set_zumbidos_de(p.zumbidos_de.as_str().into());
             v.set_zumbido_abrir(p.zumbido_abrir);
             v.set_zumbido_grupos(p.zumbido_grupos);
+            v.set_avisar_escribiendo(p.avisar_escribiendo);
             v.set_avisos(p.avisos.as_str().into());
             v.set_render(p.render.as_str().into());
             v.set_stickers_siempre(p.stickers_siempre);

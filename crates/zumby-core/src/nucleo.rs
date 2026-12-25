@@ -22,12 +22,12 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use zumby_protocol::{
     Capabilities, ChatInfo, ChatKeyboardEvent, ChatKind, ChatMessage, ChatStories, ChatSummary, CheckCodeParams,
-    CheckPasswordParams, CodeNeededEvent, DownloadFileParams, DownloadFileResult, FormattedText, GetChatInfoParams,
-    GetHistoryParams, InlineQueryParams, InlineResults, LoggedInEvent, LoginParams, MarkReadParams, MediaKind,
-    MessageDeletedEvent, MessageEditedEvent, MessageStatus, Notification, PasswordNeededEvent, PresenceEvent,
-    PressButtonParams, PressButtonResult, QrCodeEvent, ReactStoryParams, ReceiptEvent, ReplyStoryParams,
-    SendInlineResultParams, SendMediaParams, SendTextParams, SetStoryOpenParams, Story, StoryRef, TypingEvent,
-    VoteParams, events, methods,
+    CheckPasswordParams, CodeNeededEvent, ContactCard, DownloadFileParams, DownloadFileResult, FormattedText,
+    GetChatInfoParams, GetHistoryParams, InlineQueryParams, InlineResults, LoggedInEvent, LoginParams, MarkReadParams,
+    MediaKind, MessageDeletedEvent, MessageEditedEvent, MessageStatus, Notification, PasswordNeededEvent,
+    PresenceEvent, PressButtonParams, PressButtonResult, QrCodeEvent, ReactStoryParams, ReceiptEvent, ReplyStoryParams,
+    SendContactParams, SendInlineResultParams, SendMediaParams, SendPollParams, SendTextParams, SetStoryOpenParams,
+    SetTypingParams, Story, StoryRef, TypingEvent, VoteParams, events, methods,
 };
 use zumby_protocol::{
     ChatRemovedEvent, CheckChatsParams, ForwardParams, FoundChat, FoundPosts, HideStoriesParams, JoinChatParams,
@@ -183,6 +183,17 @@ pub enum Aviso {
         cuenta: String,
         turno: u64,
         resultados: Result<Vec<FoundChat>, String>,
+    },
+    /// Los contactos de una cuenta ([`Nucleo::agenda`]).
+    Agenda {
+        cuenta: String,
+        contactos: Result<Vec<ContactCard>, String>,
+    },
+    /// Ha terminado [`Nucleo::enviar_encuesta`] o [`Nucleo::enviar_contacto`].
+    TarjetaEnviada {
+        cuenta: String,
+        chat: String,
+        error: Option<String>,
     },
     /// Ha terminado [`Nucleo::reenviar`]: a qué chats ha llegado y, si alguno ha fallado, por qué.
     Reenviado {
@@ -1286,6 +1297,74 @@ impl Nucleo {
             if let Err(e) = reaccionar.await {
                 // TODO(i18n): con Fluent (§9).
                 (interno.avisar)(Aviso::Fallo { cuenta, chat, error: format!("No se pudo reaccionar: {e}") });
+            }
+        });
+    }
+
+    /// Envía una encuesta. Al terminar, `Aviso::TarjetaEnviada`.
+    pub fn enviar_encuesta(&self, cuenta: &str, p: SendPollParams) {
+        self.enviar_tarjeta(cuenta, p.chat_id.clone(), methods::SEND_POLL, json!(p));
+    }
+
+    /// Envía los datos de una persona. Al terminar, `Aviso::TarjetaEnviada`.
+    pub fn enviar_contacto(&self, cuenta: &str, p: SendContactParams) {
+        self.enviar_tarjeta(cuenta, p.chat_id.clone(), methods::SEND_CONTACT, json!(p));
+    }
+
+    fn enviar_tarjeta(&self, cuenta: &str, chat: String, metodo: &'static str, params: Value) {
+        let Some(runtime) = &self.runtime else { return };
+        let (interno, cuenta) = (self.interno.clone(), cuenta.to_string());
+        runtime.spawn(async move {
+            let enviar = async {
+                let viva = interno.cuenta(&cuenta)?;
+                let valor = viva.cuenta.llamar(metodo, params).await?;
+                let mensaje: ChatMessage = serde_json::from_value(valor).map_err(ModuloError::from)?;
+                guardar_y_avisar(&interno, &cuenta, mensaje, false)
+            };
+            let error = enviar.await.err().map(|e| e.to_string());
+            (interno.avisar)(Aviso::TarjetaEnviada { cuenta, chat, error });
+        });
+    }
+
+    /// Los contactos de la cuenta de los que se sabe el teléfono: `Aviso::Agenda`.
+    pub fn agenda(&self, cuenta: &str) {
+        let Some(runtime) = &self.runtime else { return };
+        let (interno, cuenta) = (self.interno.clone(), cuenta.to_string());
+        runtime.spawn(async move {
+            let pedir = async {
+                let valor = interno.cuenta(&cuenta)?.cuenta.llamar(methods::LIST_CONTACTS, Value::Null).await?;
+                Ok::<_, NucleoError>(serde_json::from_value(valor).map_err(ModuloError::from)?)
+            };
+            let contactos = pedir.await.map_err(|e| e.to_string());
+            (interno.avisar)(Aviso::Agenda { cuenta, contactos });
+        });
+    }
+
+    /// Cierra una encuesta tuya. El cambio llega del servicio; si falla, `Aviso::Fallo`.
+    pub fn cerrar_encuesta(&self, cuenta: &str, chat: &str, id: &str) {
+        let Some(runtime) = &self.runtime else { return };
+        let (interno, cuenta, chat) = (self.interno.clone(), cuenta.to_string(), chat.to_string());
+        let params = MessageRef { chat_id: chat.clone(), message_id: id.into() };
+        runtime.spawn(async move {
+            let cerrar = async {
+                interno.cuenta(&cuenta)?.cuenta.llamar(methods::CLOSE_POLL, json!(params)).await?;
+                Ok::<_, NucleoError>(())
+            };
+            if let Err(e) = cerrar.await {
+                // TODO(i18n): con Fluent (§9).
+                (interno.avisar)(Aviso::Fallo { cuenta, chat, error: format!("No se pudo cerrar la encuesta: {e}") });
+            }
+        });
+    }
+
+    /// Avisa de que estás escribiendo, o de que lo has dejado. Si falla, no importa.
+    pub fn escribiendo(&self, cuenta: &str, chat: &str, escribe: bool) {
+        let Some(runtime) = &self.runtime else { return };
+        let (interno, cuenta) = (self.interno.clone(), cuenta.to_string());
+        let params = SetTypingParams { chat_id: chat.into(), typing: escribe };
+        runtime.spawn(async move {
+            if let Ok(viva) = interno.cuenta(&cuenta) {
+                let _ = viva.cuenta.llamar(methods::SET_TYPING, json!(params)).await;
             }
         });
     }

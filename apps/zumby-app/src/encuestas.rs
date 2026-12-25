@@ -25,6 +25,7 @@ pub fn de(p: &Poll) -> Encuesta {
         opciones: ModelRc::new(VecModel::from(opciones)),
         multiple: p.multiple,
         votable: p.can_vote,
+        cerrada: p.closed,
     }
 }
 

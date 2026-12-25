@@ -33,7 +33,7 @@ use presage::Manager;
 use presage::libsignal_service::ServiceIdExt;
 use presage::libsignal_service::configuration::SignalServers;
 use presage::libsignal_service::content::{Content, ContentBody, DataMessage, ReceiptMessage, SyncMessage};
-use presage::libsignal_service::prelude::{ProfileKey, Uuid};
+use presage::libsignal_service::prelude::{ProfileKey, Uuid, phonenumber};
 use presage::libsignal_service::protocol::{Aci, ServiceId};
 use presage::libsignal_service::sender::AttachmentSpec;
 use presage::libsignal_service::zkgroup::GroupMasterKeyBytes;
@@ -52,11 +52,11 @@ use tokio::sync::{Notify, Semaphore};
 use tokio::task::spawn_local;
 use zumby_protocol::{
     self as proto, Capabilities, ChatActivity, ChatInfo, ChatKind, ChatMemberInfo, ChatMessage, ChatRemovedEvent,
-    ChatSummary, CheckChatsParams, DownloadFileParams, DownloadFileResult, Encryption, GetChatInfoParams,
+    ChatSummary, CheckChatsParams, ContactCard, DownloadFileParams, DownloadFileResult, Encryption, GetChatInfoParams,
     GetHistoryParams, HelloParams, HelloResult, LoggedInEvent, LoginParams, MarkReadParams, MediaKind, Message,
-    MessageActions, MessageContent, MessageDeletedEvent, MessageEditedEvent, MessageStatus, Notification,
-    PROTOCOL_VERSION, QrCodeEvent, ReceiptEvent, Response, RpcError, SendMediaParams, SendTextParams, TypingEvent,
-    VoteParams, events, methods,
+    MessageActions, MessageContent, MessageDeletedEvent, MessageEditedEvent, MessageRef, MessageStatus, Notification,
+    PROTOCOL_VERSION, PollAnonymity, PollLimits, QrCodeEvent, ReceiptEvent, Response, RpcError, SendContactParams,
+    SendMediaParams, SendPollParams, SendTextParams, TypingEvent, VoteParams, events, methods,
 };
 
 type Cuenta = Manager<SqliteStore, Registered>;
@@ -331,6 +331,31 @@ async fn atender(m: &Rc<Modulo>, metodo: &str, params: Value) -> Result<Value, R
             m.votar(p).await?;
             Ok(Value::Null)
         }
+        methods::CLOSE_POLL => {
+            let p: MessageRef = parametros(params)?;
+            m.cerrar_encuesta(&p.chat_id, marca_de(&p.message_id)?).await?;
+            Ok(Value::Null)
+        }
+        methods::SEND_POLL => {
+            let p: SendPollParams = parametros(params)?;
+            let encuesta = data_message::PollCreate {
+                question: Some(p.question),
+                allow_multiple: Some(p.multiple),
+                options: p.options,
+            };
+            let d = DataMessage {
+                poll_create: Some(encuesta),
+                required_protocol_version: Some(data_message::ProtocolVersion::Polls as u32),
+                ..Default::default()
+            };
+            Ok(json!(m.enviar_datos(&p.chat_id, p.reply_to.as_deref(), d).await?))
+        }
+        methods::SEND_CONTACT => {
+            let p: SendContactParams = parametros(params)?;
+            let d = DataMessage { contact: vec![convertir::contacto_signal(&p.contact)], ..Default::default() };
+            Ok(json!(m.enviar_datos(&p.chat_id, p.reply_to.as_deref(), d).await?))
+        }
+        methods::LIST_CONTACTS => Ok(json!(m.agenda().await?)),
         methods::MARK_READ => {
             let p: MarkReadParams = parametros(params)?;
             m.marcar_leido(&p.chat_id).await?;
@@ -829,6 +854,13 @@ impl Modulo {
             member_count: Some(g.members.len() as u32),
             members,
             description: g.description.filter(|d| !d.trim().is_empty()),
+            // Las apps de Signal solo dejan hacerlas en los grupos.
+            polls: Some(PollLimits {
+                options: 10,
+                question_length: 100,
+                option_length: 100,
+                anonymity: PollAnonymity::Never,
+            }),
             ..Default::default()
         })
     }
@@ -1119,26 +1151,24 @@ impl Modulo {
     }
 
     async fn enviar_texto(&self, p: SendTextParams) -> Result<ChatMessage, RpcError> {
-        let hilo = self.hilo(&p.chat_id).await?;
+        let (body, body_ranges) = convertir::a_signal(&p.text);
+        let d = DataMessage { body: Some(body), body_ranges, ..Default::default() };
+        self.enviar_datos(&p.chat_id, p.reply_to.as_deref(), d).await
+    }
+
+    /// Envía un mensaje de los que se ven, con su cita si responde a otro.
+    async fn enviar_datos(&self, chat: &str, respuesta: Option<&str>, d: DataMessage) -> Result<ChatMessage, RpcError> {
+        let hilo = self.hilo(chat).await?;
         let yo = self.yo()?;
-        let quote = match &p.reply_to {
+        let quote = match respuesta {
             Some(id) => self.cita(&hilo, marca_de(id)?, &yo).await?,
             None => None,
         };
-        let (body, body_ranges) = convertir::a_signal(&p.text);
-        let enviado = self
-            .enviar(&hilo, |ts| DataMessage {
-                body: Some(body),
-                body_ranges,
-                quote,
-                timestamp: Some(ts),
-                ..Default::default()
-            })
-            .await?;
+        let enviado = self.enviar(&hilo, |ts| DataMessage { quote, timestamp: Some(ts), ..d }).await?;
         if let Some(e) = convertir::escrito(&enviado, &yo) {
-            self.contar(&p.chat_id, [(e.ts, e.datos.expire_timer())], e.ts);
+            self.contar(chat, [(e.ts, e.datos.expire_timer())], e.ts);
         }
-        self.convertir(&p.chat_id, &enviado, &yo).await.pop().ok_or_else(|| error("el mensaje está vacío"))
+        self.convertir(chat, &enviado, &yo).await.into_iter().next().ok_or_else(|| error("el mensaje está vacío"))
     }
 
     async fn enviar_medio(&self, p: SendMediaParams) -> Result<ChatMessage, RpcError> {
@@ -1292,6 +1322,41 @@ impl Modulo {
         })
         .await?;
         self.avisar_encuesta(&hilo, ts).await
+    }
+
+    /// Solo la cierra quien la hizo.
+    async fn cerrar_encuesta(&self, chat: &str, ts: u64) -> Result<(), RpcError> {
+        let hilo = self.hilo(chat).await?;
+        let yo = self.yo()?;
+        let c = self.almacen()?.message(&hilo, ts).await.map_err(error)?;
+        let es_mia = c
+            .as_ref()
+            .and_then(|c| convertir::escrito(c, &yo))
+            .is_some_and(|e| e.propio && e.datos.poll_create.is_some());
+        // TODO(i18n): con Fluent (§9).
+        if !es_mia {
+            return Err(error("no es una encuesta tuya"));
+        }
+        self.enviar(&hilo, |ahora| DataMessage {
+            poll_terminate: Some(data_message::PollTerminate { target_sent_timestamp: Some(ts) }),
+            required_protocol_version: Some(data_message::ProtocolVersion::Polls as u32),
+            timestamp: Some(ahora),
+            ..Default::default()
+        })
+        .await?;
+        self.avisar_encuesta(&hilo, ts).await
+    }
+
+    /// Los contactos de los que se sabe el teléfono: Signal casi nunca lo da.
+    async fn agenda(&self) -> Result<Vec<ContactCard>, RpcError> {
+        let yo = self.yo()?;
+        let contactos = self.almacen()?.contacts().await.map_err(error)?;
+        let con_telefono = contactos.flatten().filter(|c| Aci::from(c.uuid) != yo).filter_map(|c| {
+            let name = Some(c.name.trim().to_string()).filter(|n| !n.is_empty())?;
+            let telefono = c.phone_number?.format().mode(phonenumber::Mode::International).to_string();
+            Some(ContactCard { name, phones: vec![telefono], ..Default::default() })
+        });
+        Ok(con_telefono.collect())
     }
 
     /// Han cambiado los votos de una encuesta, o se ha cerrado.

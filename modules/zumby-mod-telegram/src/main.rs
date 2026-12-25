@@ -23,13 +23,14 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use zumby_protocol::{
     self as proto, BotCommand, BotInfo, BotKeyboard, Capabilities, ChatActivity, ChatInfo, ChatKeyboardEvent, ChatKind,
-    ChatMemberInfo, ChatStories, ChatSummary, CheckCodeParams, CheckPasswordParams, CodeNeededEvent,
+    ChatMemberInfo, ChatStories, ChatSummary, CheckCodeParams, CheckPasswordParams, CodeNeededEvent, ContactCard,
     DownloadFileParams, DownloadFileResult, Encryption, GetChatInfoParams, GetHistoryParams, HelloParams, HelloResult,
     InlineQueryParams, InlineResults, LoggedInEvent, LoginParams, MarkReadParams, MediaKind, Message,
     MessageDeletedEvent, MessageEditedEvent, MessageStatus, Notification, PROTOCOL_VERSION, PasswordNeededEvent,
-    PresenceEvent, PresenceStatus, PressButtonParams, PressButtonResult, QrCodeEvent, ReactStoryParams, ReceiptEvent,
-    ReplyStoryParams, Response, RpcError, SendInlineResultParams, SendMediaParams, SendTextParams, SetStoryOpenParams,
-    Story, StoryItem, StoryRef, TypingEvent, VoteParams, events, methods,
+    PollAnonymity, PollLimits, PresenceEvent, PresenceStatus, PressButtonParams, PressButtonResult, QrCodeEvent,
+    ReactStoryParams, ReceiptEvent, ReplyStoryParams, Response, RpcError, SendContactParams, SendInlineResultParams,
+    SendMediaParams, SendPollParams, SendTextParams, SetStoryOpenParams, SetTypingParams, Story, StoryItem, StoryRef,
+    TypingEvent, VoteParams, events, methods,
 };
 use zumby_protocol::{
     ChatRemovedEvent, CheckChatsParams, ForwardParams, FoundChat, FoundPost, FoundPosts, HideStoriesParams,
@@ -567,7 +568,40 @@ async fn atender_chat(m: &Arc<Modulo>, metodo: &str, params: Value, hilo: Option
             }
             Ok(Value::Null)
         }
-        methods::SET_TYPING => Ok(Value::Null),
+        methods::SET_TYPING => {
+            let p: SetTypingParams = parametros(params)?;
+            let accion = if p.typing { enums::ChatAction::Typing } else { enums::ChatAction::Cancel };
+            functions::send_chat_action(id_numerico(&p.chat_id)?, tema(hilo), Some(accion), m.cliente())
+                .await
+                .map_err(error_td)?;
+            Ok(Value::Null)
+        }
+        methods::SEND_POLL => {
+            let p: SendPollParams = parametros(params)?;
+            let texto = |t: String| types::FormattedText { text: t, entities: Vec::new() };
+            let contenido = enums::InputMessageContent::InputMessagePoll(types::InputMessagePoll {
+                question: texto(p.question),
+                options: p.options.into_iter().map(texto).collect(),
+                is_anonymous: p.anonymous,
+                r#type: enums::PollType::Regular(types::PollTypeRegular { allow_multiple_answers: p.multiple }),
+            });
+            Ok(json!(enviar(m, &p.chat_id, p.reply_to.as_deref(), hilo, contenido, ESPERA_ENVIO).await?))
+        }
+        methods::CLOSE_POLL => {
+            let p: MessageRef = parametros(params)?;
+            functions::stop_poll(id_numerico(&p.chat_id)?, id_numerico(&p.message_id)?, m.cliente())
+                .await
+                .map_err(error_td)?;
+            Ok(Value::Null)
+        }
+        methods::SEND_CONTACT => {
+            let p: SendContactParams = parametros(params)?;
+            let contenido = enums::InputMessageContent::InputMessageContact(types::InputMessageContact {
+                contact: convertir::contacto_tdlib(&p.contact),
+            });
+            Ok(json!(enviar(m, &p.chat_id, p.reply_to.as_deref(), hilo, contenido, ESPERA_ENVIO).await?))
+        }
+        methods::LIST_CONTACTS => Ok(json!(agenda(m).await?)),
         methods::SET_CHAT_OPEN => {
             let p: SetChatOpenParams = parametros(params)?;
             let chat = id_numerico(&p.chat_id)?;
@@ -1779,9 +1813,71 @@ async fn silenciar(m: &Modulo, chat: i64, silenciado: bool) -> Result<(), RpcErr
     functions::set_chat_notification_settings(chat, ajustes, m.cliente()).await.map_err(error_td)
 }
 
+/// Tus contactos de Telegram de los que se ve el teléfono.
+async fn agenda(m: &Modulo) -> Result<Vec<ContactCard>, RpcError> {
+    let enums::Users::Users(u) = functions::get_contacts(m.cliente()).await.map_err(error_td)?;
+    let mut lista = Vec::new();
+    for id in u.user_ids {
+        // TDLib ya los tiene: no pregunta al servidor.
+        let Ok(enums::User::User(u)) = functions::get_user(id, m.cliente()).await else { continue };
+        let name = format!("{} {}", u.first_name, u.last_name).trim().to_string();
+        if u.phone_number.is_empty() || name.is_empty() {
+            continue;
+        }
+        lista.push(ContactCard { name, phones: vec![convertir::telefono(&u.phone_number)], ..Default::default() });
+    }
+    Ok(lista)
+}
+
+/// Si se pueden enviar encuestas a un chat, y cómo: en los grupos y canales, con permiso; entre
+/// personas Telegram no las admite, solo con los bots y en «Mensajes guardados».
+async fn encuestas_de(m: &Modulo, c: &types::Chat) -> Option<PollLimits> {
+    use enums::ChatMemberStatus as S;
+    let por_estado = |s: &S, canal: bool| match s {
+        S::Restricted(r) => !canal && r.permissions.can_send_polls,
+        S::Member(_) => !canal && c.permissions.can_send_polls,
+        otro => puede_por_estado(otro, canal).unwrap_or(false),
+    };
+    let (puede, canal) = match &c.r#type {
+        enums::ChatType::Private(u) => {
+            let estado = m.estado();
+            let bot = estado.usuarios.get(&u.user_id).is_some_and(|u| u.1);
+            (bot || estado.yo == Some(u.user_id), false)
+        }
+        enums::ChatType::Secret(_) => (false, false),
+        enums::ChatType::BasicGroup(g) => {
+            let enums::BasicGroup::BasicGroup(b) =
+                functions::get_basic_group(g.basic_group_id, m.cliente()).await.ok()?;
+            (por_estado(&b.status, false), false)
+        }
+        enums::ChatType::Supergroup(g) => {
+            let enums::Supergroup::Supergroup(s) =
+                functions::get_supergroup(g.supergroup_id, m.cliente()).await.ok()?;
+            (por_estado(&s.status, g.is_channel), g.is_channel)
+        }
+    };
+    if !puede {
+        return None;
+    }
+    let maximo = match functions::get_option("poll_answer_count_max".into(), m.cliente()).await {
+        Ok(enums::OptionValue::Integer(n)) if n.value >= 2 => n.value as u32,
+        _ => 10,
+    };
+    Some(PollLimits {
+        options: maximo,
+        question_length: 255,
+        option_length: 100,
+        anonymity: if canal { PollAnonymity::Always } else { PollAnonymity::Optional },
+    })
+}
+
 async fn info_chat(m: &Arc<Modulo>, chat: i64) -> Result<ChatInfo, RpcError> {
     let enums::Chat::Chat(c) = functions::get_chat(chat, m.cliente()).await.map_err(error_td)?;
-    let mut info = ChatInfo { keyboard: teclado_de(m, chat, c.reply_markup_message_id).await, ..ChatInfo::default() };
+    let mut info = ChatInfo {
+        keyboard: teclado_de(m, chat, c.reply_markup_message_id).await,
+        polls: encuestas_de(m, &c).await,
+        ..ChatInfo::default()
+    };
     let miembros = match c.r#type {
         enums::ChatType::BasicGroup(g) => {
             let enums::BasicGroupFullInfo::BasicGroupFullInfo(i) =
