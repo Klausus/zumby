@@ -17,6 +17,7 @@ mod convertir;
 mod estado;
 mod ficheros;
 mod historial;
+mod historias;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -54,11 +55,12 @@ use tokio::sync::{Notify, Semaphore};
 use tokio::task::spawn_local;
 use zumby_protocol::{
     self as proto, Capabilities, ChatActivity, ChatInfo, ChatKind, ChatMemberInfo, ChatMessage, ChatRemovedEvent,
-    ChatSummary, CheckChatsParams, ContactCard, DownloadFileParams, DownloadFileResult, Encryption, GetChatInfoParams,
-    GetHistoryParams, HelloParams, HelloResult, LoggedInEvent, LoginParams, MarkReadParams, MediaKind, Message,
-    MessageActions, MessageContent, MessageDeletedEvent, MessageEditedEvent, MessageRef, MessageStatus, Notification,
-    PROTOCOL_VERSION, PollAnonymity, PollLimits, QrCodeEvent, ReceiptEvent, Response, RpcError, SendContactParams,
-    SendMediaParams, SendPollParams, SendTextParams, TypingEvent, VoteParams, events, methods,
+    ChatStories, ChatSummary, CheckChatsParams, ContactCard, DownloadFileParams, DownloadFileResult, Encryption,
+    GetChatInfoParams, GetHistoryParams, HelloParams, HelloResult, LoggedInEvent, LoginParams, MarkReadParams,
+    MediaKind, Message, MessageActions, MessageContent, MessageDeletedEvent, MessageEditedEvent, MessageRef,
+    MessageStatus, Notification, PROTOCOL_VERSION, PollAnonymity, PollLimits, QrCodeEvent, ReceiptEvent, Response,
+    RpcError, SendContactParams, SendMediaParams, SendPollParams, SendTextParams, StoryPermission, TypingEvent,
+    VoteParams, events, methods,
 };
 
 type Cuenta = Manager<SqliteStore, Registered>;
@@ -143,6 +145,8 @@ struct Modulo {
     /// Hay un mensaje temporal nuevo contando.
     caducidad: Notify,
     descargas: Descargas,
+    /// Los estados de cada chat, como los sabe el núcleo.
+    estados_dichos: RefCell<BTreeMap<String, ChatStories>>,
     /// Los votos, de uno en uno: cada uno cuenta con el anterior.
     voto: tokio::sync::Mutex<()>,
 }
@@ -255,6 +259,7 @@ fn capacidades() -> Capabilities {
         delete: true,
         typing: true,
         receipts: true,
+        statuses: true,
         stable_file_ids: true,
         // 1: la multimedia, y los ids con la parte. 2: encuestas y contactos. 3: reacciones.
         message_format: 3,
@@ -382,6 +387,24 @@ async fn atender(m: &Rc<Modulo>, metodo: &str, params: Value) -> Result<Value, R
             m.escribiendo(parametros(params)?).await?;
             Ok(Value::Null)
         }
+        methods::LIST_STORIES => Ok(json!(m.lista_estados().await?)),
+        methods::GET_STORY => Ok(json!(m.estado_entero(parametros(params)?).await?)),
+        methods::SET_STORY_OPEN => {
+            m.ver_estado(parametros(params)?).await?;
+            Ok(Value::Null)
+        }
+        methods::REACT_STORY => {
+            m.reaccionar_estado(parametros(params)?).await?;
+            Ok(Value::Null)
+        }
+        methods::REPLY_STORY => Ok(json!(m.responder_estado(parametros(params)?).await?)),
+        // TODO(i18n): con Fluent (§9).
+        methods::CAN_POST_STORY => Ok(json!(StoryPermission {
+            reason: Some("Los estados de Signal, de momento, se publican desde el móvil.".into()),
+            ..Default::default()
+        })),
+        methods::HIDE_STORIES => Err(error("los estados de alguien se ocultan desde el móvil")),
+        methods::DELETE_STORY => Err(error("tus estados se eliminan desde el móvil")),
         methods::SET_CHAT_OPEN => Ok(Value::Null),
         otro => Err(RpcError::method_not_found(otro)),
     }
@@ -456,6 +479,7 @@ async fn conectar(m: Rc<Modulo>, cuenta: Cuenta) {
     }
     m.avisar_vinculada();
     spawn_local(caducar(m.clone()));
+    spawn_local(historias::caducar_estados(m.clone()));
     if m.datos(|d| d.marcas_contactos) != MARCAS_CONTACTOS {
         spawn_local(leer_agenda(m.clone()));
     }
@@ -1402,6 +1426,9 @@ impl Modulo {
     /// Baja un fichero (`chat/marca/parte`), si no está ya, y dice dónde ha quedado.
     async fn descargar(&self, id: &str) -> Result<PathBuf, RpcError> {
         // TODO(i18n): con Fluent (§9).
+        if let Some(id) = id.strip_prefix(historias::ORIGEN) {
+            return self.bajar_estado(id).await;
+        }
         let no_valido = || RpcError::new(RpcError::INVALID_PARAMS, "fichero no válido");
         let mut trozos = id.rsplitn(3, '/');
         let (Some(parte), Some(ts), Some(chat)) = (trozos.next(), trozos.next(), trozos.next()) else {
@@ -1649,8 +1676,20 @@ impl Modulo {
                 );
                 return Ok(());
             }
+            ContentBody::StoryMessage(_) => return self.repasar_estados().await,
             ContentBody::SynchronizeMessage(s) => {
                 self.sincronizacion(s).await?;
+                if let Some(sync_message::Content::Sent(sync_message::Sent {
+                    story_message: Some(estado),
+                    timestamp: Some(ts),
+                    ..
+                })) = &s.content
+                {
+                    return self.publicado(*ts, estado).await;
+                }
+                if !s.viewed.is_empty() {
+                    return self.repasar_estados().await;
+                }
             }
             _ => {}
         }
@@ -1665,9 +1704,11 @@ impl Modulo {
                 return self.avisar_encuesta(&hilo, ts).await;
             }
             if e.datos.delete.is_some() || e.datos.admin_delete.is_some() {
+                // Puede ser de un estado.
+                self.repasar_estados().await?;
                 return self.borrado(&hilo, e.autor, e.datos).await;
             }
-            if let Some(r) = &e.datos.reaction {
+            if let Some(r) = e.datos.reaction.as_ref().filter(|_| e.datos.story_context.is_none()) {
                 let Some((ts, autor)) = convertir::reaccionado(r) else { return Ok(()) };
                 return self.avisar_reacciones(&hilo, ts, Aci::from(autor).into()).await;
             }

@@ -43,3 +43,6 @@ lto = "thin"
 strip = true
 # Si algo falla sin remedio, el proceso cae y el supervisor lo reinicia.
 panic = "abort"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread"] }

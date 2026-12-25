@@ -32,6 +32,15 @@ struct Prueba {
 
 impl Drop for Prueba {
     fn drop(&mut self) {
+        // Sin cerrar la base, el proceso de los tests se cae a veces al terminar. Para cerrarla, el
+        // hilo del test no puede ser el único (`multi_thread`): aquí está parado.
+        if let Some(almacen) = self.m.almacen.borrow().clone() {
+            let cerrar = std::thread::spawn(move || {
+                let r = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                r.block_on(async { tokio::time::timeout(Duration::from_secs(3), almacen.close()).await }).is_ok()
+            });
+            assert!(cerrar.join().unwrap_or(false) || std::thread::panicking(), "la base no se ha cerrado");
+        }
         let _ = std::fs::remove_dir_all(&self.carpeta);
     }
 }
@@ -171,7 +180,7 @@ fn dice(m: &ChatMessage) -> &str {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn lista_de_chats_e_historial() {
     let p = Prueba::nueva("lista").await;
     let ana = Thread::Contact(quien(ANA));
@@ -206,7 +215,7 @@ async fn lista_de_chats_e_historial() {
     assert_eq!(eventos[0].1["unread"], 0);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn editar_y_borrar() {
     let p = Prueba::nueva("editar").await;
     let ana = Thread::Contact(quien(ANA));
@@ -265,7 +274,7 @@ fn reaccion(a: u128, de: u64, emoji: &str, remove: bool) -> DataMessage {
     DataMessage { reaction: Some(reaccion), ..Default::default() }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn reacciones() {
     let p = Prueba::nueva("reacciones").await;
     let ana = Thread::Contact(quien(ANA));
@@ -306,7 +315,7 @@ async fn reacciones() {
     assert_eq!(p.m.sin_leer(&ana).await.unwrap().len(), 2);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn que_se_puede_hacer() {
     let p = Prueba::nueva("acciones").await;
     let ana = Thread::Contact(quien(ANA));
@@ -342,7 +351,7 @@ async fn que_se_puede_hacer() {
     assert_eq!(p.historial(&id, None, 50).await.len(), 5);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn borrado_en_el_movil_o_por_un_administrador() {
     let p = Prueba::nueva("administrador").await;
     let ana = Thread::Contact(quien(ANA));
@@ -397,13 +406,89 @@ async fn borrado_en_el_movil_o_por_un_administrador() {
     assert!(p.historial(&id_grupo(GRUPO), None, 50).await.is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn estados() {
+    use presage::proto::{StoryMessage, TextAttachment, story_message, text_attachment};
+    use presage::store::StoriesStore;
+    let p = Prueba::nueva("estados").await;
+    let de = zumby_protocol::StoryRef { chat_id: String::new(), story_id: String::new() };
+    let de = |s: &Value| zumby_protocol::StoryRef { story_id: s["id"].as_str().unwrap().into(), ..de.clone() };
+    let ahora = ahora_ms();
+    let guardar = async |autor: u128, ts: u64, message: StoryMessage| {
+        let sender = Uuid::from_u128(autor).into();
+        let s = presage::model::stories::Story { sender, timestamp: ts, message: message.clone(), viewed: false };
+        p.m.almacen().unwrap().save_story(&s).await.unwrap();
+        p.entrega(sobre(autor, YO, ts, message)).await;
+    };
+    let texto_en_color = TextAttachment {
+        text: Some("¡Vacaciones!".into()),
+        background: Some(text_attachment::Background::Color(0xFF12_3456)),
+        ..Default::default()
+    };
+    let texto_en_color = StoryMessage {
+        attachment: Some(story_message::Attachment::TextAttachment(texto_en_color)),
+        allows_replies: Some(true),
+        ..Default::default()
+    };
+    guardar(ANA, ahora - 5000, texto_en_color).await;
+    let eventos = p.eventos();
+    assert_eq!((eventos.len(), eventos[0].0.as_str()), (1, events::STORIES));
+    assert_eq!((&eventos[0].1["title"], &eventos[0].1["stories"][0]["seen"]), (&json!("Ana"), &json!(false)));
+    let s = p.m.estado_entero(de(&eventos[0].1["stories"][0])).await.unwrap();
+    let fondo = zumby_protocol::StoryContent::Text { text: "¡Vacaciones!".into(), background: Some(0x12_3456) };
+    assert_eq!((s.content, s.can_reply, s.reactions.is_empty(), s.chosen_reaction), (fondo, true, false, None));
+
+    // Los de un grupo, juntos, y sin contestar.
+    let foto = AttachmentPointer { caption: Some("la cena".into()), ..adjunto("image/jpeg") };
+    let grupo = presage::proto::GroupContextV2 { master_key: Some(GRUPO.to_vec()), ..Default::default() };
+    let en_el_grupo = StoryMessage {
+        attachment: Some(story_message::Attachment::FileAttachment(foto)),
+        group: Some(grupo),
+        allows_replies: Some(true),
+        ..Default::default()
+    };
+    guardar(ANA, ahora - 4000, en_el_grupo.clone()).await;
+    guardar(MARC, ahora - 3000, en_el_grupo).await;
+    let eventos = p.eventos();
+    let ultimo = &eventos[1].1;
+    assert_eq!((&ultimo["chat_id"], ultimo["stories"].as_array().unwrap().len()), (&json!(id_grupo(GRUPO)), 2));
+    let s = p.m.estado_entero(de(&ultimo["stories"][0])).await.unwrap();
+    assert!(matches!(&s.content, zumby_protocol::StoryContent::Photo { file } if file.id.starts_with("estado:")));
+    assert_eq!((s.caption.text.as_str(), s.can_reply), ("la cena", false));
+
+    // Los míos llegan del móvil.
+    let mio = sync_message::Sent {
+        timestamp: Some(ahora),
+        story_message: Some(StoryMessage::default()),
+        ..Default::default()
+    };
+    let content = Some(sync_message::Content::Sent(mio));
+    p.entrega(sincronizado(ahora, SyncMessage { content, ..Default::default() })).await;
+    assert_eq!(p.eventos()[0].1["is_self"], true);
+
+    // Alguien reacciona al mío: sale en su chat, no en un mensaje.
+    let contexto = data_message::StoryContext { sent_timestamp: Some(ahora), ..Default::default() };
+    let r = DataMessage { story_context: Some(contexto), ..reaccion(YO, ahora, "🔥", false) };
+    p.llega(&Thread::Contact(quien(ANA)), sobre(ANA, YO, ahora + 1, r)).await;
+    let eventos = p.eventos();
+    assert_eq!(eventos.last().unwrap().0, events::MESSAGE);
+    assert_eq!(dice(&p.historial(&id_chat(&Thread::Contact(quien(ANA))), None, 5).await[0]), "🔥");
+
+    // Ana elimina el suyo.
+    p.m.almacen().unwrap().delete_story(&Uuid::from_u128(ANA).into(), ahora - 5000).await.unwrap();
+    p.entrega(sobre(ANA, YO, ahora + 9, borra(ahora - 5000))).await;
+    let eventos = p.eventos();
+    assert_eq!((eventos.len(), eventos[0].1["stories"].as_array().unwrap().len()), (1, 0));
+    assert_eq!(p.m.lista_estados().await.unwrap().len(), 2);
+}
+
 /// Un mensaje mío en el grupo, enviado desde el móvil.
 fn desde_el_grupo(autor: u128, ts: u64) -> Content {
     let enviado = sync_message::Sent { timestamp: Some(ts), message: Some(en_grupo(ts, "mío")), ..Default::default() };
     sobre(autor, YO, ts, SyncMessage { content: Some(sync_message::Content::Sent(enviado)), ..Default::default() })
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn leidos_y_confirmaciones() {
     let p = Prueba::nueva("leidos").await;
     let ana = Thread::Contact(quien(ANA));
@@ -443,7 +528,7 @@ async fn leidos_y_confirmaciones() {
     assert_eq!((&eventos[0].1["chat_id"], &eventos[0].1["sender_name"]), (&json!(id_grupo(GRUPO)), &json!("Marc")));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn los_temporales_desaparecen() {
     let p = Prueba::nueva("temporales").await;
     let ana = Thread::Contact(quien(ANA));
@@ -470,7 +555,7 @@ async fn los_temporales_desaparecen() {
 }
 
 /// Los contactos sin número (casi todos) salen; los ocultos y quien solo se conoce de un grupo, no.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn que_contactos_salen() {
     let p = Prueba::nueva("contactos").await;
     let mut almacen = p.m.almacen().unwrap();
@@ -501,7 +586,7 @@ fn adjunto(tipo: &str) -> AttachmentPointer {
     AttachmentPointer { content_type: Some(tipo.into()), ..Default::default() }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn fotos_y_sus_ficheros() {
     let p = Prueba::nueva("fotos").await;
     let ana = Thread::Contact(quien(ANA));
@@ -545,7 +630,7 @@ async fn fotos_y_sus_ficheros() {
     assert!(p.m.descargar(&file.id).await.is_err());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn el_movil_vuelve_a_subir_un_fichero() {
     use sync_message::attachment_backfill_response::{AttachmentData, AttachmentDataList, Data, attachment_data};
     let p = Prueba::nueva("resubir").await;
@@ -579,7 +664,7 @@ async fn el_movil_vuelve_a_subir_un_fichero() {
     assert_eq!(chat_de(&ConversationIdentifier { identifier: Some(conversacion(&grupo)) }), Some(id_grupo(GRUPO)));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn encuestas_y_contactos() {
     let p = Prueba::nueva("encuestas").await;
     let grupo = Thread::Group(GRUPO);
@@ -644,7 +729,7 @@ async fn encuestas_y_contactos() {
     assert_eq!((name.as_str(), phones[0].as_str()), ("Lucía Ferrer", "+34600000000"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn contactos_para_enviar() {
     let p = Prueba::nueva("agenda").await;
     let mut agenda = p.m.agenda().await.unwrap();
@@ -670,7 +755,7 @@ async fn contactos_para_enviar() {
     assert!(p.m.cerrar_encuesta(&id_chat(&ana), T).await.unwrap_err().message.contains("tuya"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn encuesta_del_historial() {
     let p = Prueba::nueva("encuesta-historial").await;
     let ana = Thread::Contact(quien(ANA));
@@ -796,7 +881,7 @@ fn cifrar(copia: Vec<u8>, clave: [u8; 32]) -> Vec<u8> {
     [&iv[..], &v, &suma].concat()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn historial_del_movil() {
     let p = Prueba::nueva("historial").await;
     let ana = id_chat(&Thread::Contact(quien(ANA)));
@@ -871,7 +956,7 @@ async fn historial_del_movil() {
     assert_eq!(p.m.datos(|d| d.caducan.len()), 1);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn paginas_de_un_chat_largo() {
     let p = Prueba::nueva("largo").await;
     let ana = id_chat(&Thread::Contact(quien(ANA)));
@@ -896,7 +981,7 @@ async fn paginas_de_un_chat_largo() {
 }
 
 /// Una copia sin cifrar: `ZUMBY_COPIA_PRUEBA=fichero.binproto … test copia_de_verdad -- --nocapture`.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn copia_de_verdad() {
     let Ok(fichero) = std::env::var("ZUMBY_COPIA_PRUEBA") else { return };
     let p = Prueba::nueva("copia").await;

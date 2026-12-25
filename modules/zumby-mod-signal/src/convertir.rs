@@ -132,7 +132,7 @@ pub fn sitio(d: &DataMessage, parte: &str) -> Option<usize> {
     adjuntos(d).position(|(i, _)| i == n)
 }
 
-fn fichero(origen: &str, parte: &str, a: &AttachmentPointer) -> MediaFile {
+pub fn fichero(origen: &str, parte: &str, a: &AttachmentPointer) -> MediaFile {
     let dato = |t: &Option<String>| t.clone().filter(|t| !t.is_empty());
     // Del nombre, solo el nombre: lo escribe quien envía.
     let nombre = dato(&a.file_name).and_then(|n| n.rsplit(['/', '\\']).next().map(String::from));
@@ -152,6 +152,13 @@ fn fichero(origen: &str, parte: &str, a: &AttachmentPointer) -> MediaFile {
 /// principio de los ids de sus ficheros.
 pub fn contenidos(d: &DataMessage, nombres: &Nombres, origen: &str) -> Vec<MessageContent> {
     let aviso = |description: String| vec![MessageContent::Unsupported { description }];
+    // Una reacción a un estado tuyo sale en el chat, como en las apps de Signal.
+    if let (Some(r), Some(_), None) = (&d.reaction, &d.story_context, &d.group_v2)
+        && !r.remove()
+        && !r.emoji().is_empty()
+    {
+        return vec![MessageContent::Text { text: FormattedText::plain(r.emoji()), preview: None }];
+    }
     if d.reaction.is_some()
         || d.delete.is_some()
         || d.admin_delete.is_some()
@@ -432,7 +439,7 @@ pub fn aci_mencion(r: &BodyRange) -> Option<Uuid> {
 
 /// El texto con su formato. Las menciones llegan como un hueco: se cambian por `@Nombre`, y lo que
 /// va detrás se corre.
-fn texto(cuerpo: &str, rangos: &[BodyRange], nombres: &Nombres) -> FormattedText {
+pub fn texto(cuerpo: &str, rangos: &[BodyRange], nombres: &Nombres) -> FormattedText {
     let original: Vec<u16> = cuerpo.encode_utf16().collect();
     let total = original.len();
     let mut menciones: Vec<(usize, Vec<u16>)> = rangos

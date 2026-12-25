@@ -775,7 +775,11 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - **Parche de presage:** los borrados los aplica el módulo (presage no miraba quién borraba ni las ediciones), las ediciones en grupos llevan su grupo y «escribiendo…» no se guarda para quien esté desconectado.
      - Las reacciones de antes de esta versión solo están en la copia del móvil: vuelven al vincular otra vez, junto con las encuestas, los contactos y los stickers antiguos.
      - Tests sin red. **Sin probar con la cuenta real** (se puede en «Notas personales» y «Grupo de pruebas»).
-   - **Falta del paso 2:** estados.
+   - **Estados de Signal (25/12/2026):** `src/historias.rs`. Se ven los de tus contactos, los de los grupos (juntos, en el del grupo) y los tuyos; se reacciona y se contesta a los de contactos que lo permiten, y va al chat con esa persona, como en sus apps (una reacción no se puede quitar). Lo que contestan a los tuyos sale en su chat.
+     - Se marcan como vistos solo al enseñarlos; quien lo publicó lo sabe si tienes activadas las confirmaciones de los estados en el móvil. Los ficheros van a `modulo/estados/` y se borran con ellos, a las 24 horas.
+     - Si en el móvil están desactivados, no llegan.
+     - **Desde Zumby no se pueden** publicar, ocultar ni eliminar: se dice que se hace en el móvil.
+   - **Con esto, el paso 2 está hecho.** Falta probar con la cuenta real lo que envía.
 9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.
 
 **Siguiente tarea (17/12/2026):** las fases 1 y 2 están hechas y probadas con una cuenta real de Telegram, y la multimedia se ha adelantado (ver la fase 2: recibir, y desde el 17/12/2026 también enviar y grabar notas de voz, pendiente de probar con Telegram y el micrófono real). La fase 3 (interfaz estilo MSN) está hecha y probada. La fase 4 (WhatsApp) espera a tener un número secundario. Lo siguiente lo decide el propietario: la fase 5 (contenido), lo pendiente de la multimedia o la presencia. La UI se sigue desarrollando contra `zumby-mod-fake`.

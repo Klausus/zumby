@@ -17,7 +17,7 @@ const MAX_EDICIONES: usize = 10;
 /// Con más participantes no se avisa de que escribes: va a cada uno por separado.
 const MAX_AVISO: usize = 30;
 /// Las seis de las apps de Signal y algunas más: se puede reaccionar con cualquier emoji.
-const REACCIONES: [&str; 12] = ["❤️", "👍", "👎", "😂", "😮", "😢", "🙏", "🔥", "🎉", "👏", "😍", "🤔"];
+pub(super) const REACCIONES: [&str; 12] = ["❤️", "👍", "👎", "😂", "😮", "😢", "🙏", "🔥", "🎉", "👏", "😍", "🤔"];
 
 /// Un mensaje guardado y sus ediciones.
 struct Versiones {
@@ -90,10 +90,12 @@ impl Modulo {
         let propio = v.autor == self.yo()?;
         let notas = chat == self.yo()?.service_id_string();
         let reciente = ahora_ms().saturating_sub(ts) < PLAZO;
-        let con_texto = matches!(
-            contenido,
-            C::Text { .. } | C::Photo { .. } | C::Video { .. } | C::Audio { .. } | C::Document { .. }
-        );
+        // Un emoji que contesta a un estado no es un texto.
+        let con_texto = v.original.reaction.is_none()
+            && matches!(
+                contenido,
+                C::Text { .. } | C::Photo { .. } | C::Video { .. } | C::Audio { .. } | C::Document { .. }
+            );
         Ok(MessageActions {
             // El texto de un álbum va en el primero.
             can_edit: propio && parte == 0 && con_texto && (notas || (reciente && v.ediciones.len() < MAX_EDICIONES)),
@@ -158,6 +160,7 @@ impl Modulo {
             body_ranges,
             attachments: v.original.attachments,
             quote: v.original.quote,
+            story_context: v.original.story_context,
             expire_timer: v.original.expire_timer,
             expire_timer_version: v.original.expire_timer_version,
             ..Default::default()
