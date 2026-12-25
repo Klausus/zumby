@@ -29,7 +29,7 @@ use zumby_protocol::{
     MessageDeletedEvent, MessageEditedEvent, MessageStatus, Notification, PROTOCOL_VERSION, PasswordNeededEvent,
     PresenceEvent, PresenceStatus, PressButtonParams, PressButtonResult, QrCodeEvent, ReactStoryParams, ReceiptEvent,
     ReplyStoryParams, Response, RpcError, SendInlineResultParams, SendMediaParams, SendTextParams, SetStoryOpenParams,
-    Story, StoryItem, StoryRef, TypingEvent, events, methods,
+    Story, StoryItem, StoryRef, TypingEvent, VoteParams, events, methods,
 };
 use zumby_protocol::{
     ChatRemovedEvent, CheckChatsParams, ForwardParams, FoundChat, FoundPost, FoundPosts, HideStoriesParams,
@@ -508,6 +508,28 @@ async fn atender_chat(m: &Arc<Modulo>, metodo: &str, params: Value, hilo: Option
             .map_err(error_td)?;
             Ok(json!({}))
         }
+        methods::VOTE => {
+            let p: VoteParams = parametros(params)?;
+            let (chat, id) = (id_numerico(&p.chat_id)?, id_numerico(&p.message_id)?);
+            let enums::Message::Message(mensaje) =
+                functions::get_message(chat, id, m.cliente()).await.map_err(error_td)?;
+            let enums::MessageContent::MessagePoll(e) = &mensaje.content else {
+                return Err(RpcError::new(1000, "este mensaje no es una encuesta"));
+            };
+            let varias = matches!(&e.poll.r#type, enums::PollType::Regular(r) if r.allow_multiple_answers);
+            let opcion = p.option as i32;
+            // Lo que ya estaba votado (o votándose) sigue, si se pueden varias.
+            let mut elegidas: Vec<i32> = (0..)
+                .zip(&e.poll.options)
+                .filter(|(i, o)| varias && *i != opcion && (o.is_chosen || o.is_being_chosen))
+                .map(|(i, _)| i)
+                .collect();
+            if p.add {
+                elegidas.push(opcion);
+            }
+            functions::set_poll_answer(chat, id, elegidas, m.cliente()).await.map_err(error_td)?;
+            Ok(json!({}))
+        }
         methods::INLINE_QUERY => {
             let p: InlineQueryParams = parametros(params)?;
             Ok(json!(buscar_con_bot(m, &p).await?))
@@ -681,7 +703,7 @@ fn capacidades() -> Capabilities {
         bots: true,
         channels: true,
         statuses: true,
-        message_format: 7,
+        message_format: 8,
     }
 }
 

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+use presage::libsignal_service::prelude::Uuid;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -23,6 +24,16 @@ pub struct Datos {
     pub historial: Option<[u8; 32]>,
     /// Con qué versión de las marcas de los contactos se leyeron ([`crate::MARCAS_CONTACTOS`]).
     pub marcas_contactos: u32,
+    /// Los votos de las encuestas del historial (los demás son mensajes de la base), por
+    /// `convertir::origen`.
+    pub encuestas: BTreeMap<String, Encuesta>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Encuesta {
+    pub cerrada: bool,
+    /// Quién, cuántas veces ha votado y las opciones de la última.
+    pub votos: Vec<(Uuid, u32, Vec<u32>)>,
 }
 
 /// Un mensaje temporal que ya está contando.

@@ -1,0 +1,248 @@
+import { Estilo } from "comunes.slint";
+
+// Las tarjetas de una encuesta y de un contacto (src/encuestas.rs).
+
+export struct OpcionEncuesta {
+    texto: string,
+    // Vacío: no se sabe (hasta que votas).
+    votos: string,
+    // Parte de los que han votado, de 0 a 1.
+    parte: float,
+    elegida: bool,
+    // La respuesta buena de un cuestionario.
+    correcta: bool,
+}
+
+export struct Encuesta {
+    pregunta: string,
+    // «Encuesta · elige una · 5 personas han votado».
+    detalle: string,
+    opciones: [OpcionEncuesta],
+    multiple: bool,
+    votable: bool,
+}
+
+export struct Contacto {
+    iniciales: string,
+    nombre: string,
+    empresa: string,
+    // Teléfonos y correos.
+    datos: [string],
+}
+
+component Opcion inherits Rectangle {
+    in property <OpcionEncuesta> dato;
+    in property <bool> multiple;
+    in property <bool> votable;
+    callback clicked();
+    border-radius: 4px;
+    background: zona.has-hover && root.votable ? #e3eefb : transparent;
+    accessible-role: checkbox;
+    accessible-label: root.dato.votos == "" ? root.dato.texto : root.dato.texto + ", " + root.dato.votos;
+    accessible-checkable: true;
+    accessible-checked: root.dato.elegida;
+    accessible-action-default => {
+        root.clicked();
+    }
+    HorizontalLayout {
+        padding: 5px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: start;
+            marca := Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: root.multiple ? 3px : 8px;
+                border-width: 1.5px;
+                border-color: root.dato.correcta ? #2f9e44 : root.dato.elegida ? #1f6fd1 : #9aa6b3;
+                background: root.dato.elegida ? (root.dato.correcta ? #2f9e44 : #1f6fd1) : #ffffff;
+                if root.dato.elegida || root.dato.correcta: Path {
+                    width: 10px;
+                    height: 10px;
+                    x: 3px;
+                    y: 3px;
+                    viewbox-width: 10;
+                    viewbox-height: 10;
+                    commands: "M 1.5 5.2 L 4 7.7 L 8.5 2.5";
+                    stroke: root.dato.elegida ? #ffffff : #2f9e44;
+                    stroke-width: 1.6px;
+                    fill: transparent;
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.dato.texto;
+                    color: #1c2b3a;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+
+                Text {
+                    text: root.dato.votos;
+                    color: Estilo.secundario;
+                    horizontal-stretch: 0;
+                }
+            }
+
+            if root.dato.votos != "": Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: #dbe6f3;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * root.dato.parte;
+                    height: parent.height;
+                    border-radius: 2px;
+                    background: root.dato.correcta ? #2f9e44 : root.dato.elegida ? #1f6fd1 : #8fb4de;
+                }
+            }
+        }
+    }
+
+    zona := TouchArea {
+        enabled: root.votable;
+        mouse-cursor: root.votable ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component TarjetaEncuesta inherits Rectangle {
+    in property <Encuesta> encuesta;
+    // (el sitio de la opción, votarla o quitar el voto).
+    callback votar(int, bool);
+    width: 340px;
+    border-radius: 8px;
+    background: #f6f9fd;
+    border-color: #c9d8ec;
+    border-width: 1px;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 3px;
+        Text {
+            text: root.encuesta.pregunta;
+            color: #16406f;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+
+        Text {
+            text: root.encuesta.detalle;
+            color: Estilo.secundario;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        for o[i] in root.encuesta.opciones: Opcion {
+            dato: o;
+            multiple: root.encuesta.multiple;
+            votable: root.encuesta.votable;
+            clicked => {
+                if (root.encuesta.votable) {
+                    root.votar(i, !o.elegida);
+                }
+            }
+        }
+    }
+}
+
+component Dato inherits Rectangle {
+    in property <string> texto;
+    callback clicked();
+    height: 24px;
+    border-radius: 4px;
+    background: zona.has-hover ? #e3eefb : transparent;
+    accessible-role: button;
+    accessible-label: "Copiar " + root.texto;
+    accessible-action-default => {
+        root.clicked();
+    }
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+        spacing: 8px;
+        Text {
+            text: root.texto;
+            color: #1f6fd1;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+
+        Text {
+            text: "Copiar";
+            color: Estilo.secundario;
+            font-size: 11px;
+            vertical-alignment: center;
+            visible: zona.has-hover;
+        }
+    }
+
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component TarjetaContacto inherits Rectangle {
+    in property <Contacto> contacto;
+    callback copiar(string);
+    width: 300px;
+    border-radius: 8px;
+    background: #f6f9fd;
+    border-color: #c9d8ec;
+    border-width: 1px;
+    VerticalLayout {
+        padding: 8px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 10px;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 6px;
+                background: #d6e4f5;
+                Text {
+                    text: root.contacto.iniciales;
+                    color: #1d4f91;
+                    font-size: 16px;
+                    font-weight: 600;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.contacto.nombre;
+                    color: #16406f;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+
+                if root.contacto.empresa != "": Text {
+                    text: root.contacto.empresa;
+                    color: Estilo.secundario;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+        }
+
+        for d in root.contacto.datos: Dato {
+            texto: d;
+            clicked => {
+                root.copiar(d);
+            }
+        }
+    }
+}

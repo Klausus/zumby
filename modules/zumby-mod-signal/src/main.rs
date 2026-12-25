@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use convertir::{Nombres, id_chat, id_grupo};
+use convertir::{Nombres, Votos, id_chat, id_grupo};
 use estado::{Caduca, Estado};
 use futures::channel::oneshot;
 use futures::{StreamExt, future};
@@ -56,7 +56,7 @@ use zumby_protocol::{
     GetHistoryParams, HelloParams, HelloResult, LoggedInEvent, LoginParams, MarkReadParams, MediaKind, Message,
     MessageActions, MessageContent, MessageDeletedEvent, MessageEditedEvent, MessageStatus, Notification,
     PROTOCOL_VERSION, QrCodeEvent, ReceiptEvent, Response, RpcError, SendMediaParams, SendTextParams, TypingEvent,
-    events, methods,
+    VoteParams, events, methods,
 };
 
 type Cuenta = Manager<SqliteStore, Registered>;
@@ -143,6 +143,8 @@ struct Modulo {
     /// Hay un mensaje temporal nuevo contando.
     caducidad: Notify,
     descargas: Descargas,
+    /// Los votos, de uno en uno: cada uno cuenta con el anterior.
+    voto: tokio::sync::Mutex<()>,
 }
 
 struct Descargas {
@@ -251,8 +253,8 @@ fn capacidades() -> Capabilities {
         typing: true,
         receipts: true,
         stable_file_ids: true,
-        // 1: la multimedia, y los ids con la parte.
-        message_format: 1,
+        // 1: la multimedia, y los ids con la parte. 2: encuestas y contactos.
+        message_format: 2,
         ..Default::default()
     }
 }
@@ -323,6 +325,11 @@ async fn atender(m: &Rc<Modulo>, metodo: &str, params: Value) -> Result<Value, R
         methods::DOWNLOAD_FILE => {
             let p: DownloadFileParams = parametros(params)?;
             Ok(json!(DownloadFileResult { path: m.descargar(&p.file_id).await?.display().to_string() }))
+        }
+        methods::VOTE => {
+            let p: VoteParams = parametros(params)?;
+            m.votar(p).await?;
+            Ok(Value::Null)
         }
         methods::MARK_READ => {
             let p: MarkReadParams = parametros(params)?;
@@ -895,6 +902,21 @@ impl Modulo {
                 *estado = (*estado).max(*r);
             }
         }
+        let encuestas = v.iter().filter(|m| matches!(m.content, MessageContent::Poll(_)));
+        if let Some(primera) = encuestas.filter_map(|m| Some(convertir::marca_y_parte(&m.id)?.0)).min() {
+            // Se puede votar mucho después.
+            let votos = self.votos(hilo, primera).await?;
+            for m in &mut v {
+                let (Some((ts, _)), Some(autor)) =
+                    (convertir::marca_y_parte(&m.id), ServiceId::parse_from_service_id_string(&m.sender_id))
+                else {
+                    continue;
+                };
+                if let MessageContent::Poll(p) = &mut m.content {
+                    votos.poner(p, (ts, autor.raw_uuid()), &yo.into());
+                }
+            }
+        }
         v.reverse();
         Ok(v)
     }
@@ -906,6 +928,7 @@ impl Modulo {
         let mut lector = historial::Lector::nuevo(copia, yo).await?;
         let ahora = ahora_ms();
         let (mut cuantos, mut leidos, mut caducan) = (0, HashMap::<String, u64>::new(), Vec::new());
+        let mut encuestas = Vec::new();
         // Si se corta a medias, lo guardado se queda.
         let resultado = loop {
             let i = match lector.siguiente().await {
@@ -919,11 +942,18 @@ impl Modulo {
             let chat = id_chat(&i.hilo);
             // Lo que ya ha llegado por el camino normal no se toca.
             let ya = almacen.message(&i.hilo, i.ts).await.map_err(|e| e.to_string())?;
-            if ya.is_none_or(|c| matches!(c.body, ContentBody::ReceiptMessage(_))) {
+            let falta = ya.is_none_or(|c| {
+                matches!(c.body, ContentBody::ReceiptMessage(_))
+                    || convertir::escrito(&c, &yo).is_some_and(|e| convertir::incompleto(e.datos))
+            });
+            if falta {
                 for c in i.contenidos.into_iter().chain(i.confirmado) {
                     almacen.save_message(&i.hilo, c).await.map_err(|e| e.to_string())?;
                 }
                 cuantos += 1;
+                if let Some(e) = i.encuesta {
+                    encuestas.push((convertir::origen(&chat, i.ts), e));
+                }
             }
             if let Some(cuando) = i.caduca {
                 caducan.push(Caduca { chat: chat.clone(), mensaje: i.ts, cuando });
@@ -939,6 +969,7 @@ impl Modulo {
                 *marca = (*marca).max(ts);
             }
             d.caducan.extend(caducan);
+            d.encuestas.extend(encuestas);
         });
         self.caducidad.notify_one();
         resultado.map(|()| cuantos)
@@ -1057,6 +1088,11 @@ impl Modulo {
             eprintln!("[mod-signal] no se pudieron quitar mensajes caducados: {}", e.message);
         }
         ficheros::borrar(&self.ficheros(), chat, marcas);
+        self.cambiar(|d| {
+            for ts in marcas {
+                d.encuestas.remove(&convertir::origen(chat, *ts));
+            }
+        });
         let message_ids = marcas.iter().flat_map(|ts| convertir::ids_posibles(*ts)).collect();
         self.salida
             .evento(events::MESSAGE_DELETED, MessageDeletedEvent { chat_id: chat.into(), message_ids, gone: true });
@@ -1187,6 +1223,97 @@ impl Modulo {
             _ => {}
         }
         Ok(m)
+    }
+
+    // ───────────────────────────── Encuestas ─────────────────────────────
+
+    /// Los votos de las encuestas de un chat desde `desde`.
+    async fn votos(&self, hilo: &Thread, desde: u64) -> Result<Votos, RpcError> {
+        let yo = self.yo()?;
+        let guardados: Vec<Content> = self.almacen()?.messages(hilo, desde..).await.map_err(error)?.flatten().collect();
+        let mut votos = Votos::leer(&guardados, &yo);
+        // Los del historial.
+        let chat = id_chat(hilo);
+        for e in guardados.iter().filter_map(|c| convertir::escrito(c, &yo)) {
+            if e.datos.poll_create.is_none() {
+                continue;
+            }
+            let encuesta = (e.ts, e.autor.raw_uuid());
+            let Some(antes) = self.datos(|d| d.encuestas.get(&convertir::origen(&chat, e.ts)).cloned()) else {
+                continue;
+            };
+            if antes.cerrada {
+                votos.cerrar(encuesta);
+            }
+            for (quien, vez, opciones) in antes.votos {
+                // Los que han llegado después mandan.
+                if votos.de(encuesta, &quien).0 < vez {
+                    votos.apuntar(encuesta, quien, vez, opciones);
+                }
+            }
+        }
+        Ok(votos)
+    }
+
+    async fn votar(&self, p: VoteParams) -> Result<(), RpcError> {
+        // TODO(i18n): con Fluent (§9).
+        let _turno = self.voto.lock().await;
+        let hilo = self.hilo(&p.chat_id).await?;
+        let yo = self.yo()?;
+        let ts = marca_de(&p.message_id)?;
+        let c = self.almacen()?.message(&hilo, ts).await.map_err(error)?;
+        let e = c.as_ref().and_then(|c| convertir::escrito(c, &yo)).ok_or_else(|| error("el mensaje ya no está"))?;
+        let encuesta = e.datos.poll_create.as_ref().ok_or_else(|| error("este mensaje no es una encuesta"))?;
+        if p.option as usize >= encuesta.options.len() {
+            return Err(error("no existe esa opción"));
+        }
+        let autor = e.autor.raw_uuid();
+        let votos = self.votos(&hilo, ts).await?;
+        if votos.cerrada((ts, autor)) {
+            return Err(error("la encuesta está cerrada"));
+        }
+        let (veces, mut option_indexes) = votos.de((ts, autor), &yo.into());
+        option_indexes.retain(|o| encuesta.allow_multiple() && *o != p.option);
+        if p.add {
+            option_indexes.push(p.option);
+            option_indexes.sort_unstable();
+        }
+        let poll_vote = data_message::PollVote {
+            target_author_aci_binary: Some(autor.as_bytes().to_vec()),
+            target_sent_timestamp: Some(ts),
+            option_indexes,
+            vote_count: Some(veces + 1),
+        };
+        self.enviar(&hilo, |ahora| DataMessage {
+            poll_vote: Some(poll_vote),
+            required_protocol_version: Some(data_message::ProtocolVersion::Polls as u32),
+            timestamp: Some(ahora),
+            ..Default::default()
+        })
+        .await?;
+        self.avisar_encuesta(&hilo, ts).await
+    }
+
+    /// Han cambiado los votos de una encuesta, o se ha cerrado.
+    async fn avisar_encuesta(&self, hilo: &Thread, ts: u64) -> Result<(), RpcError> {
+        let yo = self.yo()?;
+        let Some(c) = self.almacen()?.message(hilo, ts).await.map_err(error)? else { return Ok(()) };
+        let Some(e) = convertir::escrito(&c, &yo) else { return Ok(()) };
+        let contenido = convertir::contenidos(e.datos, &Nombres::new(), "").into_iter().next();
+        let Some(MessageContent::Poll(mut p)) = contenido else { return Ok(()) };
+        self.votos(hilo, ts).await?.poner(&mut p, (ts, e.autor.raw_uuid()), &yo.into());
+        // Sin fecha de edición: no sale como «editado».
+        self.salida.evento(
+            events::MESSAGE_EDITED,
+            MessageEditedEvent {
+                chat_id: id_chat(hilo),
+                message_id: convertir::id_mensaje(ts, 0),
+                content: Some(MessageContent::Poll(p)),
+                edit_date: None,
+                buttons: None,
+            },
+        );
+        Ok(())
     }
 
     // ───────────────────────────── Ficheros ─────────────────────────────
@@ -1354,13 +1481,15 @@ impl Modulo {
         let Some(c) = self.almacen()?.message(hilo, ts).await.map_err(error)? else { return Ok(None) };
         let Some(e) = convertir::escrito(&c, yo) else { return Ok(None) };
         let autor = e.autor.raw_uuid();
+        let encuesta = e.datos.poll_create.as_ref();
+        let tipo = if encuesta.is_some() { data_message::quote::Type::Poll } else { data_message::quote::Type::Normal };
         Ok(Some(data_message::Quote {
             id: Some(ts),
             author_aci: Some(autor.to_string()),
             author_aci_binary: Some(autor.as_bytes().to_vec()),
-            text: Some(e.datos.body().to_string()),
+            text: Some(encuesta.map_or(e.datos.body(), |p| p.question()).to_string()),
             body_ranges: e.datos.body_ranges.clone(),
-            r#type: Some(data_message::quote::Type::Normal as i32),
+            r#type: Some(tipo as i32),
             ..Default::default()
         }))
     }
@@ -1453,6 +1582,10 @@ impl Modulo {
         if let Some(e) = convertir::escrito(&c, &yo) {
             if let Some(ts) = e.edita {
                 return self.edicion(&hilo, &e, ts, &yo).await;
+            }
+            let encuesta = e.datos.poll_vote.as_ref().and_then(convertir::votada).map(|v| v.0);
+            if let Some(ts) = encuesta.or_else(|| convertir::cierra(e.datos)) {
+                return self.avisar_encuesta(&hilo, ts).await;
             }
             if let Some(ts) = e.datos.delete.as_ref().and_then(|b| b.target_sent_timestamp) {
                 // presage ya lo ha quitado: no se sabe cuántas fotos llevaba.

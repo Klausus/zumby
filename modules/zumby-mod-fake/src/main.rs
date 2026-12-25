@@ -382,6 +382,33 @@ fn atender(
             despues.push((events::MESSAGE_REACTIONS, json!(evento)));
             Ok(json!({}))
         }
+        methods::VOTE => {
+            let p: zumby_protocol::VoteParams = parametros(params)?;
+            let mut m = buscar_mensaje(&p.chat_id, &p.message_id)?;
+            let MessageContent::Poll(e) = &mut m.content else {
+                return Err(RpcError::new(1000, "no es una encuesta"));
+            };
+            let votaba = e.options.iter().any(|o| o.chosen);
+            for (i, o) in e.options.iter_mut().enumerate() {
+                let esta = i == p.option as usize;
+                let elegida = if esta { p.add } else { o.chosen && e.multiple };
+                let votos = o.votes.unwrap_or(0) + u32::from(elegida);
+                o.votes = Some(votos.saturating_sub(o.chosen.into()));
+                o.chosen = elegida;
+            }
+            let vota = e.options.iter().any(|o| o.chosen);
+            e.voters = (e.voters + u32::from(vota)).saturating_sub(votaba.into());
+            recordar(&m);
+            let evento = MessageEditedEvent {
+                chat_id: m.chat_id,
+                message_id: m.id,
+                content: Some(m.content),
+                edit_date: None,
+                buttons: None,
+            };
+            despues.push((events::MESSAGE_EDITED, json!(evento)));
+            Ok(json!({}))
+        }
         methods::INLINE_QUERY => {
             let p: zumby_protocol::InlineQueryParams = parametros(params)?;
             std::thread::sleep(Duration::from_millis(200));

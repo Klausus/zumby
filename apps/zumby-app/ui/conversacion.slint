@@ -4,6 +4,7 @@
 // Es una vista "tonta": Rust le da los mensajes ya preparados y le pide más historial cuando
 // el usuario sube hasta arriba.
 
+import { TarjetaEncuesta, TarjetaContacto, Encuesta, Contacto } from "encuestas.slint";
 import { ListView, Button, Palette } from "std-widgets.slint";
 import { EntradaTexto } from "entrada.slint";
 import { BotonReaccionar, BotonComentarios, VistasYHora, DialogoDejar } from "canales.slint";
@@ -19,6 +20,7 @@ export { FilaLite, PestanaLite }
 // texto: mensaje normal. sistema: línea de color (zumbidos). aviso: gris en cursiva
 // (mensaje borrado, contenido que aún no se puede mostrar). El resto, multimedia.
 export enum TipoMensaje { texto, sistema, aviso, foto, sticker, animacion, video, voz, audio, documento,
+    encuesta, contacto,
     // Nada: la fila de una foto que se ve en el mosaico de su álbum.
     nada }
 
@@ -121,6 +123,8 @@ export struct Mensaje {
     // «12 comentarios» o «Comentar»; vacío, no se puede.
     comentarios: string,
     previa: Previa,
+    encuesta: Encuesta,
+    contacto: Contacto,
     reacciones: [Reaccion],
     // Los de un bot, debajo del mensaje.
     botones: [FilaBotones],
@@ -1308,6 +1312,30 @@ component FilaMensaje inherits Rectangle {
                     mensaje: root.mensaje;
                     clicked => {
                         root.abrir-medio(root.mensaje.id);
+                    }
+                }
+            }
+
+            if root.tipo == TipoMensaje.encuesta: HorizontalLayout {
+                padding-left: 12px;
+                padding-top: 2px;
+                alignment: start;
+                TarjetaEncuesta {
+                    encuesta: root.mensaje.encuesta;
+                    votar(i, poner) => {
+                        root.accion(root.mensaje.id, (poner ? "votar:" : "quitar:") + i);
+                    }
+                }
+            }
+
+            if root.tipo == TipoMensaje.contacto: HorizontalLayout {
+                padding-left: 12px;
+                padding-top: 2px;
+                alignment: start;
+                TarjetaContacto {
+                    contacto: root.mensaje.contacto;
+                    copiar(d) => {
+                        root.accion(root.mensaje.id, "dato:" + d);
                     }
                 }
             }

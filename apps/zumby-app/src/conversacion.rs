@@ -37,8 +37,8 @@ use crate::markdown::a_markdown;
 use crate::medios::{Decodificada, Peticion};
 use crate::video::{self, ModoVideo, Video};
 use crate::{
-    App, Dudosa, FotoAlbum, InfoParticipante, Mensaje, Previa, Reaccion, Recursos, TipoMensaje, VentanaConversacion,
-    corrector,
+    App, Contacto, Dudosa, Encuesta, FotoAlbum, InfoParticipante, Mensaje, Previa, Reaccion, Recursos, TipoMensaje,
+    VentanaConversacion, corrector,
 };
 
 /// Mensajes por página de historial.
@@ -613,7 +613,21 @@ impl Conversacion {
                             c.ventana.invoke_copiar_texto(limpio.into());
                         }
                     }
-                    _ => {}
+                    otra => {
+                        // Una encuesta y un contacto: «votar:2», «quitar:2», «dato:+34…».
+                        let (que, con) = otra.split_once(':').unwrap_or_default();
+                        match (que, con.parse()) {
+                            ("votar" | "quitar", Ok(opcion)) => {
+                                app.nucleo.votar(&c.cuenta, &c.chat, &id, opcion, que == "votar");
+                            }
+                            ("dato", _) => {
+                                c.ventana.invoke_copiar_texto(con.into());
+                                // TODO(i18n): con Fluent (§9).
+                                c.envio.avisar_un_rato(c, format!("Copiado: {con}"), Duration::from_secs(4));
+                            }
+                            _ => {}
+                        }
+                    }
                 })
             }
         });
@@ -1508,6 +1522,7 @@ impl Conversacion {
         };
         let mut multimedia = Multimedia::default();
         let mut previa = Previa::default();
+        let (mut encuesta, mut contacto) = (Encuesta::default(), Contacto::default());
 
         // TODO(i18n): las líneas se traducirán con Fluent (§9).
         let (tipo, cuerpo, solo_emojis) = if g.borrado {
@@ -1536,6 +1551,14 @@ impl Conversacion {
                         StyledText::from_plain_text(&text.text)
                     });
                     (TipoMensaje::Texto, cuerpo, es_solo_emojis(&text.text))
+                }
+                MessageContent::Poll(p) => {
+                    encuesta = crate::encuestas::de(p);
+                    (TipoMensaje::Encuesta, StyledText::default(), false)
+                }
+                MessageContent::Contact { name, organization, phones, emails } => {
+                    contacto = crate::encuestas::contacto(name, organization.as_deref(), phones, emails);
+                    (TipoMensaje::Contacto, StyledText::default(), false)
                 }
                 MessageContent::Unsupported { .. } => {
                     (TipoMensaje::Aviso, StyledText::from_plain_text(&descripcion(&m.content)), false)
@@ -1628,6 +1651,8 @@ impl Conversacion {
             comentarios: crate::canales::comentarios(m.comments).into(),
             vistas: m.views.map(crate::canales::compacto).unwrap_or_default().into(),
             previa,
+            encuesta,
+            contacto,
             botones: crate::bots::filas(if g.borrado { &[] } else { &m.buttons }),
             reacciones: ModelRc::new(VecModel::from(
                 m.reactions
@@ -2654,7 +2679,10 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
             };
             (if audio { TipoMensaje::Audio } else { TipoMensaje::Documento }, medio)
         }
-        MessageContent::Text { .. } | MessageContent::Unsupported { .. } => {
+        MessageContent::Text { .. }
+        | MessageContent::Poll(_)
+        | MessageContent::Contact { .. }
+        | MessageContent::Unsupported { .. } => {
             unreachable!("multimedia_de solo recibe multimedia")
         }
     };
@@ -2795,6 +2823,8 @@ pub fn descripcion(contenido: &MessageContent) -> String {
         MessageContent::Audio { .. } => ("🎵", "Audio"),
         MessageContent::Document { .. } => ("📄", "Documento"),
         MessageContent::Sticker { .. } => ("🏷️", "Sticker"),
+        MessageContent::Poll(_) => ("📊", "Encuesta"),
+        MessageContent::Contact { .. } => ("👤", "Contacto"),
         MessageContent::Unsupported { description } => return format!("Mensaje no compatible: {description}"),
         MessageContent::Text { text, .. } => return text.text.clone(),
     };

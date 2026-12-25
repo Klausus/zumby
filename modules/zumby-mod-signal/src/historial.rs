@@ -27,6 +27,7 @@ use protobuf::Message as _;
 use tokio::io::AsyncWriteExt;
 
 use super::Cuenta;
+use super::estado::Encuesta;
 
 /// Lo que se espera a que el móvil prepare y suba la copia.
 const ESPERA: Duration = Duration::from_secs(3600);
@@ -47,6 +48,8 @@ pub struct Importado {
     pub leido: bool,
     /// Temporal que ya está contando: cuándo desaparece.
     pub caduca: Option<u64>,
+    /// Los votos, si es una encuesta.
+    pub encuesta: Option<Encuesta>,
 }
 
 /// Espera la copia y la baja a `destino`. `false`: el móvil sigue sin mandarla.
@@ -209,6 +212,10 @@ impl Indice {
         let empieza = m.expireStartDate.or(propio.then_some(m.dateSent));
         let caduca = m.expiresInMs.filter(|ms| *ms > 0).zip(empieza).map(|(dura, desde)| desde.saturating_add(dura));
 
+        let encuesta = match &m.item {
+            Some(pb::chat_item::Item::Poll(p)) => Some(self.votos(p)),
+            _ => None,
+        };
         let fecha = m.dateSent;
         let primera = std::mem::take(&mut m.revisions).into_iter().next();
         let con_todo = |d: DataMessage, ts| DataMessage {
@@ -237,7 +244,7 @@ impl Indice {
             Thread::Contact(otro) if propio && *otro != self.yo => self.confirmado(*otro, ts, &estados),
             _ => None,
         };
-        Some(Importado { hilo, ts, contenidos, confirmado, leido, caduca })
+        Some(Importado { hilo, ts, contenidos, confirmado, leido, caduca, encuesta })
     }
 
     /// Como lo habría guardado presage: lo propio, como lo manda el móvil.
@@ -283,6 +290,19 @@ impl Indice {
         Some(Content { metadata: sobre(otro, self.yo.into(), ts + 1), body: r.into() })
     }
 
+    fn votos(&self, p: &pb::Poll) -> Encuesta {
+        let mut votos: HashMap<Uuid, (u32, Vec<u32>)> = HashMap::new();
+        for (i, o) in (0..).zip(&p.options) {
+            for v in &o.votes {
+                let Some(quien) = self.quien(v.voterId) else { continue };
+                let (veces, opciones) = votos.entry(quien.raw_uuid()).or_default();
+                *veces = (*veces).max(v.voteCount);
+                opciones.push(i);
+            }
+        }
+        Encuesta { cerrada: p.hasEnded, votos: votos.into_iter().map(|(q, (n, o))| (q, n, o)).collect() }
+    }
+
     /// Lo que decía el mensaje. `None`: nada que enseñar (borrado, un aviso del grupo…).
     fn datos(&self, item: pb::chat_item::Item) -> Option<DataMessage> {
         use pb::chat_item::Item;
@@ -299,7 +319,7 @@ impl Indice {
                         title: p.title,
                         description: p.description,
                         date: p.date,
-                        ..Default::default()
+                        image: p.image.into_option().map(fichero),
                     })
                     .collect();
                 d.quote = s.quote.into_option().and_then(|q| self.cita(q));
@@ -312,14 +332,23 @@ impl Indice {
                 _ => return None,
             },
             Item::StickerMessage(s) => {
-                let emoji = s.sticker.into_option().and_then(|s| s.emoji);
-                d.sticker = Some(data_message::Sticker { emoji, ..Default::default() });
+                let s = s.sticker.into_option().unwrap_or_default();
+                d.sticker = Some(data_message::Sticker {
+                    pack_id: Some(s.packId).filter(|p| !p.is_empty()),
+                    pack_key: Some(s.packKey),
+                    sticker_id: Some(s.stickerId),
+                    emoji: s.emoji,
+                    data: Some(s.data.into_option().map(fichero).unwrap_or_default()),
+                });
             }
             Item::ViewOnceMessage(_) => d.is_view_once = Some(true),
-            Item::ContactMessage(_) => d.contact = vec![data_message::Contact::default()],
+            Item::ContactMessage(c) => d.contact = vec![contacto(c.contact.into_option().unwrap_or_default())],
             Item::Poll(p) => {
-                let question = Some(p.question);
-                d.poll_create = Some(data_message::PollCreate { question, ..Default::default() });
+                d.poll_create = Some(data_message::PollCreate {
+                    question: Some(p.question),
+                    allow_multiple: Some(p.allowMultiple),
+                    options: p.options.into_iter().map(|o| o.option).collect(),
+                });
             }
             Item::PaymentNotification(_) => d.payment = Some(data_message::Payment::default()),
             Item::GiftBadge(_) => d.gift_badge = Some(data_message::GiftBadge::default()),
@@ -381,7 +410,29 @@ fn adjunto(a: pb::MessageAttachment) -> Option<AttachmentPointer> {
         Ok(Flag::GIF) => Some(Flags::Gif as u32),
         _ => None,
     };
-    let p = a.pointer.into_option()?;
+    Some(AttachmentPointer { flags, ..fichero(a.pointer.into_option()?) })
+}
+
+fn contacto(c: pb::ContactAttachment) -> data_message::Contact {
+    use data_message::contact::{Email, Name, Phone};
+    let n = c.name.into_option().unwrap_or_default();
+    data_message::Contact {
+        name: Some(Name {
+            given_name: Some(n.givenName),
+            family_name: Some(n.familyName),
+            prefix: Some(n.prefix),
+            suffix: Some(n.suffix),
+            middle_name: Some(n.middleName),
+            nickname: Some(n.nickname),
+        }),
+        number: c.number.into_iter().map(|p| Phone { value: Some(p.value), ..Default::default() }).collect(),
+        email: c.email.into_iter().map(|e| Email { value: Some(e.value), ..Default::default() }).collect(),
+        organization: Some(c.organization),
+        ..Default::default()
+    }
+}
+
+fn fichero(p: pb::FilePointer) -> AttachmentPointer {
     let mut v = AttachmentPointer {
         content_type: p.contentType,
         file_name: p.fileName,
@@ -389,7 +440,6 @@ fn adjunto(a: pb::MessageAttachment) -> Option<AttachmentPointer> {
         height: p.height,
         caption: p.caption,
         blur_hash: p.blurHash,
-        flags,
         ..Default::default()
     };
     // Dónde está, por si todavía se puede bajar.
@@ -402,5 +452,5 @@ fn adjunto(a: pb::MessageAttachment) -> Option<AttachmentPointer> {
             v.digest = Some(d);
         }
     }
-    Some(v)
+    v
 }

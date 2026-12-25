@@ -419,6 +419,111 @@ async fn el_movil_vuelve_a_subir_un_fichero() {
     assert_eq!(chat_de(&ConversationIdentifier { identifier: Some(conversacion(&grupo)) }), Some(id_grupo(GRUPO)));
 }
 
+#[tokio::test]
+async fn encuestas_y_contactos() {
+    let p = Prueba::nueva("encuestas").await;
+    let grupo = Thread::Group(GRUPO);
+    let id = id_grupo(GRUPO);
+    let crear = data_message::PollCreate {
+        question: Some("¿Cuándo?".into()),
+        allow_multiple: Some(false),
+        options: vec!["Hoy".into(), "Mañana".into()],
+    };
+    p.llega(&grupo, sobre(ANA, YO, T, DataMessage { poll_create: Some(crear), ..en_grupo(T, "") })).await;
+    let voto = |quien: u128, ts: u64, vez: u32, opciones: &[u32]| {
+        let v = data_message::PollVote {
+            target_author_aci_binary: Some(Uuid::from_u128(ANA).as_bytes().to_vec()),
+            target_sent_timestamp: Some(T),
+            option_indexes: opciones.to_vec(),
+            vote_count: Some(vez),
+        };
+        sobre(quien, YO, ts, DataMessage { poll_vote: Some(v), body: None, ..en_grupo(ts, "") })
+    };
+    // Mucho después, y Marc cambia de idea.
+    let tarde = T + 30 * 24 * 3600 * 1000;
+    p.llega(&grupo, voto(MARC, tarde, 1, &[0])).await;
+    p.llega(&grupo, voto(MARC, tarde + 1, 2, &[1])).await;
+    p.llega(&grupo, voto(YO, tarde + 2, 1, &[1])).await;
+    // Dos a la vez, cuando solo se puede una, no cuenta.
+    p.llega(&grupo, voto(ANA, tarde + 3, 1, &[0, 1])).await;
+    let MessageContent::Poll(e) = &p.historial(&id, None, 5).await[0].content else { panic!() };
+    let votos: Vec<_> = e.options.iter().map(|o| (o.votes, o.chosen)).collect();
+    assert_eq!((votos, e.voters, e.can_vote), (vec![(Some(0), false), (Some(2), true)], 2, true));
+    // El núcleo se entera de cada voto, y los votos no son mensajes.
+    let eventos = p.eventos();
+    let cambio = &eventos.last().unwrap().1;
+    assert_eq!((&cambio["content"]["voters"], cambio.get("edit_date").is_none_or(Value::is_null)), (&json!(2), true));
+    assert_eq!(eventos.iter().filter(|e| e.0 == events::MESSAGE).count(), 1);
+    assert_eq!(p.m.sin_leer(&grupo).await.unwrap().len(), 1);
+
+    // Solo la cierra quien la hizo.
+    let cerrar = |quien: u128, ts: u64| {
+        let fin = data_message::PollTerminate { target_sent_timestamp: Some(T) };
+        sobre(quien, YO, ts, DataMessage { poll_terminate: Some(fin), body: None, ..en_grupo(ts, "") })
+    };
+    p.llega(&grupo, cerrar(MARC, tarde + 4)).await;
+    assert_eq!(p.eventos().last().unwrap().1["content"]["closed"], json!(false));
+    p.llega(&grupo, cerrar(ANA, tarde + 5)).await;
+    assert_eq!(p.eventos().last().unwrap().1["content"]["closed"], json!(true));
+    let otro = VoteParams { chat_id: id.clone(), message_id: convertir::id_mensaje(T, 0), option: 0, add: true };
+    assert!(p.m.votar(otro).await.unwrap_err().message.contains("cerrada"));
+
+    let c = data_message::Contact {
+        name: Some(data_message::contact::Name {
+            given_name: Some("Lucía".into()),
+            family_name: Some("Ferrer".into()),
+            ..Default::default()
+        }),
+        number: vec![data_message::contact::Phone { value: Some("+34600000000".into()), ..Default::default() }],
+        ..Default::default()
+    };
+    let ana = Thread::Contact(quien(ANA));
+    p.llega(&ana, sobre(ANA, YO, T, DataMessage { contact: vec![c], ..Default::default() })).await;
+    let h = p.historial(&id_chat(&ana), None, 5).await;
+    let MessageContent::Contact { name, phones, .. } = &h[0].content else { panic!("{h:?}") };
+    assert_eq!((name.as_str(), phones[0].as_str()), ("Lucía Ferrer", "+34600000000"));
+}
+
+#[tokio::test]
+async fn encuesta_del_historial() {
+    let p = Prueba::nueva("encuesta-historial").await;
+    let ana = Thread::Contact(quien(ANA));
+    // Como la dejaba la versión anterior: sin opciones. Al volver a vincular se completa.
+    let vieja = data_message::PollCreate { question: Some("¿Cuándo?".into()), ..Default::default() };
+    p.llega(&ana, sobre(ANA, YO, T, DataMessage { poll_create: Some(vieja), ..Default::default() })).await;
+    let opcion = |t: &str, votos: &[u64]| pb::poll::PollOption {
+        option: t.into(),
+        votes: votos
+            .iter()
+            .map(|v| pb::poll::poll_option::PollVote { voterId: *v, voteCount: 3, ..Default::default() })
+            .collect(),
+        ..Default::default()
+    };
+    let poll = pb::Poll {
+        question: "¿Cuándo?".into(),
+        allowMultiple: true,
+        options: vec![opcion("Hoy", &[1]), opcion("Mañana", &[1, 2])],
+        ..Default::default()
+    };
+    let m = pb::ChatItem { item: Some(pb::chat_item::Item::Poll(poll)), ..recibido(1, 2, T, "", true) };
+    let sucesos = vec![persona(1, YO), persona(2, ANA), chat(1, 2), Suceso::ChatItem(m)];
+    assert_eq!(p.m.importar(futures::io::Cursor::new(copia(sucesos))).await.unwrap(), 1);
+    let ver = async || match p.historial(&id_chat(&ana), None, 5).await.remove(0).content {
+        MessageContent::Poll(e) => (e.options.iter().map(|o| (o.votes, o.chosen)).collect::<Vec<_>>(), e.voters),
+        otro => panic!("{otro:?}"),
+    };
+    assert_eq!(ver().await, (vec![(Some(1), true), (Some(2), true)], 2));
+    // Un voto posterior sustituye al del historial.
+    let v = data_message::PollVote {
+        target_author_aci_binary: Some(Uuid::from_u128(ANA).as_bytes().to_vec()),
+        target_sent_timestamp: Some(T),
+        option_indexes: vec![],
+        vote_count: Some(4),
+    };
+    p.llega(&ana, sobre(ANA, YO, T + 5, DataMessage { poll_vote: Some(v), ..Default::default() })).await;
+    assert_eq!(ver().await, (vec![(Some(1), true), (Some(1), true)], 1));
+}
+
 // ───────────────────────────── La copia del móvil ─────────────────────────────
 
 type Suceso = pb::frame::Item;

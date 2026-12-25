@@ -2,7 +2,7 @@
 //!
 //! Signal cuenta los desplazamientos del formato en unidades UTF-16, igual que el modelo común.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use presage::libsignal_service::content::{CallMessage, Content, ContentBody, DataMessage};
 use presage::libsignal_service::prelude::{GroupMasterKey, GroupSecretParams, Uuid};
@@ -11,7 +11,7 @@ use presage::libsignal_service::zkgroup::GroupMasterKeyBytes;
 use presage::proto::body_range::{AssociatedValue, Style};
 use presage::proto::{AttachmentPointer, BodyRange, attachment_pointer, call_message, data_message, sync_message};
 use presage::store::{ContentExt, Thread};
-use zumby_protocol::{EntityKind, FormattedText, LinkPreview, MediaFile, MessageContent, TextEntity};
+use zumby_protocol::{EntityKind, FormattedText, LinkPreview, MediaFile, MessageContent, Poll, PollOption, TextEntity};
 
 /// Nombres conocidos, por identificador.
 pub type Nombres = HashMap<String, String>;
@@ -186,10 +186,21 @@ pub fn contenidos(d: &DataMessage, nombres: &Nombres, origen: &str) -> Vec<Messa
         return v;
     }
     if let Some(p) = &d.poll_create {
-        return aviso(format!("encuesta: {}", p.question()));
+        if p.options.is_empty() {
+            return aviso(format!("encuesta: {}", p.question()));
+        }
+        let opcion = |t: &String| PollOption { text: t.clone(), votes: Some(0), ..Default::default() };
+        return vec![MessageContent::Poll(Poll {
+            question: p.question().into(),
+            options: p.options.iter().map(opcion).collect(),
+            multiple: p.allow_multiple(),
+            can_vote: true,
+            ..Default::default()
+        })];
     }
     if !d.contact.is_empty() {
-        return aviso("tarjeta de contacto".into());
+        let v: Vec<_> = d.contact.iter().take(MAX_ADJUNTOS).filter_map(contacto).collect();
+        return if v.is_empty() { aviso("tarjeta de contacto".into()) } else { v };
     }
     if d.payment.is_some() {
         return aviso("pago".into());
@@ -236,6 +247,108 @@ pub fn editados(
         i.id = format!("{}/p", origen(chat, edicion));
     }
     v
+}
+
+fn contacto(c: &data_message::Contact) -> Option<MessageContent> {
+    let limpio = |t: &Option<String>| t.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(String::from);
+    let phones: Vec<String> = c.number.iter().filter_map(|n| limpio(&n.value)).collect();
+    let emails: Vec<String> = c.email.iter().filter_map(|e| limpio(&e.value)).collect();
+    let organization = limpio(&c.organization);
+    let nombre = c.name.as_ref().and_then(|n| {
+        let partes = [&n.prefix, &n.given_name, &n.middle_name, &n.family_name, &n.suffix];
+        let entero = partes.into_iter().filter_map(limpio).collect::<Vec<_>>().join(" ");
+        if entero.is_empty() { limpio(&n.nickname) } else { Some(entero) }
+    });
+    let name = nombre.or_else(|| organization.clone()).or_else(|| phones.first().or(emails.first()).cloned())?;
+    Some(MessageContent::Contact { name, organization, phones, emails })
+}
+
+/// Lo que importó una versión anterior sin todos sus datos: se puede volver a importar.
+pub fn incompleto(d: &DataMessage) -> bool {
+    d.poll_create.as_ref().is_some_and(|p| p.options.is_empty())
+        || d.sticker.as_ref().is_some_and(|s| s.data.is_none() && s.pack_id.is_none())
+        || (!d.contact.is_empty() && d.contact.iter().all(|c| contacto(c).is_none()))
+}
+
+/// Una encuesta se conoce por su marca de tiempo y quién la hizo.
+type IdEncuesta = (u64, Uuid);
+
+/// Los votos de unas encuestas. En Signal cada voto es un mensaje, y vale el último de cada uno.
+#[derive(Default)]
+pub struct Votos {
+    /// Por encuesta y persona: cuántas veces ha votado y las opciones de la última.
+    de: HashMap<IdEncuesta, HashMap<Uuid, (u32, Vec<u32>)>>,
+    cerradas: HashSet<IdEncuesta>,
+}
+
+impl Votos {
+    pub fn leer<'a>(guardados: impl IntoIterator<Item = &'a Content>, yo: &Aci) -> Self {
+        let mut v = Self::default();
+        for e in guardados.into_iter().filter_map(|c| escrito(c, yo)) {
+            let quien = e.autor.raw_uuid();
+            if let Some((encuesta, voto)) = e.datos.poll_vote.as_ref().and_then(|p| Some((votada(p)?, p))) {
+                v.apuntar(encuesta, quien, voto.vote_count(), voto.option_indexes.clone());
+            }
+            // Solo la cierra quien la hizo.
+            if let Some(ts) = cierra(e.datos) {
+                v.cerradas.insert((ts, quien));
+            }
+        }
+        v
+    }
+
+    pub fn apuntar(&mut self, encuesta: IdEncuesta, quien: Uuid, vez: u32, opciones: Vec<u32>) {
+        let votos = self.de.entry(encuesta).or_default();
+        if votos.get(&quien).is_none_or(|(antes, _)| *antes <= vez) {
+            votos.insert(quien, (vez, opciones));
+        }
+    }
+
+    pub fn cerrar(&mut self, encuesta: IdEncuesta) {
+        self.cerradas.insert(encuesta);
+    }
+
+    pub fn cerrada(&self, encuesta: IdEncuesta) -> bool {
+        self.cerradas.contains(&encuesta)
+    }
+
+    /// Lo último que ha votado alguien.
+    pub fn de(&self, encuesta: IdEncuesta, quien: &Uuid) -> (u32, Vec<u32>) {
+        self.de.get(&encuesta).and_then(|v| v.get(quien)).cloned().unwrap_or_default()
+    }
+
+    /// Pone en la encuesta los votos que tiene.
+    pub fn poner(&self, p: &mut Poll, encuesta: IdEncuesta, yo: &Uuid) {
+        p.closed = self.cerrada(encuesta);
+        p.can_vote = !p.closed;
+        p.voters = 0;
+        for (quien, (_, opciones)) in self.de.get(&encuesta).into_iter().flatten() {
+            let opciones: HashSet<usize> = opciones.iter().map(|o| *o as usize).collect();
+            // Un voto que no puede ser no cuenta.
+            if opciones.is_empty()
+                || (opciones.len() > 1 && !p.multiple)
+                || opciones.iter().any(|o| *o >= p.options.len())
+            {
+                continue;
+            }
+            p.voters += 1;
+            for i in opciones {
+                let o = &mut p.options[i];
+                o.votes = Some(o.votes.unwrap_or(0) + 1);
+                o.chosen |= quien == yo;
+            }
+        }
+    }
+}
+
+/// La encuesta en la que se vota.
+pub fn votada(p: &data_message::PollVote) -> Option<IdEncuesta> {
+    Some((p.target_sent_timestamp?, Uuid::from_slice(p.target_author_aci_binary.as_deref()?).ok()?))
+}
+
+/// La encuesta que cierra este mensaje.
+pub fn cierra(d: &DataMessage) -> Option<u64> {
+    d.poll_terminate.as_ref()?.target_sent_timestamp
 }
 
 fn adjunto(file: MediaFile, a: &AttachmentPointer, caption: FormattedText) -> MessageContent {

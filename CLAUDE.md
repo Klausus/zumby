@@ -745,7 +745,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - Guarda `signal.sqlite` (presage, cifrada) y `estado.bin` (AES-GCM, con la clave del núcleo): hasta dónde se ha leído cada chat y los mensajes temporales que están contando.
      - **Los mensajes temporales desaparecen también de Zumby** (`message_deleted` con `gone`): los recibidos cuentan desde que se leen; los tuyos, desde que se envían. Lo quitado «solo para mí» en el móvil, igual.
      - Al leer se avisa siempre a tus otros dispositivos y, a quien escribió, solo si tienes activadas las confirmaciones de lectura en el móvil. También manda el móvil en las vistas previas de los enlaces que envías.
-     - Encuestas, llamadas, contactos y lo de una sola visualización salen como «Mensaje no compatible: encuesta». Las reacciones se ignoran.
+     - Llamadas y lo de una sola visualización salen como «Mensaje no compatible: llamada». Las reacciones se ignoran.
      - Si se corta la conexión, reintenta a los 1, 2, 4… 60 s. Si quitas el dispositivo en el móvil, vuelve a pedir el QR.
      - **Contactos:** salen todos salvo, si no hay mensajes, los ocultos y quien solo se conoce de un grupo. El número casi nunca viene: no sirve para distinguirlos.
      - **Historial al vincular (`src/historial.rs`):** el móvil solo lo ofrece si el QR lleva `capabilities=backup5`, y **solo al vincular**. Sube una copia cifrada con una clave de un solo uso; se baja, se lee con `libsignal-message-backup` (la misma etiqueta de libsignal que usa libsignal-service) y se guarda en la base de presage. Al acabar se repite `logged_in` para que el núcleo vuelva a pedir los chats. Sin reacciones todavía.
@@ -756,6 +756,11 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - Al enviar: a las fotos se les quitan los metadatos (el lugar, el móvil), menos el giro; a los vídeos y documentos, no. Las notas de voz van en **MP3** (`mp3lame-encoder`, LGPL), porque los iPhone no reproducen OGG. 100 MB como mucho.
      - **Signal no manda la duración ni la onda de las notas de voz:** la app las calcula al verlas (`sonido::medir_nota`).
      - Pruebas: `ZUMBY_FOTOS_PRUEBA=carpeta` (fotos con «SECRETO» en sus metadatos) y `ZUMBY_NOTA_PRUEBA=nota.ogg`. **Sin probar:** enviar de verdad y pedir al móvil.
+   - **Encuestas y contactos (25/12/2026), en Signal y en Telegram:** `MessageContent::Poll` y `Contact`, método `vote {chat_id, message_id, option, add}`; los votos llegan con `message_edited` sin fecha. `src/encuestas.rs` y `ui/encuestas.slint`: pulsar una opción la vota o quita el voto; pulsar un teléfono o un correo lo copia.
+     - **Signal:** cada voto es un mensaje y vale el último de cada persona (`convertir::Votos`). Los del historial van en `estado.bin`. `message_format` 2.
+     - **Telegram:** los votos de cada opción no se saben hasta votar; un cuestionario se contesta una vez. `message_format` 8.
+     - Lo importado antes de esto no tiene las opciones, los datos ni los stickers: se completa volviendo a vincular (`convertir::incompleto`).
+     - `zumby-mod-fake --medios`: una encuesta y un contacto en el chat con Ana (385 y 386). Prueba: `--accion 385:votar:1`. **Sin probar:** votar de verdad. Falta crear encuestas y enviar contactos.
    - **Falta del paso 2:** reacciones, editar y borrar, avisar de que escribes y estados.
 9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.
 

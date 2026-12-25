@@ -81,6 +81,7 @@ mod cuentas;
 mod descubrir;
 mod emojis;
 mod emoticonos;
+mod encuestas;
 mod enlaces;
 mod enviar;
 mod formato;

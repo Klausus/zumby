@@ -26,8 +26,8 @@ use zumby_protocol::{
     GetHistoryParams, InlineQueryParams, InlineResults, LoggedInEvent, LoginParams, MarkReadParams, MediaKind,
     MessageDeletedEvent, MessageEditedEvent, MessageStatus, Notification, PasswordNeededEvent, PresenceEvent,
     PressButtonParams, PressButtonResult, QrCodeEvent, ReactStoryParams, ReceiptEvent, ReplyStoryParams,
-    SendInlineResultParams, SendMediaParams, SendTextParams, SetStoryOpenParams, Story, StoryRef, TypingEvent, events,
-    methods,
+    SendInlineResultParams, SendMediaParams, SendTextParams, SetStoryOpenParams, Story, StoryRef, TypingEvent,
+    VoteParams, events, methods,
 };
 use zumby_protocol::{
     ChatRemovedEvent, CheckChatsParams, ForwardParams, FoundChat, FoundPosts, HideStoriesParams, JoinChatParams,
@@ -1286,6 +1286,25 @@ impl Nucleo {
             if let Err(e) = reaccionar.await {
                 // TODO(i18n): con Fluent (§9).
                 (interno.avisar)(Aviso::Fallo { cuenta, chat, error: format!("No se pudo reaccionar: {e}") });
+            }
+        });
+    }
+
+    /// Vota una opción de una encuesta o quita el voto. El cambio llega del servicio
+    /// (`Aviso::Editado`); si falla, `Aviso::Fallo`.
+    pub fn votar(&self, cuenta: &str, chat: &str, id: &str, opcion: u32, poner: bool) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let (cuenta, chat) = (cuenta.to_string(), chat.to_string());
+        let params = VoteParams { chat_id: chat.clone(), message_id: id.into(), option: opcion, add: poner };
+        runtime.spawn(async move {
+            let votar = async {
+                interno.cuenta(&cuenta)?.cuenta.llamar(methods::VOTE, json!(params)).await?;
+                Ok::<_, NucleoError>(())
+            };
+            if let Err(e) = votar.await {
+                // TODO(i18n): con Fluent (§9).
+                (interno.avisar)(Aviso::Fallo { cuenta, chat, error: format!("No se pudo votar: {e}") });
             }
         });
     }

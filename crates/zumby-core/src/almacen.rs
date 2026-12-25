@@ -806,6 +806,8 @@ fn vista_previa(contenido: &MessageContent) -> String {
         MessageContent::Audio { .. } => Some("🎵 Audio"),
         MessageContent::Document { .. } => Some("📄 Documento"),
         MessageContent::Sticker { .. } => Some("Sticker"),
+        MessageContent::Poll(_) => Some("📊 Encuesta"),
+        MessageContent::Contact { .. } => Some("👤 Contacto"),
     };
     // TODO(i18n): las etiquetas se traducirán con Fluent (CLAUDE.md §9).
     let completo = match (etiqueta, texto.is_empty()) {

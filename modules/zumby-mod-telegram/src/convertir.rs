@@ -9,7 +9,7 @@
 use tdlib_rs::{enums, types};
 use zumby_protocol::{
     BotButton, BotKeyboard, ButtonAction, ChatMessage, EntityKind, FormattedText, InlineResult, LinkPreview, MediaFile,
-    MessageContent, Story, StoryContent, TextEntity,
+    MessageContent, Poll, PollOption, Story, StoryContent, TextEntity,
 };
 
 /// Un mensaje de TDLib en el modelo común. `remitente` da el id y el nombre de quien lo envía.
@@ -289,7 +289,47 @@ pub fn contenido(c: &enums::MessageContent) -> MessageContent {
             },
             emoji: no_vacio(&s.sticker.emoji),
         },
+        C::MessagePoll(p) => MessageContent::Poll(encuesta(&p.poll)),
+        C::MessageContact(c) => {
+            let c = &c.contact;
+            let telefono = no_vacio(&c.phone_number).map(|t| if t.starts_with('+') { t } else { format!("+{t}") });
+            let nombre = format!("{} {}", c.first_name, c.last_name).trim().to_string();
+            MessageContent::Contact {
+                name: no_vacio(&nombre).or_else(|| telefono.clone()).unwrap_or_else(|| "Contacto".into()),
+                organization: None,
+                phones: telefono.into_iter().collect(),
+                emails: Vec::new(),
+            }
+        }
         otro => MessageContent::Unsupported { description: descripcion(otro) },
+    }
+}
+
+fn encuesta(p: &types::Poll) -> Poll {
+    let votada = p.options.iter().any(|o| o.is_chosen);
+    let (multiple, correcta) = match &p.r#type {
+        enums::PollType::Regular(r) => (r.allow_multiple_answers, None),
+        enums::PollType::Quiz(q) => (false, Some(q.correct_option_id)),
+    };
+    Poll {
+        question: p.question.text.clone(),
+        options: p
+            .options
+            .iter()
+            .enumerate()
+            .map(|(i, o)| PollOption {
+                text: o.text.text.clone(),
+                // Hasta entonces TDLib dice 0.
+                votes: (votada || p.is_closed).then_some(o.voter_count.max(0) as u32),
+                chosen: o.is_chosen,
+                correct: correcta == Some(i as i32),
+            })
+            .collect(),
+        multiple,
+        closed: p.is_closed,
+        // Un cuestionario se contesta una sola vez.
+        can_vote: !p.is_closed && !(votada && correcta.is_some()),
+        voters: p.total_voter_count.max(0) as u32,
     }
 }
 
@@ -369,8 +409,6 @@ fn descripcion(c: &enums::MessageContent) -> String {
     use enums::MessageContent as C;
     match c {
         C::MessageLocation(_) | C::MessageVenue(_) => "📍 Ubicación".into(),
-        C::MessageContact(c) => format!("👤 Contacto: {} {}", c.contact.first_name, c.contact.last_name).trim().into(),
-        C::MessagePoll(_) => "📊 Encuesta".into(),
         C::MessageDice(d) => d.emoji.clone(),
         C::MessageCall(_) => "📞 Llamada".into(),
         C::MessageChatAddMembers(_) | C::MessageChatJoinByLink | C::MessageChatJoinByRequest => {
@@ -403,6 +441,8 @@ pub fn vista_previa(c: &MessageContent) -> String {
             con(&format!("📄 {}", file.file_name.as_deref().unwrap_or("Documento")), caption)
         }
         MessageContent::Sticker { emoji, .. } => format!("{} Sticker", emoji.as_deref().unwrap_or("")).trim().into(),
+        MessageContent::Poll(p) => format!("📊 Encuesta: {}", p.question),
+        MessageContent::Contact { name, .. } => format!("👤 Contacto: {name}"),
         MessageContent::Unsupported { description } => description.clone(),
     }
 }

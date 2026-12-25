@@ -334,6 +334,22 @@ fn multimedia(n: u32) -> Option<MessageContent> {
     };
     // Con `--historial-extra` hay más de 400: esos son de solo texto.
     Some(match 400_u32.checked_sub(n)? {
+        15 => MessageContent::Poll(zumby_protocol::Poll {
+            question: "¿Qué día quedamos para la cena de fin de año con toda la gente del trabajo?".into(),
+            options: [("El viernes", 3), ("El sábado, que al día siguiente no hay que madrugar", 5), ("El domingo", 0)]
+                .map(|(t, v)| zumby_protocol::PollOption { text: t.into(), votes: Some(v), ..Default::default() })
+                .into(),
+            multiple: true,
+            can_vote: true,
+            voters: 6,
+            ..Default::default()
+        }),
+        14 => MessageContent::Contact {
+            name: "Lucía Ferrer".into(),
+            organization: Some("Taller Ferrer".into()),
+            phones: vec!["+34 600 000 000".into()],
+            emails: vec!["lucia@ejemplo.dev".into()],
+        },
         // Enlaces con la imagen en grande: YouTube (se ve en Zumby), TikTok (vertical) y una web.
         13 => MessageContent::Text {
             text: FormattedText::plain("Jajaja pues esto te va a gustar: https://youtu.be/M7lc1UVf-VE?t=30"),

@@ -86,6 +86,8 @@ pub mod methods {
     pub const HIDE_STORIES: &str = "hide_stories";
     /// Pone o quita una reacción tuya (`ReactParams`). Los cambios llegan con `message_reactions`.
     pub const REACT: &str = "react";
+    /// Vota o quita un voto en una encuesta (`VoteParams`). El cambio llega con `message_edited`.
+    pub const VOTE: &str = "vote";
     /// Pulsa un botón de un bot (`PressButtonParams`). Contesta con `PressButtonResult` cuando
     /// contesta el bot.
     pub const PRESS_BUTTON: &str = "press_button";
@@ -542,8 +544,47 @@ pub enum MessageContent {
         #[serde(default)]
         emoji: Option<String>,
     },
+    Poll(Poll),
+    /// Los datos de una persona.
+    Contact {
+        name: String,
+        #[serde(default)]
+        organization: Option<String>,
+        #[serde(default)]
+        phones: Vec<String>,
+        #[serde(default)]
+        emails: Vec<String>,
+    },
     /// Algo que el módulo no sabe convertir. `description` es un texto para mostrar.
-    Unsupported { description: String },
+    Unsupported {
+        description: String,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Poll {
+    pub question: String,
+    pub options: Vec<PollOption>,
+    /// Se puede elegir más de una opción.
+    pub multiple: bool,
+    pub closed: bool,
+    /// Se puede votar o cambiar el voto.
+    pub can_vote: bool,
+    /// Cuántas personas han votado.
+    pub voters: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PollOption {
+    pub text: String,
+    /// `None`: no se sabe (Telegram no lo dice hasta que votas).
+    pub votes: Option<u32>,
+    /// La has votado tú.
+    pub chosen: bool,
+    /// La respuesta correcta de un cuestionario, cuando ya se puede saber.
+    pub correct: bool,
 }
 
 impl FormattedText {
@@ -584,7 +625,11 @@ impl MessageContent {
             | Self::Video { caption, .. }
             | Self::Document { caption, .. }
             | Self::Audio { caption, .. } => Some(caption),
-            Self::Voice { .. } | Self::Sticker { .. } | Self::Unsupported { .. } => None,
+            Self::Voice { .. }
+            | Self::Sticker { .. }
+            | Self::Poll(_)
+            | Self::Contact { .. }
+            | Self::Unsupported { .. } => None,
         }
     }
 
@@ -602,6 +647,8 @@ impl MessageContent {
                 }
             }
             Self::Voice { .. } => "",
+            Self::Poll(p) => &p.question,
+            Self::Contact { name, .. } => name,
             Self::Unsupported { description } => description,
         }
     }
@@ -839,6 +886,17 @@ pub struct ReactParams {
     pub message_id: String,
     pub emoji: String,
     /// Ponerla; si no, quitarla.
+    pub add: bool,
+}
+
+/// Parámetros de `vote`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoteParams {
+    pub chat_id: String,
+    pub message_id: String,
+    /// El sitio de la opción en la encuesta.
+    pub option: u32,
+    /// Votarla (si solo se puede una, en lugar de la que hubiera); si no, quitar el voto.
     pub add: bool,
 }
 
