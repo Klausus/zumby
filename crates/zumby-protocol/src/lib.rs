@@ -101,6 +101,16 @@ pub mod methods {
     /// Pulsa un botón de un bot (`PressButtonParams`). Contesta con `PressButtonResult` cuando
     /// contesta el bot.
     pub const PRESS_BUTTON: &str = "press_button";
+    /// Pide la dirección de una mini app (`OpenWebAppParams`). Contesta con un `WebApp`, o `null` si
+    /// lo que se ha pulsado no es una mini app.
+    pub const OPEN_WEB_APP: &str = "open_web_app";
+    /// Se ha cerrado una mini app (`CloseWebAppParams`).
+    pub const CLOSE_WEB_APP: &str = "close_web_app";
+    /// Manda al bot lo que le da su mini app al terminar (`SendWebAppDataParams`).
+    pub const SEND_WEB_APP_DATA: &str = "send_web_app_data";
+    /// Algo que pide una mini app a su bot: lo que guarda en su nube (`WebAppRequestParams`).
+    /// Contesta con el resultado, un JSON en texto.
+    pub const WEB_APP_REQUEST: &str = "web_app_request";
     /// Busca con un bot (`@bot texto`, `InlineQueryParams`). Contesta con `InlineResults`.
     pub const INLINE_QUERY: &str = "inline_query";
     /// Envía un resultado de esa búsqueda (`SendInlineResultParams`). Contesta con el
@@ -450,7 +460,9 @@ pub enum ButtonAction {
     Inline,
     /// Lo mismo, en otro chat que elige el usuario.
     InlineOther,
-    /// Algo que solo hace la app oficial (mini apps, pagos, juegos…).
+    /// Abre una mini app (`open_web_app`).
+    WebApp,
+    /// Algo que solo hace la app oficial (pagos, juegos…).
     #[serde(other)]
     Unsupported,
 }
@@ -755,6 +767,9 @@ pub struct BotInfo {
     pub username: Option<String>,
     #[serde(default)]
     pub commands: Vec<BotCommand>,
+    /// Lo que pone en el botón que abre su mini app, si la tiene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_app: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -769,6 +784,9 @@ pub struct BotCommand {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotKeyboard {
     pub rows: Vec<Vec<String>>,
+    /// Los textos de los botones que abren una mini app en lugar de enviarse.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web_apps: Vec<String>,
     /// El mensaje del bot que lo trae (en los grupos hay que responderle).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
@@ -1001,6 +1019,68 @@ pub struct PressButtonResult {
     /// Un texto que va al cuadro de escribir, sin enviarlo (`@bot `, para buscar con él).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose: Option<String>,
+}
+
+/// Desde dónde se abre una mini app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "from", rename_all = "snake_case")]
+pub enum WebAppSource {
+    /// Un botón debajo de un mensaje (como en `press_button`).
+    Button { message_id: String, row: u32, column: u32, text: String },
+    /// El botón del bot, al lado del cuadro de escribir.
+    Menu,
+    /// Un botón de su teclado.
+    Key { text: String },
+    /// Un enlace (`https://t.me/bot/app`).
+    Link { url: String },
+}
+
+/// Parámetros de `open_web_app`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenWebAppParams {
+    pub chat_id: String,
+    pub source: WebAppSource,
+    /// Los bots a los que el usuario ya ha dicho que sí. La dirección dice quién es: de los demás se
+    /// contesta sin ella.
+    #[serde(default)]
+    pub trusted: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebApp {
+    pub bot_id: String,
+    pub bot_name: String,
+    /// Falta si el bot no está en `trusted`. **No se apunta en ningún registro**: identifica al
+    /// usuario.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Para `close_web_app`, si el servicio quiere saber cuándo se cierra.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_id: Option<String>,
+}
+
+/// Parámetros de `close_web_app`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloseWebAppParams {
+    pub launch_id: String,
+}
+
+/// Parámetros de `send_web_app_data`. Solo para las abiertas desde el teclado del bot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendWebAppDataParams {
+    pub bot_id: String,
+    /// El texto del botón con el que se abrió.
+    pub button: String,
+    pub data: String,
+}
+
+/// Parámetros de `web_app_request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebAppRequestParams {
+    pub bot_id: String,
+    pub method: String,
+    /// Un JSON en texto.
+    pub params: String,
 }
 
 /// Parámetros de `inline_query`.

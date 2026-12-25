@@ -8,6 +8,7 @@ use zumby_core::clave::Clave;
 use zumby_core::nucleo::{Aviso, DescripcionCuenta, Nucleo};
 use zumby_core::protocolo::ChatKind;
 use zumby_core::protocolo::{ButtonAction, FormattedText, MessageStatus, SendInlineResultParams};
+use zumby_core::protocolo::{SendWebAppDataParams, WebAppRequestParams, WebAppSource};
 use zumby_core::supervisor::EstadoCuenta;
 
 fn cuenta(args: &[&str]) -> DescripcionCuenta {
@@ -449,6 +450,49 @@ fn editar_y_borrar() {
 
     drop(nucleo);
     let _ = std::fs::remove_dir_all(datos);
+}
+
+#[test]
+fn mini_apps() {
+    let datos = carpeta("miniapps");
+    let (tx, rx) = mpsc::channel();
+    let nucleo = Nucleo::arrancar(&datos, &Clave::generar().unwrap(), vec![cuenta(&[])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+    esperar(&rx, |a| matches!(a, Aviso::Estado { estado: EstadoCuenta::Conectada { .. }, .. }));
+    let abrir = |origen: WebAppSource, confiados: &[&str]| {
+        nucleo.abrir_miniapp("fake-1", "6", origen, confiados.iter().map(|b| b.to_string()).collect());
+        let a = esperar(&rx, |a| matches!(a, Aviso::MiniApp { .. }));
+        let Aviso::MiniApp { respuesta, .. } = a else { unreachable!() };
+        respuesta.unwrap()
+    };
+    // Hasta que el usuario dice que sí, sin la dirección.
+    let bot = abrir(WebAppSource::Menu, &["otro"]).unwrap();
+    assert_eq!(bot.url, None);
+    assert!(abrir(WebAppSource::Menu, &[&bot.bot_id]).unwrap().url.is_some());
+    // Un botón que no es de una mini app.
+    let boton = |text: &str| WebAppSource::Button { message_id: "40".into(), row: 2, column: 1, text: text.into() };
+    assert_eq!(abrir(boton("Ver logs"), &[]), None);
+    assert!(abrir(boton("Mini app"), &[]).is_some());
+
+    let pedir = |id: &str, method: &str, params: &str| {
+        let p = WebAppRequestParams { bot_id: bot.bot_id.clone(), method: method.into(), params: params.into() };
+        nucleo.peticion_miniapp("fake-1", 7, id.into(), p);
+        let a = esperar(&rx, |a| matches!(a, Aviso::PeticionMiniApp { ventana: 7, id: i, .. } if i == id));
+        let Aviso::PeticionMiniApp { resultado, .. } = a else { unreachable!() };
+        resultado
+    };
+    assert_eq!(pedir("1", "saveStorageValue", r#"{"key":"a","value":"b"}"#).unwrap(), "true");
+    assert_eq!(pedir("2", "getStorageValues", r#"{"keys":["a"]}"#).unwrap(), r#"{"a":"b"}"#);
+    assert!(pedir("3", "otraCosa", "{}").is_err());
+
+    let p = SendWebAppDataParams { bot_id: bot.bot_id, button: "Abrir el panel".into(), data: "pedido 3".into() };
+    nucleo.datos_de_miniapp("fake-1", p);
+    let texto = |a: &Aviso| format!("{a:?}").contains("me ha mandado: pedido 3");
+    esperar(&rx, |a| matches!(a, Aviso::Mensaje { .. }) && texto(a));
+    drop(nucleo);
+    let _ = std::fs::remove_dir_all(&datos);
 }
 
 #[test]

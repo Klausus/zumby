@@ -98,6 +98,7 @@ mod lite;
 mod lottie;
 mod markdown;
 mod medios;
+mod miniapps;
 mod paquetes;
 mod presencia;
 mod procesos;
@@ -271,6 +272,7 @@ pub struct App {
     /// Por dónde va el historial que manda el móvil al vincular: (cuenta, texto).
     historial_movil: RefCell<Option<(String, String)>>,
     reloj_historial: Timer,
+    pub miniapps: miniapps::MiniApps,
     /// Nombre propio en cada cuenta (llega al vincular).
     nombres: RefCell<HashMap<String, String>>,
     prefs: RefCell<lista::Preferencias>,
@@ -578,6 +580,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         temblor_contenido: es_wayland(),
         estados: RefCell::default(),
         historial_movil: RefCell::default(),
+        miniapps: miniapps::MiniApps::default(),
         reloj_historial: Timer::default(),
         nombres: RefCell::default(),
         prefs: RefCell::new(prefs),
@@ -702,7 +705,24 @@ fn main() -> Result<(), Box<dyn Error>> {
             } else if let Some((id, que)) = accion.as_deref().and_then(|a| a.split_once(':')) {
                 let ultimo = c.ventana.get_mensajes().iter().last().map(|m| m.id.to_string()).unwrap_or_default();
                 let id = if id == "ultimo" { ultimo.as_str() } else { id };
-                if id == "canal" {
+                if id == "miniapp" {
+                    // `menu` o `tecla` (la del bot de pruebas); con `-ya`, dice que sí a la pregunta.
+                    let (v, ya, tecla) = (c.ventana.as_weak(), que.ends_with("-ya"), que.starts_with("tecla"));
+                    if tecla {
+                        c.ventana.invoke_enviar_comando("/panel".into());
+                    }
+                    Timer::single_shot(Duration::from_millis(if tecla { 2000 } else { 800 }), move || {
+                        let Some(v) = v.upgrade() else { return };
+                        if tecla {
+                            v.invoke_pulsar_tecla("Abrir el panel".into());
+                        } else {
+                            v.invoke_abrir_app();
+                        }
+                        if ya {
+                            Timer::single_shot(Duration::from_millis(500), move || v.invoke_cerrar_dialogo_bot(true));
+                        }
+                    });
+                } else if id == "canal" {
                     // Cuando el módulo ha contestado con los datos del canal.
                     let (v, que) = (c.ventana.as_weak(), que.to_string());
                     Timer::single_shot(Duration::from_millis(1500), move || {
@@ -1059,6 +1079,13 @@ impl App {
                     c.respuesta_boton(self, respuesta);
                 }
             }
+            Aviso::MiniApp { cuenta, chat, origen, respuesta } => {
+                let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
+                if let Some(c) = abierta {
+                    c.llega_miniapp(self, origen, respuesta);
+                }
+            }
+            Aviso::PeticionMiniApp { ventana, id, resultado } => self.respuesta_a_miniapp(ventana, id, resultado),
             Aviso::Encontrado { cuenta, chat, turno, pagina, resultados } => {
                 let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
                 if let Some(c) = abierta {

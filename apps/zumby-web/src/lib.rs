@@ -7,8 +7,8 @@
 //! - **En una ventana aparte**: el ejecutable `zumby-web`, un proceso propio.
 //!
 //! Seguridad (CLAUDE.md §5):
-//! - **No se registra ningún manejador de IPC**: la página no puede llamar a nada de Zumby. La
-//!   app sí puede ejecutar scripts en ella (`evaluate_script`), por ejemplo para arrancar el vídeo.
+//! - **No se registra ningún manejador de IPC** en los vídeos y las webs: la página no puede llamar
+//!   a nada de Zumby. Las mini apps sí hablan con su ventana, y solo con ella ([`miniapp`]). La app sí puede ejecutar scripts en ella (`evaluate_script`), por ejemplo para arrancar el vídeo.
 //! - Las páginas propias y el fichero se sirven por el protocolo interno `zumbyweb`, que solo
 //!   da el fichero indicado (nada más del disco).
 //! - Solo se navega a nuestras páginas y a YouTube; las ventanas nuevas (enlaces con
@@ -18,6 +18,8 @@
 //! - `directa` (la buena): se abre la URL del reproductor con una cabecera Referer propia.
 //! - `iframe`: página propia con el reproductor oficial (IFrame API) en un iframe. Da el error 153.
 
+pub mod miniapp;
+
 use std::borrow::Cow;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -25,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use wry::http::{HeaderMap, HeaderValue, Request, Response, StatusCode, header};
-use wry::{NewWindowResponse, WebViewBuilder};
+use wry::{NewWindowResponse, PermissionResponse, WebViewBuilder};
 
 /// Protocolo interno. En macOS y Linux las páginas quedan en `zumbyweb://localhost/...`;
 /// en Windows, wry lo traduce a `http://zumbyweb.localhost/...`.
@@ -124,6 +126,70 @@ pub fn preparar<'a>(contenido: &Contenido, desde: f64) -> WebViewBuilder<'a> {
         }
         Contenido::Url(url) => builder.with_url(url),
     }
+}
+
+/// La web de una mini app. Sin cámara, micrófono, ubicación, descargas ni nada guardado de una vez
+/// para otra (lo que quiera guardar, en su nube). `al_salir` recibe los enlaces que no se abren en
+/// ella: los de Telegram y las ventanas nuevas.
+pub fn preparar_miniapp<'a>(
+    url: &str,
+    script: &str,
+    mensaje: impl Fn(String) + 'static,
+    al_salir: impl Fn(String) + Clone + 'static,
+) -> Result<WebViewBuilder<'a>, String> {
+    let prueba = url == miniapp::URL_PRUEBA;
+    let url = if prueba { url_interna(miniapp::PRUEBA) } else { url.to_string() };
+    if !prueba && !url.starts_with("https://") {
+        return Err("la mini app no tiene una dirección segura (https)".into());
+    }
+    let otra = al_salir.clone();
+    let mut builder = WebViewBuilder::new();
+    if prueba {
+        builder = builder.with_custom_protocol(PROTOCOLO.into(), |_, p| servir_miniapp(&p, miniapp::PRUEBA));
+    }
+    Ok(builder
+        .with_incognito(true)
+        .with_devtools(false)
+        .with_clipboard(false)
+        .with_initialization_script(script)
+        .with_permission_handler(|_| PermissionResponse::Deny)
+        .with_download_started_handler(|_, _| false)
+        .with_ipc_handler(move |p| mensaje(p.into_body()))
+        .with_navigation_handler(move |url| {
+            if miniapp::es_de_telegram(&url) {
+                al_salir(url);
+                return false;
+            }
+            url.starts_with("https://")
+                || url.starts_with("about:")
+                || url.starts_with("blob:")
+                || (prueba && url == url_interna(miniapp::PRUEBA))
+        })
+        .with_new_window_req_handler(move |url, _| {
+            otra(url);
+            NewWindowResponse::Deny
+        })
+        .with_url(url))
+}
+
+/// La barra de una mini app: una página nuestra que solo dice qué se ha pulsado.
+pub fn preparar_barra<'a>(pulsado: impl Fn(String) + 'static) -> WebViewBuilder<'a> {
+    WebViewBuilder::new()
+        .with_incognito(true)
+        .with_devtools(false)
+        .with_accept_first_mouse(true)
+        .with_custom_protocol(PROTOCOLO.into(), |_, p| servir_miniapp(&p, miniapp::BARRA))
+        .with_ipc_handler(move |p| pulsado(p.into_body()))
+        .with_navigation_handler(|url| url == url_interna(miniapp::BARRA))
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_url(url_interna(miniapp::BARRA))
+}
+
+fn servir_miniapp(peticion: &Request<Vec<u8>>, cual: &str) -> Respuesta {
+    if peticion.uri().path().trim_start_matches('/') != cual {
+        return estado(StatusCode::NOT_FOUND);
+    }
+    pagina(if cual == miniapp::BARRA { include_str!("barra.html") } else { include_str!("prueba.html") }.into())
 }
 
 fn url_interna(pagina: &str) -> String {

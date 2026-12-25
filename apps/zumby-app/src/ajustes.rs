@@ -282,7 +282,7 @@ impl Ajustes {
         for pid in procesos::hijos(yo).into_iter().filter(|p| !modulos.contains(p)) {
             let ejecutable = procesos::nombre(pid).unwrap_or_else(|| format!("proceso {pid}"));
             let (nombre, detalle) = match ejecutable.as_str() {
-                "zumby-web" => ("Visor de vídeo".to_string(), "Vídeo en ventana aparte".to_string()),
+                "zumby-web" => ("Visor".to_string(), "Un vídeo en ventana aparte o una mini app".to_string()),
                 _ => (ejecutable, "Abierto por Zumby".to_string()),
             };
             let (memoria, cpu) = medir(pid);

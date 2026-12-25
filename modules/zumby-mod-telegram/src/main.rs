@@ -10,6 +10,7 @@
 //!   compilar o al ejecutar; al desarrollar, de `~/.config/zumby/dev.env`. Nunca se muestran.
 
 mod convertir;
+mod miniapps;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
@@ -38,6 +39,7 @@ use zumby_protocol::{
     PostStoryParams, SearchPostsParams, SearchPublicParams, SetChatOpenParams, SetMutedParams, StoryAudience,
     StoryPermission, StoryViewer, StoryViewers, StoryViewersParams, ViewMessagesParams,
 };
+use zumby_protocol::{CloseWebAppParams, OpenWebAppParams, SendWebAppDataParams, WebAppRequestParams};
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 
 /// Chats que se cargan de la lista principal (los más recientes).
@@ -542,6 +544,29 @@ async fn atender_chat(m: &Arc<Modulo>, metodo: &str, params: Value, hilo: Option
         methods::PRESS_BUTTON => {
             let p: PressButtonParams = parametros(params)?;
             Ok(json!(pulsar_boton(m, &p).await?))
+        }
+        methods::OPEN_WEB_APP => {
+            let p: OpenWebAppParams = parametros(params)?;
+            Ok(json!(miniapps::abrir(m, &p).await?))
+        }
+        methods::CLOSE_WEB_APP => {
+            let p: CloseWebAppParams = parametros(params)?;
+            functions::close_web_app(id_numerico(&p.launch_id)?, m.cliente()).await.map_err(error_td)?;
+            Ok(Value::Null)
+        }
+        methods::SEND_WEB_APP_DATA => {
+            let p: SendWebAppDataParams = parametros(params)?;
+            functions::send_web_app_data(id_numerico(&p.bot_id)?, p.button, p.data, m.cliente())
+                .await
+                .map_err(error_td)?;
+            Ok(Value::Null)
+        }
+        methods::WEB_APP_REQUEST => {
+            let p: WebAppRequestParams = parametros(params)?;
+            let bot = id_numerico(&p.bot_id)?;
+            let enums::CustomRequestResult::CustomRequestResult(r) =
+                functions::send_web_app_custom_request(bot, p.method, p.params, m.cliente()).await.map_err(error_td)?;
+            Ok(json!(r.result))
         }
         methods::EDIT => {
             let p: EditParams = parametros(params)?;
@@ -1943,6 +1968,7 @@ async fn info_chat(m: &Arc<Modulo>, chat: i64) -> Result<ChatInfo, RpcError> {
                     let enums::User::User(usuario) =
                         functions::get_user(u.user_id, m.cliente()).await.map_err(error_td)?;
                     info.bot = Some(BotInfo {
+                        web_app: miniapps::boton(b.menu_button.as_ref(), &usuario.r#type),
                         username: usuario.usernames.and_then(|n| n.active_usernames.into_iter().next()),
                         commands: b.commands.into_iter().map(comando).collect(),
                     });
@@ -1977,7 +2003,7 @@ async fn bots_de_grupo(m: &Modulo, bots: Vec<types::BotCommands>) -> Vec<BotInfo
     for b in bots.into_iter().filter(|b| !b.commands.is_empty()).take(10) {
         let Ok(enums::User::User(u)) = functions::get_user(b.bot_user_id, m.cliente()).await else { continue };
         let username = u.usernames.and_then(|n| n.active_usernames.into_iter().next());
-        lista.push(BotInfo { username, commands: b.commands.into_iter().map(comando).collect() });
+        lista.push(BotInfo { username, commands: b.commands.into_iter().map(comando).collect(), web_app: None });
     }
     lista
 }

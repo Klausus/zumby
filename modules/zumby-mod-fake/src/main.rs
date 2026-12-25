@@ -496,6 +496,13 @@ fn atender(
             enviado.reply_to = p.reply_to;
             Ok(json!(enviado))
         }
+        methods::OPEN_WEB_APP => Ok(json!(bot::abrir_miniapp(&parametros(params)?))),
+        methods::CLOSE_WEB_APP => Ok(Value::Null),
+        methods::SEND_WEB_APP_DATA => {
+            bot::datos(salida, &parametros(params)?);
+            Ok(Value::Null)
+        }
+        methods::WEB_APP_REQUEST => Ok(json!(bot::nube(&parametros(params)?)?)),
         methods::PRESS_BUTTON => {
             let p: zumby_protocol::PressButtonParams = parametros(params)?;
             Ok(json!(bot::pulsar(salida, &p)?))

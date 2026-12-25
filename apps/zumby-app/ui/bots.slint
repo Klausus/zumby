@@ -5,7 +5,7 @@ import { ScrollView, ListView } from "std-widgets.slint";
 import { Estilo } from "comunes.slint";
 
 // Qué hace un botón: avisar al bot, abrir una web, copiar un texto o algo que Zumby no sabe hacer.
-export enum TipoBoton { avisar, web, copiar, buscar, compartir, no-soportado }
+export enum TipoBoton { avisar, web, copiar, buscar, compartir, mini-app, no-soportado }
 
 export struct BotonBot {
     texto: string,
@@ -182,11 +182,12 @@ component Tecla inherits Rectangle {
         height: 12px;
         viewbox-width: 16;
         viewbox-height: 16;
-        // Flecha hacia fuera (web), dos hojas (copiar) o prohibido (no se puede desde Zumby).
+        // Flecha hacia fuera (web), dos hojas (copiar), una ventana (mini app) o prohibido (no se puede desde Zumby).
         commands: root.tipo == TipoBoton.web ? "M 6 3 L 3 3 L 3 13 L 13 13 L 13 10 M 9 2.5 L 13.5 2.5 L 13.5 7 M 13.5 2.5 L 7.5 8.5"
             : root.tipo == TipoBoton.copiar ? "M 5.5 5.5 L 13.5 5.5 L 13.5 13.5 L 5.5 13.5 Z M 10.5 5.5 L 10.5 2.5 L 2.5 2.5 L 2.5 10.5 L 5.5 10.5"
             : root.tipo == TipoBoton.compartir ? "M 6 4 L 2 8 L 6 12 M 2 8 L 9 8 A 4.5 4.5 0 0 1 13.5 12.5"
             : root.tipo == TipoBoton.buscar ? "M 11.5 7 A 4.5 4.5 0 1 1 2.5 7 A 4.5 4.5 0 1 1 11.5 7 M 10.4 10.4 L 14 14"
+            : root.tipo == TipoBoton.mini-app ? "M 2.5 3 L 13.5 3 L 13.5 13 L 2.5 13 Z M 2.5 6 L 13.5 6"
             : "M 14 8 A 6 6 0 1 1 2 8 A 6 6 0 1 1 14 8 M 3.8 3.8 L 12.2 12.2";
         stroke: #1f5fb8;
         stroke-width: 1.3px;

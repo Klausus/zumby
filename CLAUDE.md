@@ -242,7 +242,7 @@ Lo que el webview daba hecho y aquí hay que resolver:
 
 ### Seguridad de `zumby-web`
 
-- **El contenido web no tiene ningún puente hacia el core**: `zumby-web` no expone comandos al JavaScript de la página. Solo la app le dice qué abrir.
+- **El contenido web no tiene ningún puente hacia el core**: `zumby-web` no expone comandos al JavaScript de la página. Solo la app le dice qué abrir. Las mini apps de los bots hablan con su ventana, y de ahí a la app solo pasan tres cosas (§13, fase 7).
 - Cada página se abre en una ventana aislada, sin acceso a ficheros locales salvo el que se le pasa (vídeo o PDF).
 - Los enlaces que se pulsen dentro de una web externa se abren en el navegador del sistema.
 - **YouTube (probado en la fase 0):** el reproductor (`youtube-nocookie.com/embed/<id>`) se abre directamente en la ventana con la cabecera **Referer `https://zumby.klausus.dev/`**. Metido en un iframe de una página propia (`zumbyweb://`) da el error 153 (§7).
@@ -676,7 +676,12 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - **Qué está haciendo el otro:** `TypingEvent.activity`: «está enviando un vídeo…», «está grabando una nota de voz…» (en todos los chats).
      - **Botón de compartir con otro chat (25/12/2026):** `ButtonAction::InlineOther`; se elige el chat y se abre con `@bot texto` en el cuadro, sin enviar nada.
      - **Comandos de los bots de un grupo (25/12/2026):** salen al escribir `/`, como `/estado@despliegues_bot` (`ChatInfo.group_bots`), para que solo conteste ese.
-     - Pendiente: las mini apps en `zumby-web`.
+     - **Mini apps (25/12/2026):** desde un botón de un mensaje, del teclado del bot, el botón del bot al lado del cuadro («Panel»; sustituye a «Menú», y los comandos siguen con `/`) o un enlace `t.me/bot/app` o `?startapp`. `src/miniapps.rs` en la app y `miniapps.rs` en el módulo.
+       - Se abren en `zumby-web miniapp`, **un proceso y una ventana aparte** (420×720), sin guardar nada de una vez para otra. `miniapp.rs` decide qué hace cada mensaje de la página; `ventana_miniapp.rs`, la ventana, con los botones y los diálogos que pide dibujados en otra vista que ella no puede tocar.
+       - **La dirección dice quién eres:** la primera vez con cada bot se pregunta, y hasta entonces el módulo no la pide (`open_web_app`, con los bots de confianza; en `preferencias.json`, `miniapps`). Va por la entrada del proceso, nunca en la línea de órdenes ni en el registro.
+       - A la app solo le llegan un texto para el bot (solo si se abrió desde su teclado), enlaces de Telegram y lo que guarda en la nube del bot (`web_app_request`). **Se niegan** el teléfono, el permiso para escribirte, pagos, portapapeles, cámara, micrófono, ubicación, descargas y biometría.
+       - Comprobado con la página de demostración de Telegram (`https://webappcontent.telegram.org/demo`), sin cuenta: su biblioteca se entiende con la nuestra. **Sin probar con bots reales**, ni en Windows y Linux (en Linux no salen los botones de abajo ni los diálogos).
+       - Pruebas: `/panel` en el bot de pruebas; `--accion miniapp:menu|tecla` (con `-ya`, acepta) y `ZUMBY_MINIAPP_PROBAR=0,3` (pulsa esos botones de la página de pruebas); `zumby-web miniapp --registro` apunta lo que se dicen.
    - **Reenviar (25/12/2026):** clic derecho › «Reenviar…», a uno o varios chats de la misma cuenta en los que se pueda escribir (hasta 20), con buscador (`src/compartir.rs`, `ui/compartir.slint`; el mismo diálogo que el botón de compartir de los bots). Un álbum va entero.
      - `forward {chat_id, message_ids, to_chat_id}`, `MessageActions.can_forward` (hay chats que no lo dejan) y `Aviso::Reenviado`, con los chats a los que ha llegado y el error si falla alguno.
      - Encima del mensaje, «Reenviado de Ana» (`ChatMessage.forwarded_from`, columna `reenviado_de`, migración 15). Los guardados de antes dicen solo «Reenviado» hasta que se vuelven a pedir: `message_format` no cambia por esto.

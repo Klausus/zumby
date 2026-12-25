@@ -65,6 +65,30 @@ pub fn invitacion(url: &str) -> Option<String> {
     vale.then(|| format!("https://t.me/+{codigo}"))
 }
 
+/// Si puede ser de una mini app de Telegram: `t.me/bot/app` o `t.me/bot?startapp=…` (lo confirma el
+/// servicio).
+pub fn de_miniapp(url: &str) -> bool {
+    let sin_web = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+    let Some((servidor, ruta)) = sin_web.and_then(|r| r.split_once('/')) else { return false };
+    if !["t.me", "www.t.me", "telegram.me", "telegram.dog"].contains(&servidor.to_ascii_lowercase().as_str()) {
+        return false;
+    }
+    let ruta = ruta.split('#').next().unwrap_or_default();
+    let (camino, parametros) = ruta.split_once('?').unwrap_or((ruta, ""));
+    let mut partes = camino.split('/').filter(|p| !p.is_empty());
+    let (Some(bot), app, None) = (partes.next(), partes.next(), partes.next()) else { return false };
+    let nombre = |t: &str| t.len() >= 3 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    // `t.me/canal/12` es un mensaje y `t.me/joinchat/…`, `t.me/addstickers/…`, otras cosas.
+    let otra = ["joinchat", "share", "login", "invoice", "proxy", "socks", "boost", "setlanguage", "addlist", "bg"];
+    if !nombre(bot) || bot.starts_with("add") || otra.contains(&bot) {
+        return false;
+    }
+    match app {
+        Some(app) => nombre(app) && !solo_cifras(app),
+        None => parametros.split('&').any(|p| p == "startapp" || p.starts_with("startapp=")),
+    }
+}
+
 fn solo_cifras(texto: &str) -> bool {
     let codigo = texto.split(['/', '?', '#']).next().unwrap_or_default();
     codigo.chars().all(|c| c.is_ascii_digit())
@@ -116,6 +140,25 @@ mod tests {
             ["https://t.me/+34600112233", "https://t.me/rustaldia", "https://t.me/+", "https://malo.dev/+AbC", "hola"]
         {
             assert_eq!(invitacion(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn enlaces_de_mini_apps() {
+        for url in ["https://t.me/x_bot/panel", "https://t.me/x_bot/panel?startapp=a", "https://T.me/x_bot?startapp"] {
+            assert!(de_miniapp(url), "{url}");
+        }
+        for url in [
+            "https://t.me/x_bot",
+            "https://t.me/x_bot?start=1",
+            "https://t.me/canal/1234",
+            "https://t.me/addstickers/Gatos",
+            "https://t.me/joinchat/AbCdEf",
+            "https://t.me/+AbCdEf",
+            "https://t.me/c/123/456",
+            "https://malo.dev/x_bot/panel",
+        ] {
+            assert!(!de_miniapp(url), "{url}");
         }
     }
 

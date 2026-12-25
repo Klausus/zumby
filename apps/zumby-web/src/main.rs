@@ -6,12 +6,18 @@
 //!   zumby-web video <ruta>                     visor de un vídeo local
 //!   zumby-web youtube <id> [iframe|directa]    reproductor de YouTube
 //!   zumby-web url <url-http(s)>                una web cualquiera
+//!   zumby-web miniapp                          una mini app de Telegram (`miniapp::Apertura` por la
+//!                                              entrada; después, un JSON por línea en cada sentido)
 //! Opciones (para pruebas):
 //!   --desde S         empieza el vídeo en el segundo S (al sacarlo del chat sigue donde iba)
 //!   --diagnostico S   imprime cada segundo, durante S s, el estado de la página
 //!   --salir-tras S    se cierra a los S s
+//!   --probar N,N      (miniapp, con su página de pruebas) pulsa esos botones al cargar
+//!   --registro        (miniapp) apunta lo que se dicen la página y la ventana
 //!
 //! Falta (fase 1): hablar con la app por JSON-RPC por stdio (abrir, cerrar, varias ventanas).
+
+mod ventana_miniapp;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,6 +38,21 @@ struct Argumentos {
 }
 
 fn main() -> wry::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "miniapp") {
+        let valor = |o: &str| args.iter().position(|a| a == o).and_then(|i| args.get(i + 1));
+        // Cuando la abre la app, por la variable de entorno.
+        let probar = valor("--probar").cloned().or_else(|| std::env::var("ZUMBY_MINIAPP_PROBAR").ok());
+        let probar = probar.map(|v| v.split(',').filter_map(|n| n.parse().ok()).collect());
+        let salir = valor("--salir-tras").and_then(|s| s.parse().ok());
+        if let Err(e) =
+            ventana_miniapp::abrir(probar.unwrap_or_default(), salir, args.iter().any(|a| a == "--registro"))
+        {
+            eprintln!("[zumby-web] no se pudo abrir la mini app: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let Argumentos { contenido, desde, diagnostico, salir_tras } = argumentos().unwrap_or_else(|e| {
         eprintln!("[zumby-web] {e}");
         eprintln!(

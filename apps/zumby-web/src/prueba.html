@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>Mini app de pruebas</title>
+<style>body{font:14px 'Segoe UI',-apple-system,sans-serif;margin:0;padding:16px;color:#1b2633}button{display:block;width:100%;margin:6px 0;padding:9px;border:1px solid #b5cbe6;border-radius:6px;background:#f5f9fe;font:inherit;text-align:left}pre{background:#f5f9fe;padding:8px;min-height:90px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}</style>
+</head><body>
+<h2>Mini app de pruebas</h2>
+<div id="b"></div><pre id="r"></pre>
+<script>
+const manda = (e, d) => window.TelegramWebviewProxy.postEvent(e, JSON.stringify(d ?? {}));
+const apunta = (t) => { r.textContent = t + "\n" + r.textContent; };
+window.Telegram = { WebView: { receiveEvent: (e, d) => apunta(e + " " + JSON.stringify(d)) } };
+const pruebas = {
+  "Botón de abajo": () => manda("web_app_setup_main_button", { is_visible: true, is_active: true, text: "Desplegar v2.14.0" }),
+  "Segundo botón y atrás": () => { manda("web_app_setup_secondary_button", { is_visible: true, text: "Más tarde" }); manda("web_app_setup_back_button", { is_visible: true }); },
+  "Quitar los botones": () => { for (const b of ["main", "secondary", "back"]) manda(`web_app_setup_${b}_button`, { is_visible: false }); },
+  "Diálogo": () => manda("web_app_open_popup", { title: "Desplegar", message: "¿Desplegar v2.14.0 en PRO?", buttons: [{ id: "no", type: "cancel" }, { id: "si", type: "destructive", text: "Desplegar" }] }),
+  "Guardar en la nube": () => manda("web_app_invoke_custom_method", { req_id: "1", method: "saveStorageValue", params: { key: "a", value: "b" } }),
+  "Leer de la nube": () => manda("web_app_invoke_custom_method", { req_id: "2", method: "getStorageValues", params: { keys: ["a"] } }),
+  "Pedir el teléfono": () => manda("web_app_request_phone"),
+  "Micrófono": () => navigator.mediaDevices.getUserMedia({ audio: true }).then(() => apunta("¡con micrófono!"), (e) => apunta("micrófono: " + e.name)),
+  "Preguntar al cerrar": () => manda("web_app_setup_closing_behavior", { need_confirmation: true }),
+  "Medidas": () => setTimeout(() => manda("medidas", { ancho: innerWidth, alto: innerHeight, dicho: r.textContent.slice(0, 900) }), 1500),
+  "Mandar al bot y cerrar": () => manda("web_app_data_send", { data: "pedido de prueba" }),
+};
+for (const [n, f] of Object.entries(pruebas)) { const x = document.createElement("button"); x.textContent = n; x.onclick = f; b.append(x); }
+window.probar = (n) => Object.values(pruebas)[n]();
+manda("web_app_ready"); manda("web_app_request_viewport"); manda("web_app_request_theme");
+</script></body></html>

@@ -10,7 +10,7 @@ use std::time::Duration;
 use slint::{Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use zumby_core::protocolo::{
     BotButton, BotCommand, BotInfo, BotKeyboard, ButtonAction, FormattedText, InlineResult, InlineResults,
-    PressButtonResult, SendInlineResultParams,
+    PressButtonResult, SendInlineResultParams, WebAppSource,
 };
 
 use crate::conversacion::Conversacion;
@@ -28,11 +28,20 @@ pub struct Bot {
     teclado: RefCell<Option<BotKeyboard>>,
     /// El último botón pulsado pide elegir otro chat.
     en_otro_chat: Cell<bool>,
-    /// La web que se está preguntando si abrir.
-    web: RefCell<Option<String>>,
+    /// Lo que se está preguntando si abrir.
+    pregunta: RefCell<Option<Pregunta>>,
     /// La búsqueda en marcha o la que se está viendo (`@bot texto`).
     busqueda: RefCell<Busqueda>,
     espera: Timer,
+}
+
+enum Pregunta {
+    Web(String),
+    /// La mini app de un bot.
+    MiniApp {
+        origen: WebAppSource,
+        bot: String,
+    },
 }
 
 #[derive(Default)]
@@ -79,6 +88,7 @@ pub fn filas(botones: &[Vec<BotButton>]) -> ModelRc<FilaBotones> {
             ButtonAction::Copy { .. } => TipoBoton::Copiar,
             ButtonAction::Inline => TipoBoton::Buscar,
             ButtonAction::InlineOther => TipoBoton::Compartir,
+            ButtonAction::WebApp => TipoBoton::MiniApp,
             ButtonAction::Unsupported => TipoBoton::NoSoportado,
         },
     };
@@ -119,6 +129,8 @@ impl Conversacion {
         self.ventana.set_subtitulo(subtitulo(bot, descripcion).into());
         self.bot.comandos.replace(bot.commands.clone());
         self.ventana.set_con_comandos(!bot.commands.is_empty());
+        let boton = bot.web_app.as_deref().map(crate::texto::una_linea).unwrap_or_default();
+        self.ventana.set_boton_app(boton.into());
         self.filtrar_comandos();
     }
 
@@ -356,6 +368,9 @@ impl Conversacion {
     /// Pulsa un botón del teclado del bot: se envía su texto. En un grupo, como respuesta al
     /// mensaje del bot (si no, muchos bots no lo ven).
     fn pulsar_tecla(&self, app: &App, texto: &str) {
+        if self.bot.teclado.borrow().as_ref().is_some_and(|t| t.web_apps.iter().any(|x| x == texto)) {
+            return self.pedir_miniapp(app, WebAppSource::Key { text: texto.into() });
+        }
         let respuesta = self.bot.teclado.borrow().as_ref().and_then(|t| t.message_id.clone());
         self.enviar_al_bot(app, texto, respuesta.filter(|_| self.ventana.get_grupo()));
     }
@@ -364,7 +379,16 @@ impl Conversacion {
     pub fn abrir_enlace(&self, app: &App, url: &str) {
         match url.strip_prefix(ENLACE_COMANDO) {
             Some(orden) => self.enviar_al_bot(app, orden, None),
-            None => crate::abrir_web(&self.cuenta, url),
+            None => self.abrir_web(app, url),
+        }
+    }
+
+    /// Un enlace: si parece de una mini app, se mira si lo es; lo demás, como siempre.
+    pub fn abrir_web(&self, app: &App, url: &str) {
+        if !self.cuenta.starts_with("wa") && crate::enlaces::de_miniapp(url) {
+            self.pedir_miniapp(app, WebAppSource::Link { url: url.into() });
+        } else {
+            crate::abrir_web(&self.cuenta, url);
         }
     }
 
@@ -382,13 +406,15 @@ impl Conversacion {
                 self.ventana.set_seguir(true);
                 app.nucleo.pulsar_boton(&self.cuenta, &self.chat, id, f, c, &boton.text);
             }
-            ButtonAction::Url { url } => self.preguntar_web(url),
+            ButtonAction::Url { url } => self.preguntar_web(app, url),
             ButtonAction::Copy { value } => {
                 self.ventana.invoke_copiar_texto(value.into());
                 self.avisar_un_rato("Copiado.".into());
             }
-            ButtonAction::Unsupported => {
-                self.avisar_un_rato("Zumby todavía no sabe hacer lo que pide este botón.".into());
+            // Las mini apps guardadas por versiones anteriores están como «no soportado»: se pregunta.
+            ButtonAction::WebApp | ButtonAction::Unsupported => {
+                let (message_id, text) = (id.to_string(), boton.text.clone());
+                self.pedir_miniapp(app, WebAppSource::Button { message_id, row: f, column: c, text });
             }
         }
     }
@@ -410,40 +436,62 @@ impl Conversacion {
             }
             Ok(PressButtonResult { url: Some(url), .. }) => {
                 self.avisar_un_rato(String::new());
-                self.preguntar_web(&url);
+                self.preguntar_web(app, &url);
             }
             Ok(PressButtonResult { text: Some(texto), alert: true, .. }) => {
                 self.avisar_un_rato(String::new());
-                self.bot.web.replace(None);
-                self.dialogo(&self.ventana.get_titulo(), &texto, false);
+                self.bot.pregunta.replace(None);
+                self.dialogo(&self.ventana.get_titulo(), &texto, "", false);
             }
             Ok(r) => self.avisar_un_rato(r.text.map(|t| crate::texto::una_linea(&t)).unwrap_or_default()),
         }
     }
 
     /// La dirección de un botón no se ve: se enseña antes de abrirla.
-    fn preguntar_web(&self, url: &str) {
-        self.bot.web.replace(Some(url.to_string()));
-        self.dialogo("¿Abrir esta web en el navegador?", url, true);
+    fn preguntar_web(&self, app: &App, url: &str) {
+        if crate::enlaces::de_miniapp(url) {
+            return self.abrir_web(app, url);
+        }
+        self.bot.pregunta.replace(Some(Pregunta::Web(url.to_string())));
+        self.dialogo("¿Abrir esta web en el navegador?", url, "Abrir", true);
     }
 
-    fn dialogo(&self, titulo: &str, texto: &str, web: bool) {
+    /// La primera vez con cada bot.
+    pub fn preguntar_miniapp(&self, origen: WebAppSource, bot: String, nombre: &str) {
+        self.bot.pregunta.replace(Some(Pregunta::MiniApp { origen, bot }));
+        // TODO(i18n): con Fluent (§9).
+        let nombre = crate::texto::una_linea(nombre);
+        let texto = format!(
+            "Es una web de «{nombre}», no de Zumby ni de Telegram. Sabrá tu nombre, tu usuario y tu foto de \
+             Telegram, y verá tu dirección IP.\n\nSi aceptas, no se vuelve a preguntar con este bot."
+        );
+        self.dialogo(&format!("¿Abrir la mini app de {nombre}?"), &texto, "Abrir", false);
+    }
+
+    /// `accion`: el botón que la hace; vacío, solo «Aceptar». `direccion`: se parte por cualquier letra.
+    fn dialogo(&self, titulo: &str, texto: &str, accion: &str, direccion: bool) {
         let v = &self.ventana;
         v.set_dialogo_bot_titulo(titulo.into());
         v.set_dialogo_bot_texto(texto.into());
-        v.set_dialogo_bot_web(web);
+        v.set_dialogo_bot_accion(accion.into());
+        v.set_dialogo_bot_web(direccion);
         v.set_dialogo_bot(true);
     }
 
-    pub fn cerrar_dialogo_bot(&self, abrir: bool) {
+    pub fn cerrar_dialogo_bot(&self, app: &App, abrir: bool) {
         self.ventana.set_dialogo_bot(false);
-        if let Some(url) = self.bot.web.take().filter(|_| abrir) {
-            crate::abrir_web(&self.cuenta, &url);
+        match self.bot.pregunta.take().filter(|_| abrir) {
+            Some(Pregunta::Web(url)) => crate::abrir_web(&self.cuenta, &url),
+            Some(Pregunta::MiniApp { origen, bot }) => {
+                app.confiar_en_miniapp(&self.cuenta, &bot);
+                self.pedir_miniapp(app, origen);
+            }
+            None => {}
         }
     }
 
     /// Una línea debajo de los mensajes que se va sola.
-    fn avisar_un_rato(&self, texto: String) {
+    pub fn avisar_un_rato(&self, texto: String) {
         self.envio.avisar_un_rato(self, texto, Duration::from_secs(6));
     }
 
@@ -479,6 +527,10 @@ impl Conversacion {
             let con = con.clone();
             move || con(&|c, _| c.menu())
         });
+        v.on_abrir_app({
+            let con = con.clone();
+            move || con(&|c, app| c.pedir_miniapp(app, WebAppSource::Menu))
+        });
         v.on_enviar_comando({
             let con = con.clone();
             move |orden| con(&|c, app| c.enviar_comando(app, &orden))
@@ -491,12 +543,13 @@ impl Conversacion {
             let con = con.clone();
             move || con(&|c, app| c.enviar_al_bot(app, "/start", None))
         });
-        v.on_cerrar_dialogo_bot(move |abrir| con(&|c, _| c.cerrar_dialogo_bot(abrir)));
+        v.on_cerrar_dialogo_bot(move |abrir| con(&|c, app| c.cerrar_dialogo_bot(app, abrir)));
     }
 
     /// Al montar otra conversación en la misma ventana (modo lite): sin nada del bot anterior.
     pub fn limpiar_bot(v: &crate::VentanaConversacion) {
         v.set_con_comandos(false);
+        v.set_boton_app(SharedString::new());
         v.set_comandos(ModelRc::default());
         v.set_teclado(ModelRc::default());
         v.set_sugerencia_bot(SharedString::new());
@@ -530,8 +583,8 @@ mod tests {
     fn comandos_de_los_bots_de_un_grupo() {
         let c = |n: &str| BotCommand { command: n.into(), description: "d".into() };
         let bots = [
-            BotInfo { username: Some("uno_bot".into()), commands: vec![c("estado"), c("ayuda")] },
-            BotInfo { username: None, commands: vec![c("ayuda")] },
+            BotInfo { username: Some("uno_bot".into()), commands: vec![c("estado"), c("ayuda")], web_app: None },
+            BotInfo { username: None, commands: vec![c("ayuda")], web_app: None },
         ];
         let todos = comandos_de_grupo(&bots);
         let nombres: Vec<&str> = todos.iter().map(|c| c.command.as_str()).collect();
@@ -563,7 +616,7 @@ mod tests {
 
     #[test]
     fn subtitulo_del_bot() {
-        let b = BotInfo { username: Some("x_bot".into()), commands: vec![] };
+        let b = BotInfo { username: Some("x_bot".into()), commands: vec![], web_app: None };
         assert_eq!(subtitulo(&b, Some("Hace\ncosas")), "@x_bot · Hace cosas");
         assert_eq!(subtitulo(&b, None), "@x_bot");
         assert_eq!(subtitulo(&BotInfo::default(), None), "Bot");

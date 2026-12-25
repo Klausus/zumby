@@ -1857,6 +1857,9 @@ export component VentanaConversacion inherits Window {
     in property <bool> bot;
     // Sus comandos: los que encajan con lo escrito (o todos, con «Menú») y el elegido.
     in property <bool> con-comandos;
+    // Lo que pone en el botón que abre la mini app del bot (vacío: no tiene).
+    in property <string> boton-app;
+    callback abrir-app();
     in property <[Comando]> comandos;
     in-out property <int> comando-elegido;
     // Lo que encuentra al escribir «@bot texto».
@@ -1879,6 +1882,7 @@ export component VentanaConversacion inherits Window {
     in property <bool> dialogo-bot;
     in property <string> dialogo-bot-titulo;
     in property <string> dialogo-bot-texto;
+    in property <string> dialogo-bot-accion;
     in property <bool> dialogo-bot-web;
     callback pulsar-boton(string, int, int);
     callback borrador-cambiado();
@@ -2453,7 +2457,35 @@ export component VentanaConversacion inherits Window {
                                             padding-left: 6px;
                                             padding-right: 8px;
                                             spacing: 2px;
-                                            if root.con-comandos: VerticalLayout {
+                                            // El del bot que tiene una mini app; los comandos siguen saliendo con «/».
+                                            if root.boton-app != "": VerticalLayout {
+                                                alignment: center;
+                                                Rectangle {
+                                                    width: min(150px, texto-app.preferred-width + 24px);
+                                                    height: 22px;
+                                                    border-radius: 11px;
+                                                    background: zona-app.has-hover ? #2477d9 : Estilo.acento;
+                                                    opacity: root.editando ? 0.5 : 1;
+                                                    texto-app := Text {
+                                                        width: min(126px, self.preferred-width);
+                                                        overflow: elide;
+                                                        text: root.boton-app;
+                                                        color: #ffffff;
+                                                        font-size: 12px;
+                                                        font-weight: 600;
+                                                    }
+
+                                                    zona-app := TouchArea {
+                                                        enabled: !root.editando;
+                                                        mouse-cursor: pointer;
+                                                        clicked => {
+                                                            root.abrir-app();
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            if root.con-comandos && root.boton-app == "": VerticalLayout {
                                                 alignment: center;
                                                 Rectangle {
                                                     width: 58px;
@@ -3474,14 +3506,14 @@ export component VentanaConversacion inherits Window {
                             spacing: 8px;
                             alignment: end;
                             BotonSecundario {
-                                texto: root.dialogo-bot-web ? "Cancelar" : "Aceptar";
+                                texto: root.dialogo-bot-accion != "" ? "Cancelar" : "Aceptar";
                                 clicked => {
                                     root.cerrar-dialogo-bot(false);
                                 }
                             }
 
-                            if root.dialogo-bot-web: BotonSecundario {
-                                texto: "Abrir";
+                            if root.dialogo-bot-accion != "": BotonSecundario {
+                                texto: root.dialogo-bot-accion;
                                 clicked => {
                                     root.cerrar-dialogo-bot(true);
                                 }

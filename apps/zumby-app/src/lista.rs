@@ -62,6 +62,8 @@ pub struct Preferencias {
     pub emoticonos_enviar: bool,
     /// Paquetes de emojis, del principal al último (`paquetes.rs`).
     pub paquetes: Vec<crate::paquetes::Elegido>,
+    /// Bots cuyas mini apps se abren sin preguntar: "cuenta/bot".
+    pub miniapps: BTreeSet<String>,
     /// Selector de emojis: los últimos usados y el tono de piel (de 1 a 5; 0, sin tono).
     pub emojis_recientes: Vec<String>,
     pub tono_piel: u8,
@@ -104,6 +106,7 @@ impl Default for Preferencias {
             emoticonos_letras: false,
             emoticonos_enviar: false,
             paquetes: Vec::new(),
+            miniapps: BTreeSet::new(),
             emojis_recientes: Vec::new(),
             tono_piel: 0,
             servicios_desactivados: BTreeSet::new(),

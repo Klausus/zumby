@@ -105,8 +105,8 @@ pub fn reacciones(info: Option<&types::MessageInteractionInfo>) -> Vec<zumby_pro
         .collect()
 }
 
-/// Los botones de un bot debajo de un mensaje. Los que abren algo de la app oficial (mini apps,
-/// pagos, juegos, menciones en otro chat…) van como «no soportado».
+/// Los botones de un bot debajo de un mensaje. Los que abren algo de la app oficial (pagos, juegos,
+/// menciones en otro chat…) van como «no soportado».
 pub fn botones(r: Option<&enums::ReplyMarkup>) -> Vec<Vec<BotButton>> {
     use enums::InlineKeyboardButtonType as T;
     let Some(enums::ReplyMarkup::InlineKeyboard(k)) = r else { return Vec::new() };
@@ -119,6 +119,7 @@ pub fn botones(r: Option<&enums::ReplyMarkup>) -> Vec<Vec<BotButton>> {
             T::LoginUrl(u) => ButtonAction::Url { url: u.url.clone() },
             T::SwitchInline(s) if matches!(s.target_chat, enums::TargetChat::Current) => ButtonAction::Inline,
             T::SwitchInline(s) if matches!(s.target_chat, enums::TargetChat::Chosen(_)) => ButtonAction::InlineOther,
+            T::WebApp(_) => ButtonAction::WebApp,
             T::CopyText(c) => ButtonAction::Copy { value: c.text.clone() },
             _ => ButtonAction::Unsupported,
         },
@@ -175,13 +176,16 @@ pub fn teclado(r: Option<&enums::ReplyMarkup>) -> Option<BotKeyboard> {
         .rows
         .iter()
         .map(|f| {
-            let de_texto = |b: &&types::KeyboardButton| matches!(b.r#type, enums::KeyboardButtonType::Text);
+            use enums::KeyboardButtonType as T;
+            let de_texto = |b: &&types::KeyboardButton| matches!(b.r#type, T::Text | T::WebApp(_));
             f.iter().filter(de_texto).map(|b| b.text.clone()).collect::<Vec<_>>()
         })
         .filter(|f| !f.is_empty())
         .collect();
+    let abre = |b: &&types::KeyboardButton| matches!(b.r#type, enums::KeyboardButtonType::WebApp(_));
     (!rows.is_empty()).then(|| BotKeyboard {
         rows,
+        web_apps: k.rows.iter().flatten().filter(abre).map(|b| b.text.clone()).collect(),
         message_id: None,
         placeholder: no_vacio(&k.input_field_placeholder),
     })

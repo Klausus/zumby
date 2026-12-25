@@ -35,6 +35,9 @@ use zumby_protocol::{
     SearchPublicParams, SetChatOpenParams, SetMutedParams, StoryPermission, StoryViewers, StoryViewersParams,
     ViewMessagesParams,
 };
+use zumby_protocol::{
+    CloseWebAppParams, OpenWebAppParams, SendWebAppDataParams, WebApp, WebAppRequestParams, WebAppSource,
+};
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
 
 use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
@@ -213,6 +216,19 @@ pub enum Aviso {
         cuenta: String,
         chat: String,
         respuesta: Result<PressButtonResult, String>,
+    },
+    /// La mini app que se ha pedido abrir ([`Nucleo::abrir_miniapp`]); `None`, no era una mini app.
+    MiniApp {
+        cuenta: String,
+        chat: String,
+        origen: WebAppSource,
+        respuesta: Result<Option<WebApp>, String>,
+    },
+    /// Lo que contesta el servicio a una mini app ([`Nucleo::peticion_miniapp`]).
+    PeticionMiniApp {
+        ventana: u64,
+        id: String,
+        resultado: Result<String, String>,
     },
     /// Lo que encuentra un bot ([`Nucleo::buscar_con_bot`]). `turno` es el de la petición.
     Encontrado {
@@ -1413,6 +1429,60 @@ impl Nucleo {
             };
             let respuesta = pulsar.await.map_err(|e| e.to_string());
             (interno.avisar)(Aviso::Boton { cuenta, chat, respuesta });
+        });
+    }
+
+    /// Pide una mini app. `confiados`: los bots a los que ya se ha dicho que sí (de los demás no llega
+    /// la dirección). Contesta con `Aviso::MiniApp`.
+    pub fn abrir_miniapp(&self, cuenta: &str, chat: &str, origen: WebAppSource, confiados: Vec<String>) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let (cuenta, chat) = (cuenta.to_string(), chat.to_string());
+        let params = OpenWebAppParams { chat_id: chat.clone(), source: origen.clone(), trusted: confiados };
+        runtime.spawn(async move {
+            let abrir = async {
+                let viva = interno.cuenta(&cuenta)?;
+                let valor = viva.cuenta.llamar(methods::OPEN_WEB_APP, json!(params)).await?;
+                Ok::<_, NucleoError>(serde_json::from_value(valor).map_err(ModuloError::from)?)
+            };
+            let respuesta = abrir.await.map_err(|e| e.to_string());
+            (interno.avisar)(Aviso::MiniApp { cuenta, chat, origen, respuesta });
+        });
+    }
+
+    /// Algo que pide una mini app a su bot. Contesta con `Aviso::PeticionMiniApp`, con la misma
+    /// `ventana` y el mismo `id`.
+    pub fn peticion_miniapp(&self, cuenta: &str, ventana: u64, id: String, p: WebAppRequestParams) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let cuenta = cuenta.to_string();
+        runtime.spawn(async move {
+            let pedir = async {
+                let viva = interno.cuenta(&cuenta)?;
+                let valor = viva.cuenta.llamar(methods::WEB_APP_REQUEST, json!(p)).await?;
+                Ok::<_, NucleoError>(serde_json::from_value(valor).map_err(ModuloError::from)?)
+            };
+            let resultado = pedir.await.map_err(|e| e.to_string());
+            (interno.avisar)(Aviso::PeticionMiniApp { ventana, id, resultado });
+        });
+    }
+
+    /// Manda al bot lo que le da su mini app.
+    pub fn datos_de_miniapp(&self, cuenta: &str, p: SendWebAppDataParams) {
+        self.pedir_sin_respuesta(cuenta, methods::SEND_WEB_APP_DATA, json!(p));
+    }
+
+    /// Se ha cerrado una mini app.
+    pub fn miniapp_cerrada(&self, cuenta: &str, apertura: &str) {
+        let p = CloseWebAppParams { launch_id: apertura.into() };
+        self.pedir_sin_respuesta(cuenta, methods::CLOSE_WEB_APP, json!(p));
+    }
+
+    fn pedir_sin_respuesta(&self, cuenta: &str, metodo: &'static str, params: serde_json::Value) {
+        let (interno, id) = (self.interno.clone(), cuenta.to_string());
+        self.en_segundo_plano(cuenta, async move {
+            interno.cuenta(&id)?.cuenta.llamar(metodo, params).await?;
+            Ok(())
         });
     }
 

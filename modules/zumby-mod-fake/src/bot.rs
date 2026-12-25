@@ -1,6 +1,7 @@
 //! El bot de pruebas, «Despliegues» (como `docs/mockup/Bot.dc.html`): botones, comandos, teclado y
 //! un mensaje que se va editando.
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -8,8 +9,8 @@ use serde_json::json;
 use zumby_protocol::{
     BotButton, BotCommand, BotInfo, BotKeyboard, ButtonAction, ChatActivity, ChatInfo, ChatKeyboardEvent, ChatMessage,
     EntityKind, FormattedText, InlineQueryParams, InlineResult, InlineResults, MediaFile, MessageContent,
-    MessageDeletedEvent, MessageEditedEvent, MessageStatus, PressButtonParams, PressButtonResult, RpcError, TextEntity,
-    TypingEvent, events,
+    MessageDeletedEvent, MessageEditedEvent, MessageStatus, OpenWebAppParams, PressButtonParams, PressButtonResult,
+    RpcError, SendWebAppDataParams, TextEntity, TypingEvent, WebApp, WebAppRequestParams, WebAppSource, events,
 };
 
 use crate::{Salida, ahora, buscar_mensaje, mensaje_nuevo, recordar};
@@ -22,9 +23,12 @@ const COMANDOS: &[(&str, &str)] = &[
     ("desplegar", "Lanzar un despliegue"),
     ("video", "Bajar un vídeo"),
     ("logs", "Últimas líneas de log"),
+    ("panel", "Un botón que abre la mini app"),
     ("ayuda", "Lista de comandos"),
 ];
 const LOGS: &str = "10:02 build ok\n10:03 tests ok (128)\n10:03 imagen subida";
+
+const TECLA_PANEL: &str = "Abrir el panel";
 
 static TECLADO: Mutex<Option<BotKeyboard>> = Mutex::new(None);
 
@@ -54,7 +58,7 @@ fn estado() -> (FormattedText, Vec<Vec<BotButton>>) {
         vec![boton("Abrir panel web", ButtonAction::Url { url: "https://example.com/panel?entorno=preprod".into() })],
         vec![
             boton("Copiar versión", ButtonAction::Copy { value: "v2.14.0".into() }),
-            boton("Mini app", ButtonAction::Unsupported),
+            boton("Mini app", ButtonAction::WebApp),
         ],
         vec![
             boton("Buscar una versión 🔎", ButtonAction::Inline),
@@ -105,6 +109,7 @@ pub fn info() -> ChatInfo {
                 .iter()
                 .map(|(c, d)| BotCommand { command: (*c).into(), description: (*d).into() })
                 .collect(),
+            web_app: Some("Panel".into()),
         }),
         keyboard: TECLADO.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         ..ChatInfo::default()
@@ -215,6 +220,47 @@ pub fn es_de(consulta: &str, resultado: &str) -> bool {
     buscar(&p).results.iter().any(|r| r.id == resultado)
 }
 
+/// La mini app de pruebas, que está en `zumby-web`.
+pub fn abrir_miniapp(p: &OpenWebAppParams) -> Option<WebApp> {
+    let es = match &p.source {
+        WebAppSource::Button { text, .. } => text == "Mini app",
+        WebAppSource::Key { text } => text == TECLA_PANEL,
+        WebAppSource::Menu => true,
+        WebAppSource::Link { url } => url.contains(USUARIO),
+    };
+    let url = p.trusted.iter().any(|b| b == USUARIO).then(|| "zumbyweb://localhost/prueba.html".into());
+    es.then(|| WebApp { bot_id: USUARIO.into(), bot_name: AUTOR.1.into(), url, launch_id: Some("1".into()) })
+}
+
+/// Su nube: lo que guarda la mini app, mientras dure el proceso.
+pub fn nube(p: &WebAppRequestParams) -> Result<String, RpcError> {
+    static NUBE: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+    let mut nube = NUBE.lock().unwrap_or_else(|e| e.into_inner());
+    let v: serde_json::Value = serde_json::from_str(&p.params).unwrap_or_default();
+    let claves = || v["keys"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(String::from));
+    let r = match p.method.as_str() {
+        "saveStorageValue" => {
+            nube.insert(v["key"].as_str().unwrap_or_default().into(), v["value"].as_str().unwrap_or_default().into());
+            json!(true)
+        }
+        "getStorageValues" => {
+            json!(claves().map(|k| (k.clone(), nube.get(&k).cloned().unwrap_or_default())).collect::<BTreeMap<_, _>>())
+        }
+        "getStorageKeys" => json!(nube.keys().collect::<Vec<_>>()),
+        "deleteStorageValues" => {
+            claves().for_each(|k| drop(nube.remove(&k)));
+            json!(true)
+        }
+        _ => return Err(RpcError::new(1000, "METHOD_INVALID")),
+    };
+    Ok(r.to_string())
+}
+
+/// Lo que manda la mini app al terminar.
+pub fn datos(salida: &Salida, p: &SendWebAppDataParams) {
+    decir(salida, FormattedText::plain(format!("La mini app me ha mandado: {}", p.data)), vec![]);
+}
+
 /// Contesta a lo que se le escribe.
 pub fn contestar(salida: Salida, recibido: String) {
     std::thread::spawn(move || {
@@ -224,6 +270,17 @@ pub fn contestar(salida: Salida, recibido: String) {
         std::thread::sleep(Duration::from_millis(500));
         escribiendo(false);
         match recibido.trim() {
+            "/panel" => {
+                decir(&salida, FormattedText::plain("Aquí tienes el panel."), vec![]);
+                poner_teclado(
+                    &salida,
+                    Some(BotKeyboard {
+                        rows: vec![vec![TECLA_PANEL.into(), "/estado".into()]],
+                        web_apps: vec![TECLA_PANEL.into()],
+                        ..BotKeyboard::default()
+                    }),
+                );
+            }
             "/estado" => {
                 let (texto, botones) = estado();
                 decir(&salida, texto, botones);
@@ -234,6 +291,7 @@ pub fn contestar(salida: Salida, recibido: String) {
                 poner_teclado(
                     &salida,
                     Some(BotKeyboard {
+                        web_apps: vec![],
                         rows: rows.to_vec(),
                         placeholder: Some("Elige un entorno".into()),
                         message_id: None,

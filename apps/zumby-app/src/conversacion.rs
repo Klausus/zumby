@@ -2105,7 +2105,7 @@ impl Conversacion {
                     f64::from(yt.desde),
                     modo.unwrap_or_else(video::modo_por_defecto),
                 ),
-                None => crate::abrir_web(&self.cuenta, &url),
+                None => self.abrir_web(app, &url),
             }
             return;
         }
