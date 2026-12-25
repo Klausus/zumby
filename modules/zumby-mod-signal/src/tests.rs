@@ -9,6 +9,9 @@ use presage::model::contacts::Contact;
 use presage::model::groups::Group;
 use presage::proto::{EditMessage, NullMessage, TypingMessage, typing_message};
 
+use libsignal_message_backup::proto::backup as pb;
+use protobuf::{Message as _, MessageField};
+
 use super::*;
 
 const YO: u128 = 1;
@@ -66,7 +69,7 @@ impl Prueba {
                 profile_key: Vec::new(),
                 expire_timer: 0,
                 expire_timer_version: 1,
-                inbox_position: 0,
+                inbox_position: 1,
                 avatar: None,
             };
             almacen.save_contact(&contacto).await.unwrap();
@@ -299,4 +302,196 @@ async fn los_temporales_desaparecen() {
     let eventos = p.eventos();
     assert_eq!((eventos[0].0.as_str(), &eventos[0].1["gone"]), (events::MESSAGE_DELETED, &json!(true)));
     assert!(p.historial(&id, None, 50).await.is_empty());
+}
+
+/// Los contactos sin número (casi todos) salen; quien solo se conoce de un grupo, no.
+#[tokio::test]
+async fn que_contactos_salen() {
+    let p = Prueba::nueva("contactos").await;
+    let mut almacen = p.m.almacen().unwrap();
+    for (n, nombre, inbox_position) in [(10, "Sin número", 1), (11, "De un grupo", 0)] {
+        let mut c = almacen.contact_by_id(&quien(ANA)).await.unwrap().unwrap();
+        (c.uuid, c.name, c.phone_number, c.inbox_position) = (Uuid::from_u128(n), nombre.into(), None, inbox_position);
+        almacen.save_contact(&c).await.unwrap();
+    }
+    let titulos: Vec<String> = p.m.chats().await.unwrap().into_iter().map(|c| c.title).collect();
+    assert!(titulos.contains(&"Sin número".to_string()));
+    assert!(!titulos.contains(&"De un grupo".to_string()));
+}
+
+// ───────────────────────────── La copia del móvil ─────────────────────────────
+
+type Suceso = pb::frame::Item;
+
+fn persona(id: u64, n: u128) -> Suceso {
+    let aci = Some(Uuid::from_u128(n).as_bytes().to_vec());
+    let c = pb::Contact { aci, ..Default::default() };
+    let d = if n == YO {
+        pb::recipient::Destination::Self_(Default::default())
+    } else {
+        pb::recipient::Destination::Contact(c)
+    };
+    Suceso::Recipient(pb::Recipient { id, destination: Some(d), ..Default::default() })
+}
+
+fn chat(id: u64, recipient: u64) -> Suceso {
+    Suceso::Chat(pb::Chat { id, recipientId: recipient, ..Default::default() })
+}
+
+fn dicho(t: &str) -> Option<pb::chat_item::Item> {
+    let text = MessageField::some(pb::Text { body: t.into(), ..Default::default() });
+    Some(pb::chat_item::Item::StandardMessage(pb::StandardMessage { text, ..Default::default() }))
+}
+
+fn recibido(chat: u64, autor: u64, ts: u64, t: &str, read: bool) -> pb::ChatItem {
+    let i = pb::chat_item::IncomingMessageDetails { read, ..Default::default() };
+    pb::ChatItem {
+        chatId: chat,
+        authorId: autor,
+        dateSent: ts,
+        directionalDetails: Some(pb::chat_item::DirectionalDetails::Incoming(i)),
+        item: dicho(t),
+        ..Default::default()
+    }
+}
+
+fn enviado(chat: u64, ts: u64, t: &str) -> pb::ChatItem {
+    let leido = pb::SendStatus {
+        deliveryStatus: Some(pb::send_status::DeliveryStatus::Read(Default::default())),
+        ..Default::default()
+    };
+    let o = pb::chat_item::OutgoingMessageDetails { sendStatus: vec![leido], ..Default::default() };
+    pb::ChatItem {
+        directionalDetails: Some(pb::chat_item::DirectionalDetails::Outgoing(o)),
+        ..recibido(chat, 1, ts, t, false)
+    }
+}
+
+fn copia(sucesos: Vec<Suceso>) -> Vec<u8> {
+    let info = pb::BackupInfo { version: 1, ..Default::default() };
+    let mut v = info.write_length_delimited_to_bytes().unwrap();
+    for item in sucesos {
+        let f = pb::Frame { item: Some(item), ..Default::default() };
+        v.extend(f.write_length_delimited_to_bytes().unwrap());
+    }
+    v
+}
+
+/// Cifrada como la sube el móvil.
+fn cifrar(copia: Vec<u8>, clave: [u8; 32]) -> Vec<u8> {
+    use libsignal_message_backup::export::{aes_cbc_encrypt, gzip_compress, hmac_checksum};
+    use presage::libsignal_service::libsignal_account_keys::BackupKey;
+    let clave: BackupKey = BackupKey(clave);
+    let id = clave.derive_backup_id(&Uuid::from_u128(YO).into());
+    let claves = libsignal_message_backup::key::MessageBackupKey::derive(&clave, &id, None);
+    let mut v = gzip_compress(futures::io::Cursor::new(copia));
+    let iv = [3; 16];
+    aes_cbc_encrypt(&claves.aes_key, &iv, &mut v);
+    let suma = hmac_checksum(&claves.hmac_key, &iv, &v);
+    [&iv[..], &v, &suma].concat()
+}
+
+#[tokio::test]
+async fn historial_del_movil() {
+    let p = Prueba::nueva("historial").await;
+    let ana = id_chat(&Thread::Contact(quien(ANA)));
+    // Este ya había llegado: no se repite ni cambia.
+    p.llega(&Thread::Contact(quien(ANA)), sobre(ANA, YO, T + 5000, texto(T + 5000, "nuevo"))).await;
+    let grupo = pb::Group { masterKey: GRUPO.to_vec(), ..Default::default() };
+    let grupo =
+        pb::Recipient { id: 4, destination: Some(pb::recipient::Destination::Group(grupo)), ..Default::default() };
+    let editado = pb::ChatItem {
+        revisions: vec![recibido(1, 2, T + 1000, "antes", true)],
+        ..recibido(1, 2, T + 1500, "después", true)
+    };
+    let foto = pb::FilePointer { contentType: Some("image/jpeg".into()), ..Default::default() };
+    let foto = pb::MessageAttachment { pointer: MessageField::some(foto), ..Default::default() };
+    let foto = pb::StandardMessage { attachments: vec![foto], ..Default::default() };
+    let foto =
+        pb::ChatItem { item: Some(pb::chat_item::Item::StandardMessage(foto)), ..recibido(2, 3, T + 3000, "", false) };
+    let caducado = pb::ChatItem {
+        expiresInMs: Some(60_000),
+        expireStartDate: Some(T),
+        ..recibido(1, 2, T + 100, "caducado", true)
+    };
+    let temporal = pb::ChatItem {
+        expiresInMs: Some(3_600_000),
+        expireStartDate: Some(ahora_ms()),
+        ..recibido(1, 2, T + 200, "temporal", true)
+    };
+    let sucesos = vec![
+        persona(1, YO),
+        persona(2, ANA),
+        persona(3, MARC),
+        Suceso::Recipient(grupo),
+        chat(1, 2),
+        chat(2, 4),
+        chat(3, 1),
+        Suceso::ChatItem(recibido(1, 2, T, "hola", true)),
+        Suceso::ChatItem(caducado),
+        Suceso::ChatItem(temporal),
+        Suceso::ChatItem(editado),
+        Suceso::ChatItem(enviado(1, T + 2000, "mío")),
+        // Justo después: no se pierde aunque la confirmación del anterior ocupe su sitio.
+        Suceso::ChatItem(recibido(1, 2, T + 2001, "seguido", true)),
+        Suceso::ChatItem(foto),
+        Suceso::ChatItem(enviado(3, T + 4000, "nota")),
+        Suceso::ChatItem(recibido(1, 2, T + 5000, "otro", false)),
+        // En el chat de Ana no escribe Marc.
+        Suceso::ChatItem(recibido(1, 3, T + 6000, "intruso", false)),
+    ];
+    let clave = [9; 32];
+    let fichero = p.carpeta.join("historial.tmp");
+    let yo = p.m.yo().unwrap();
+    std::fs::write(&fichero, cifrar(copia(sucesos), clave)).unwrap();
+    assert!(historial::abrir(&fichero, [8; 32], &yo).await.is_err(), "otra clave no la abre");
+    let abierta = historial::abrir(&fichero, clave, &yo).await.unwrap();
+    assert_eq!(p.m.importar(abierta).await.unwrap(), 7);
+
+    let h = p.historial(&ana, None, 50).await;
+    let dicen: Vec<_> = h.iter().map(dice).collect();
+    assert_eq!(dicen, ["hola", "temporal", "después", "mío", "seguido", "nuevo"]);
+    assert!(h[2].edit_date.is_some() && h[2].id == (T + 1000).to_string());
+    assert!(h[3].outgoing && !h[4].outgoing);
+    assert_eq!(p.historial(&id_chat(&Thread::Contact(quien(YO))), None, 50).await[0].status, None);
+    assert_eq!(p.historial(&id_grupo(GRUPO), None, 50).await.iter().map(dice).collect::<Vec<_>>(), ["foto"]);
+    // Leído hasta donde lo estaba en el móvil.
+    assert_eq!(p.m.sin_leer(&Thread::Contact(quien(ANA))).await.unwrap().len(), 1);
+    assert_eq!(p.m.sin_leer(&Thread::Group(GRUPO)).await.unwrap().len(), 1);
+    assert_eq!(p.m.datos(|d| d.caducan.len()), 1);
+}
+
+#[tokio::test]
+async fn paginas_de_un_chat_largo() {
+    let p = Prueba::nueva("largo").await;
+    let ana = id_chat(&Thread::Contact(quien(ANA)));
+    let mut sucesos = vec![persona(1, YO), persona(2, ANA), chat(1, 2)];
+    let total = 1200;
+    for i in 0..total {
+        let ts = T + i * 10;
+        let m = if i % 3 == 0 { enviado(1, ts, &i.to_string()) } else { recibido(1, 2, ts, &i.to_string(), true) };
+        sucesos.push(Suceso::ChatItem(m));
+    }
+    p.m.importar(futures::io::Cursor::new(copia(sucesos))).await.unwrap();
+    let mut todos = Vec::new();
+    let mut antes = None;
+    loop {
+        let pagina = p.historial(&ana, antes, 50).await;
+        let Some(primero) = pagina.first() else { break };
+        antes = Some(primero.id.parse().unwrap());
+        assert!(pagina.iter().all(|m| !m.outgoing || m.status == Some(MessageStatus::Read)));
+        todos.splice(0..0, pagina.iter().map(|m| dice(m).to_string()));
+    }
+    assert_eq!(todos, (0..total).map(|i| i.to_string()).collect::<Vec<_>>());
+}
+
+/// Una copia sin cifrar: `ZUMBY_COPIA_PRUEBA=fichero.binproto … test copia_de_verdad -- --nocapture`.
+#[tokio::test]
+async fn copia_de_verdad() {
+    let Ok(fichero) = std::env::var("ZUMBY_COPIA_PRUEBA") else { return };
+    let p = Prueba::nueva("copia").await;
+    let bytes = std::fs::read(fichero).unwrap();
+    let n = p.m.importar(futures::io::Cursor::new(bytes)).await.unwrap();
+    println!("{n} mensajes");
+    assert!(n > 0);
 }

@@ -19,6 +19,10 @@ pub struct Datos {
     /// Por chat, la marca de tiempo del último mensaje recibido que está leído.
     pub leidos: BTreeMap<String, u64>,
     pub caducan: Vec<Caduca>,
+    /// La clave del historial que está subiendo el móvil, hasta que se importa.
+    pub historial: Option<[u8; 32]>,
+    /// La lista de contactos ya dice cuáles son los del móvil.
+    pub agenda: bool,
 }
 
 /// Un mensaje temporal que ya está contando.

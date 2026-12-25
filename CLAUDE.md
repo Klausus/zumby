@@ -732,14 +732,14 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - Para compilar hace falta `protoc` en el `PATH` (la variable `PROTOC` no basta).
      - Hay que cerrar la base (`Store::close`) antes de salir; si no, el proceso se cae (SIGSEGV en el hilo de SQLite).
      - Su almacén no es `Send` (`LocalSet`), y no se debe enviar mientras se descifra (incidencia 524: se pierden mensajes).
-     - Sin historial al vincular (propuesta 447). «Escribiendo…» y confirmaciones de lectura, sin función propia (propuesta 540).
+     - Sin historial al vincular (propuesta 447; el módulo ya lo trae). «Escribiendo…» y confirmaciones de lectura, sin función propia (propuesta 540).
      - Al enviar un enlace, presage visita la web para la vista previa: tendrá que respetar el ajuste de privacidad.
      - Llega lo enviado desde el móvil, en «Notas personales» y en un grupo nuevo, que aparece solo con su título (no hay que pedirlo).
      - **No volver a ejecutar `poc-signal` con una cuenta real:** usa presage sin los parches de abajo y cambia ajustes de la cuenta.
-   - **`zumby-mod-signal`, paso 1 (25/12/2026):** vincular con QR, lista de chats, enviar y recibir texto (con formato, menciones y respuestas), zumbidos, ✓/✓✓, leídos y «escribiendo…» de los demás. **Falta probarlo con la cuenta real.**
+   - **`zumby-mod-signal`, paso 1 (25/12/2026):** vincular con QR, lista de chats, enviar y recibir texto (con formato, menciones y respuestas), zumbidos, ✓/✓✓, leídos y «escribiendo…» de los demás. Vinculado con la cuenta real.
      - **Compilar:** `herramientas/compilar-signal.sh` (baja las fuentes a `.signal/`, pone los parches y compila en `target/release`; con argumentos, otra orden de cargo: `build`, `test`, `clippy --all-targets`). Es un **workspace aparte**, así que `cargo test --workspace` no lo incluye: pasar también el suyo antes de cada commit. Sin el binario, la app muestra Signal como «próximamente».
      - **Parches** (`parches/signal`; revisarlos al cambiar de versión):
-       - `presage.patch` (su propuesta 503): sin él, un dispositivo vinculado manda los atributos de la cuenta en cada conexión y el servidor **quita el bloqueo de registro** y vuelve a dejar que te encuentren por tu número.
+       - `presage.patch` (su propuesta 503): sin él, un dispositivo vinculado manda los atributos de la cuenta en cada conexión y el servidor **quita el bloqueo de registro** y vuelve a dejar que te encuentren por tu número. Lleva también su propuesta 447 (`transfer_archive`) y un cambio propio: `Contact.inbox_position` vale 1 en los contactos que enseña el móvil.
        - `libsignal-service.patch` (propio): cifrar y descifrar, de uno en uno en todo el proceso (incidencia 524: se perdían mensajes). Comprobado con los tests de su propuesta 488.
      - **Ids:** el mensaje, su marca de tiempo en milisegundos; el grupo, su identificador público. **La clave de un grupo da acceso a él y no sale del módulo.**
      - Guarda `signal.sqlite` (presage, cifrada) y `estado.bin` (AES-GCM, con la clave del núcleo): hasta dónde se ha leído cada chat y los mensajes temporales que están contando.
@@ -747,8 +747,10 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - Al leer se avisa siempre a tus otros dispositivos y, a quien escribió, solo si tienes activadas las confirmaciones de lectura en el móvil. También manda el móvil en las vistas previas de los enlaces que envías.
      - Fotos, stickers, notas de voz, encuestas y llamadas salen como «Mensaje no compatible: foto». Las reacciones se ignoran.
      - Si se corta la conexión, reintenta a los 1, 2, 4… 60 s. Si quitas el dispositivo en el móvil, vuelve a pedir el QR.
-     - Tests sin red, con una cuenta inventada (`src/tests.rs`).
-     - **Paso 2:** multimedia, reacciones, editar y borrar, avisar de que escribes, estados e historial al vincular.
+     - **Contactos:** salen los del móvil y con quien haya mensajes; no quien solo se conoce de un grupo. El número casi nunca viene: no sirve para distinguirlos.
+     - **Historial al vincular (`src/historial.rs`):** el móvil solo lo ofrece si el QR lleva `capabilities=backup5`, y **solo al vincular**. Sube una copia cifrada con una clave de un solo uso; se baja, se lee con `libsignal-message-backup` (la misma etiqueta de libsignal que usa libsignal-service) y se guarda en la base de presage. Al acabar se repite `logged_in` para que el núcleo vuelva a pedir los chats. Sin descargar fotos ni reacciones todavía.
+     - Tests sin red, con una cuenta inventada (`src/tests.rs`). `ZUMBY_COPIA_PRUEBA=fichero.binproto` importa una copia sin cifrar.
+     - **Paso 2:** multimedia, reacciones, editar y borrar, avisar de que escribes y estados.
 9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.
 
 **Siguiente tarea (17/12/2026):** las fases 1 y 2 están hechas y probadas con una cuenta real de Telegram, y la multimedia se ha adelantado (ver la fase 2: recibir, y desde el 17/12/2026 también enviar y grabar notas de voz, pendiente de probar con Telegram y el micrófono real). La fase 3 (interfaz estilo MSN) está hecha y probada. La fase 4 (WhatsApp) espera a tener un número secundario. Lo siguiente lo decide el propietario: la fase 5 (contenido), lo pendiente de la multimedia o la presencia. La UI se sigue desarrollando contra `zumby-mod-fake`.

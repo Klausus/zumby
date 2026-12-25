@@ -148,7 +148,7 @@ impl Vinculacion {
                 Servicio::Pruebas => "Es el módulo de pruebas: este código no se puede escanear. Usa «Usar número» con cualquier número (+34 600 000 001) y el código 12345.",
                 // TODO(i18n): con Fluent (§9).
                 Servicio::Telegram => "1. Abre Telegram en tu móvil.\n2. Ve a Ajustes › Dispositivos.\n3. Toca «Vincular un dispositivo» y escanea el código.",
-                Servicio::Signal => "1. Abre Signal en tu móvil.\n2. Ve a Ajustes › Dispositivos vinculados.\n3. Toca «Vincular nuevo dispositivo» y escanea el código.\n4. Si pregunta por el historial, elige no transferirlo: Zumby aún no sabe recibirlo.",
+                Servicio::Signal => "1. Abre Signal en tu móvil.\n2. Ve a Ajustes › Dispositivos vinculados.\n3. Toca «Vincular nuevo dispositivo» y escanea el código.\n4. Elige transferir el historial si quieres ver aquí tus mensajes anteriores: tardarán un poco en aparecer.",
             }
             .into(),
         );

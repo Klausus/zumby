@@ -11,10 +11,12 @@
 
 mod convertir;
 mod estado;
+mod historial;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -34,7 +36,7 @@ use presage::manager::Registered;
 use presage::model::identity::OnNewIdentity;
 use presage::model::messages::Received;
 use presage::proto::{addressable_message, conversation_identifier, data_message, receipt_message, sync_message};
-use presage::store::{ContentsStore, MessagesQueryParams, StateStore, Store, Thread};
+use presage::store::{ContentsStore, MessageIterationOrder, MessagesQueryParams, StateStore, Store, Thread};
 use presage_store_sqlite::SqliteStore;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -60,6 +62,10 @@ const ESPERA_NOMBRE: Duration = Duration::from_secs(3);
 const MAX_PARTICIPANTES: usize = 50;
 /// Mensajes recientes en los que se busca el último que se ve.
 const RECIENTES: u64 = 40;
+/// Los que se leen cada vez para llenar una página.
+const BLOQUE: u64 = 100;
+/// Un mensaje se puede editar durante un día; se dejan dos, como Signal al recibir.
+const PLAZO_EDITAR: u64 = 48 * 3600 * 1000;
 
 #[derive(Default)]
 struct Salida {
@@ -95,6 +101,7 @@ struct Modulo {
     salida: Salida,
     almacen: RefCell<Option<SqliteStore>>,
     estado: RefCell<Option<Estado>>,
+    carpeta: RefCell<PathBuf>,
     cuenta: RefCell<Option<Cuenta>>,
     vinculando: Cell<bool>,
     /// El QR que se está enseñando.
@@ -297,7 +304,8 @@ async fn vincular(m: Rc<Modulo>) {
             Manager::link_secondary_device(almacen.clone(), SignalServers::Production, "Zumby".to_string(), tx);
         let (resultado, ()) = future::join(Box::pin(vinculo), async {
             if let Ok(url) = rx.await {
-                let data = url.to_string();
+                // Sin esto, el móvil no ofrece pasar el historial.
+                let data = format!("{url}&capabilities=backup5");
                 *m.qr.borrow_mut() = Some(data.clone());
                 m.salida.evento(events::QR_CODE, QrCodeEvent { data });
             }
@@ -307,6 +315,9 @@ async fn vincular(m: Rc<Modulo>) {
         match resultado {
             Ok(cuenta) => {
                 m.vinculando.set(false);
+                let clave = cuenta.registration_data().ephemeral_backup_key();
+                eprintln!("[mod-signal] vinculada {} historial", if clave.is_some() { "con" } else { "sin" });
+                m.cambiar(|d| d.historial = clave);
                 return conectar(m, cuenta).await;
             }
             // El código ha caducado sin usarse (lo normal) o ha fallado algo: otro.
@@ -329,7 +340,52 @@ async fn conectar(m: Rc<Modulo>, cuenta: Cuenta) {
     }
     m.avisar_vinculada();
     spawn_local(caducar(m.clone()));
+    if !m.datos(|d| d.agenda) {
+        spawn_local(leer_agenda(m.clone()));
+    }
+    if let Some(clave) = m.datos(|d| d.historial) {
+        spawn_local(traer_historial(m.clone(), clave));
+    }
     spawn_local(recibir(m));
+}
+
+/// Vuelve a leer los contactos, una vez: los vinculados con una versión anterior no dicen cuáles
+/// son los del móvil.
+async fn leer_agenda(m: Rc<Modulo>) {
+    let Ok(cuenta) = m.cuenta() else { return };
+    match Box::pin(cuenta.sync_from_storage_service()).await {
+        Ok(()) => {
+            m.cambiar(|d| d.agenda = true);
+            if let Err(e) = m.repasar_chats().await {
+                eprintln!("[mod-signal] al repasar los chats: {}", e.message);
+            }
+        }
+        Err(e) => eprintln!("[mod-signal] no se pudieron leer los contactos: {e}"),
+    }
+}
+
+async fn traer_historial(m: Rc<Modulo>, clave: [u8; 32]) {
+    let copia = m.carpeta.borrow().join("historial.tmp");
+    let resultado = async {
+        let cuenta = m.cuenta().map_err(|e| e.message)?;
+        if !historial::bajar(&cuenta, &copia).await? {
+            return Ok(None);
+        }
+        let yo = m.yo().map_err(|e| e.message)?;
+        m.importar(historial::abrir(&copia, clave, &yo).await?).await.map(Some)
+    };
+    let resultado: Result<Option<usize>, String> = resultado.await;
+    let _ = std::fs::remove_file(&copia);
+    m.cambiar(|d| d.historial = None);
+    match resultado {
+        Ok(Some(n)) => {
+            eprintln!("[mod-signal] historial: {n} mensajes");
+            // El núcleo vuelve a pedir los chats y sus mensajes.
+            m.avisar_vinculada();
+        }
+        Ok(None) => eprintln!("[mod-signal] el móvil no manda el historial"),
+        Err(e) => eprintln!("[mod-signal] no se pudo traer el historial: {e}"),
+    }
 }
 
 /// Recibe mientras viva el proceso; si se corta la conexión, vuelve a conectar cada vez más
@@ -401,6 +457,7 @@ impl Modulo {
         let almacen =
             SqliteStore::open_with_passphrase(&url, Some(clave), OnNewIdentity::Trust).await.map_err(error)?;
         *self.almacen.borrow_mut() = Some(almacen);
+        *self.carpeta.borrow_mut() = carpeta.to_owned();
         *self.estado.borrow_mut() = Some(Estado::abrir(carpeta, clave));
         Ok(())
     }
@@ -543,8 +600,9 @@ impl Modulo {
             Thread::Contact(quien) => {
                 let contacto = almacen.contact_by_id(quien).await.map_err(error)?;
                 let telefono = contacto.as_ref().and_then(|c| c.phone_number.as_ref()).map(|t| t.to_string());
-                // presage apunta como contacto a cualquiera que escriba en un grupo.
-                if telefono.is_none() && ultimo.is_none() {
+                // presage apunta como contacto a cualquiera que escriba en un grupo. Los del móvil
+                // llevan un 1 (parches/signal/presage.patch); el teléfono casi nunca viene.
+                if ultimo.is_none() && contacto.is_none_or(|c| c.inbox_position == 0) {
                     return Ok(None);
                 }
                 let nombre = match self.nombre(quien.raw_uuid(), None).await {
@@ -578,11 +636,13 @@ impl Modulo {
             self.grupos.borrow_mut().insert(id_grupo(clave), clave);
             hilos.push(Thread::Group(clave));
         }
+        let conocidos = hilos.len();
         let mut chats = Vec::new();
         for hilo in hilos {
             chats.extend(self.resumen(&hilo).await?);
         }
         chats.sort_by_key(|c| std::cmp::Reverse(c.last_activity));
+        eprintln!("[mod-signal] {} chats de {conocidos} conocidos", chats.len());
         Ok(chats)
     }
 
@@ -700,37 +760,103 @@ impl Modulo {
         mirar: Option<u64>,
     ) -> Result<Vec<ChatMessage>, RpcError> {
         let yo = self.yo()?;
-        let busqueda = MessagesQueryParams { limit: mirar, ..Default::default() };
-        // Hay que ver también lo posterior: una edición de hoy puede ser de un mensaje antiguo.
-        let guardados: Vec<Content> =
-            self.almacen()?.messages(hilo, busqueda).await.map_err(error)?.flatten().collect();
-        let ediciones = ediciones(&guardados, &yo);
-        let recibido = confirmaciones(&guardados, &yo);
+        let almacen = self.almacen()?;
         let chat = id_chat(hilo);
-        let mut v = Vec::new();
-        for c in &guardados {
-            if v.len() == limite {
+        let mut v: Vec<ChatMessage> = Vec::new();
+        // De atrás adelante, por bloques. Un bloque empieza en la marca en la que acabó el
+        // anterior, por si hay varios con la misma.
+        let bloque = mirar.unwrap_or(BLOQUE);
+        let mut hasta = antes.map_or(Bound::Unbounded, Bound::Excluded);
+        let mut vistos: HashSet<(u64, ServiceId)> = HashSet::new();
+        let mut desde = 0;
+        while v.len() < limite {
+            let busqueda = MessagesQueryParams {
+                range: (Bound::Unbounded, hasta),
+                limit: Some(bloque),
+                order: MessageIterationOrder::TimestampDescending,
+            };
+            let filas: Vec<_> = almacen.messages(hilo, busqueda).await.map_err(error)?.collect();
+            let (cuantas, antes_vistos) = (filas.len() as u64, vistos.len());
+            for c in filas.into_iter().flatten() {
+                let ts = convertir::marca(&c);
+                if v.len() == limite || !vistos.insert((ts, c.metadata.sender)) {
+                    continue;
+                }
+                desde = ts;
+                v.extend(self.convertir(&chat, &c, &yo).await);
+            }
+            if cuantas < bloque || mirar.is_some() || vistos.len() == antes_vistos {
                 break;
             }
-            if antes.is_some_and(|a| convertir::marca(c) >= a) {
-                continue;
+            hasta = Bound::Included(desde);
+        }
+        // Lo posterior también cuenta: ediciones y confirmaciones.
+        let tope = antes.map_or(i64::MAX as u64, |a| a + PLAZO_EDITAR);
+        let guardados: Vec<Content> = almacen.messages(hilo, desde..=tope).await.map_err(error)?.flatten().collect();
+        let ediciones = ediciones(&guardados, &yo);
+        let recibido = confirmaciones(&guardados, &yo);
+        for m in &mut v {
+            let Ok(ts) = m.id.parse::<u64>() else { continue };
+            if let (Some((fecha, d)), Some(autor)) =
+                (ediciones.get(&ts), ServiceId::parse_from_service_id_string(&m.sender_id))
+            {
+                self.aprender(autor, d).await;
+                if let Some(nuevo) = convertir::contenido(d, &self.nombres.borrow()) {
+                    m.content = nuevo;
+                    m.edit_date = Some((*fecha / 1000) as i64);
+                }
             }
-            if let Some(mut m) = self.convertir(&chat, c, &yo).await {
-                if let Some((fecha, contenido)) = m.id.parse().ok().and_then(|ts| ediciones.get(&ts)) {
-                    self.aprender(c.metadata.sender, contenido).await;
-                    if let Some(nuevo) = convertir::contenido(contenido, &self.nombres.borrow()) {
-                        m.content = nuevo;
-                        m.edit_date = Some((*fecha / 1000) as i64);
-                    }
-                }
-                if let (Some(estado), Some(r)) = (&mut m.status, m.id.parse().ok().and_then(|ts| recibido.get(&ts))) {
-                    *estado = (*estado).max(*r);
-                }
-                v.push(m);
+            if let (Some(estado), Some(r)) = (&mut m.status, recibido.get(&ts)) {
+                *estado = (*estado).max(*r);
             }
         }
         v.reverse();
         Ok(v)
+    }
+
+    /// Guarda los mensajes de la copia del móvil. Devuelve cuántos.
+    async fn importar(&self, copia: impl futures::AsyncRead + Unpin) -> Result<usize, String> {
+        let almacen = self.almacen().map_err(|e| e.message)?;
+        let yo = self.yo().map_err(|e| e.message)?;
+        let mut lector = historial::Lector::nuevo(copia, yo).await?;
+        let ahora = ahora_ms();
+        let (mut cuantos, mut leidos, mut caducan) = (0, HashMap::<String, u64>::new(), Vec::new());
+        // Si se corta a medias, lo guardado se queda.
+        let resultado = loop {
+            let i = match lector.siguiente().await {
+                Ok(Some(i)) => i,
+                Ok(None) => break Ok(()),
+                Err(e) => break Err(e),
+            };
+            if i.caduca.is_some_and(|c| c <= ahora) {
+                continue;
+            }
+            let chat = id_chat(&i.hilo);
+            // Lo que ya ha llegado por el camino normal no se toca.
+            let ya = almacen.message(&i.hilo, i.ts).await.map_err(|e| e.to_string())?;
+            if ya.is_none_or(|c| matches!(c.body, ContentBody::ReceiptMessage(_))) {
+                for c in i.contenidos.into_iter().chain(i.confirmado) {
+                    almacen.save_message(&i.hilo, c).await.map_err(|e| e.to_string())?;
+                }
+                cuantos += 1;
+            }
+            if let Some(cuando) = i.caduca {
+                caducan.push(Caduca { chat: chat.clone(), mensaje: i.ts, cuando });
+            }
+            if i.leido {
+                let marca = leidos.entry(chat).or_default();
+                *marca = (*marca).max(i.ts);
+            }
+        };
+        self.cambiar(|d| {
+            for (chat, ts) in leidos {
+                let marca = d.leidos.entry(chat).or_default();
+                *marca = (*marca).max(ts);
+            }
+            d.caducan.extend(caducan);
+        });
+        self.caducidad.notify_one();
+        resultado.map(|()| cuantos)
     }
 
     /// Un mensaje de Signal para el núcleo. `None`: no se ve (una reacción, una edición…).

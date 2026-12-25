@@ -1,7 +1,38 @@
+diff --git a/presage/src/manager/mod.rs b/presage/src/manager/mod.rs
+index cad4d4b..29a705d 100644
+--- a/presage/src/manager/mod.rs
++++ b/presage/src/manager/mod.rs
+@@ -11,7 +11,7 @@ use std::fmt;
+ pub use self::confirmation::Confirmation;
+ pub use self::linking::Linking;
+ pub use self::registered::{
+-    Registered, RegistrationData, RegistrationType, LONG_TEXT_CONTENT_TYPE,
++    Registered, RegistrationData, RegistrationType, TransferArchive, LONG_TEXT_CONTENT_TYPE,
+ };
+ pub use self::registration::{Registration, RegistrationOptions};
+ 
 diff --git a/presage/src/manager/registered.rs b/presage/src/manager/registered.rs
-index 26c4cc8..18e27e4 100644
+index 26c4cc8..6fb4436 100644
 --- a/presage/src/manager/registered.rs
 +++ b/presage/src/manager/registered.rs
+@@ -14,7 +14,7 @@ use libsignal_service::provisioning::ProvisioningSecrets;
+ use libsignal_service::{
+     attachment_cipher::decrypt_in_place,
+     cipher,
+-    configuration::{ServiceConfiguration, SignalServers},
++    configuration::{Endpoint, ServiceConfiguration, SignalServers},
+     content::{Content, ContentBody, Metadata},
+     encrypt_device_name,
+     groups_v2::{decrypt_group, GroupsManager, InMemoryCredentialsCache},
+@@ -35,7 +35,7 @@ use libsignal_service::{
+         Username,
+     },
+     provisioning::ProvisioningError,
+-    push_service::{PushService, ServiceIds, DEFAULT_DEVICE_ID},
++    push_service::{HttpAuthOverride, PushService, ServiceIds, DEFAULT_DEVICE_ID},
+     sender::{AttachmentSpec, AttachmentUploadError},
+     sticker_cipher::derive_key,
+     unidentified_access::UnidentifiedAccess,
 @@ -100,6 +100,9 @@ pub struct Registered {
      pub(crate) settings: Arc<RwLock<Settings>>,
  
@@ -210,7 +241,87 @@ index 26c4cc8..18e27e4 100644
          );
          account_manager
              .update_device_name(
-@@ -2966,11 +3014,34 @@ async fn upsert_contact_from_profile<S: Store>(
+@@ -2155,6 +2203,79 @@ impl<S: Store> Manager<S, Registered> {
+             .await?;
+         Ok(())
+     }
++
++    /// Waits up to `timeout` for the primary device to upload the history archive; `Ok(None)`
++    /// if it hasn't yet. Keep `timeout` well below the HTTP client's 65 seconds.
++    pub async fn transfer_archive(
++        &self,
++        timeout: std::time::Duration,
++    ) -> Result<Option<TransferArchive>, Error<S::Error>> {
++        let response = self
++            .identified_push_service()
++            .request(
++                reqwest::Method::GET,
++                Endpoint::service(format!(
++                    "/v1/devices/transfer_archive?timeout={}",
++                    timeout.as_secs().max(1)
++                )),
++                HttpAuthOverride::NoOverride,
++            )?
++            .send()
++            .await
++            .map_err(ServiceError::from)?;
++        match response.status() {
++            reqwest::StatusCode::NO_CONTENT => Ok(None),
++            reqwest::StatusCode::OK => {
++                let body = response.bytes().await.map_err(ServiceError::from)?;
++                let archive: TransferArchiveResponse = serde_json::from_slice(&body)?;
++                Ok(Some(archive.into()))
++            }
++            status => Err(ServiceError::UnhandledResponseCode {
++                status,
++                body: response.text().await.unwrap_or_default(),
++            }
++            .into()),
++        }
++    }
++}
++
++/// See [`Manager::transfer_archive`].
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum TransferArchive {
++    /// Download from `attachments/{key}` on CDN `cdn`.
++    Uploaded { cdn: u32, key: String },
++    /// The user asked to try linking again.
++    RelinkRequested,
++    /// The upload failed and the user chose to continue without history.
++    ContinueWithoutUpload,
++}
++
++#[derive(Deserialize)]
++#[serde(untagged)]
++enum TransferArchiveResponse {
++    Uploaded { cdn: u32, key: String },
++    Error { error: TransferArchiveError },
++}
++
++#[derive(Deserialize)]
++#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
++enum TransferArchiveError {
++    RelinkRequested,
++    ContinueWithoutUpload,
++}
++
++impl From<TransferArchiveResponse> for TransferArchive {
++    fn from(response: TransferArchiveResponse) -> Self {
++        match response {
++            TransferArchiveResponse::Uploaded { cdn, key } => Self::Uploaded { cdn, key },
++            TransferArchiveResponse::Error {
++                error: TransferArchiveError::RelinkRequested,
++            } => Self::RelinkRequested,
++            TransferArchiveResponse::Error {
++                error: TransferArchiveError::ContinueWithoutUpload,
++            } => Self::ContinueWithoutUpload,
++        }
++    }
+ }
+ 
+ // Signal-Android and Signal-iOS drop messages whose body exceeds this.
+@@ -2966,11 +3087,34 @@ async fn upsert_contact_from_profile<S: Store>(
      Ok(())
  }
  
@@ -245,7 +356,7 @@ index 26c4cc8..18e27e4 100644
      trace!("setting account attributes");
  
      let pni_registration_id = data.pni_registration_id.ok_or(Error::RelinkNecessary)?;
-@@ -2996,14 +3067,7 @@ async fn set_account_attributes<S: Store>(
+@@ -2996,14 +3140,7 @@ async fn set_account_attributes<S: Store>(
              registration_lock: None,
              unidentified_access_key: Some(data.profile_key.derive_access_key().to_vec()),
              unrestricted_unidentified_access: false,
@@ -261,3 +372,81 @@ index 26c4cc8..18e27e4 100644
              discoverable_by_phone_number: true,
              recovery_password: None,
              video: false,
+@@ -3064,3 +3201,33 @@ async fn register_pre_keys_kind<S: PreKeysStore>(
+     trace!("registered pre keys");
+     Ok(())
+ }
++
++#[cfg(test)]
++mod transfer_archive_tests {
++    use super::{TransferArchive, TransferArchiveResponse};
++
++    fn parse(json: &str) -> TransferArchive {
++        serde_json::from_str::<TransferArchiveResponse>(json)
++            .unwrap()
++            .into()
++    }
++
++    #[test]
++    fn parses_all_server_responses() {
++        assert_eq!(
++            parse(r#"{"cdn":3,"key":"abc-_123"}"#),
++            TransferArchive::Uploaded {
++                cdn: 3,
++                key: "abc-_123".into()
++            }
++        );
++        assert_eq!(
++            parse(r#"{"error":"RELINK_REQUESTED"}"#),
++            TransferArchive::RelinkRequested
++        );
++        assert_eq!(
++            parse(r#"{"error":"CONTINUE_WITHOUT_UPLOAD"}"#),
++            TransferArchive::ContinueWithoutUpload
++        );
++    }
++}
+diff --git a/presage/src/model/contacts.rs b/presage/src/model/contacts.rs
+index 329f850..96fb928 100644
+--- a/presage/src/model/contacts.rs
++++ b/presage/src/model/contacts.rs
+@@ -76,12 +76,29 @@ impl Contact {
+             expire_timer_version: existing
+                 .as_ref()
+                 .map_or_else(default_expire_timer_version, |c| c.expire_timer_version),
+-            inbox_position: existing.as_ref().map_or(0, |c| c.inbox_position),
++            // Zumby: 1 for the contacts of the phone's list; 0 for whoever is known only from a
++            // group, hidden or not accepted. Nothing else uses this field.
++            inbox_position: u32::from(is_listed(record)),
+             avatar: existing.and_then(|c| c.avatar),
+         })
+     }
+ }
+ 
++/// Zumby: whether the phone lists this contact.
++fn is_listed(record: &ContactRecord) -> bool {
++    !record.hidden
++        && (record.whitelisted
++            || record.nickname.is_some()
++            || [
++                &record.e164,
++                &record.system_given_name,
++                &record.system_family_name,
++                &record.system_nickname,
++            ]
++            .iter()
++            .any(|field| !field.is_empty()))
++}
++
+ pub(crate) fn contact_record_aci(record: &ContactRecord) -> Option<Uuid> {
+     Uuid::from_slice(&record.aci_binary)
+         .ok()
+@@ -174,7 +191,7 @@ mod tests {
+         assert_eq!(contact.name, "System");
+         assert_eq!(contact.expire_timer, 3600);
+         assert_eq!(contact.expire_timer_version, 7);
+-        assert_eq!(contact.inbox_position, 3);
++        assert_eq!(contact.inbox_position, 1);
+         assert!(contact.phone_number.is_some());
+     }
+ 
