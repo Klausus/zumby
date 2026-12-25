@@ -1,0 +1,7 @@
+# El binario, junto al de la app y los demás módulos.
+[build]
+target-dir = "../../target"
+
+# Los tests, con más pila que los 2 MB de serie (en debug no llega).
+[env]
+RUST_MIN_STACK = "8388608"

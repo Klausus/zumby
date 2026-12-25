@@ -1,7 +1,8 @@
 //! Las cuentas configuradas, en `<datos>/cuentas.json`. Se gestionan en Ajustes › Módulos y
 //! cuentas (pausar, cerrar sesión, añadir).
 //!
-//! El servicio de cada cuenta se ve en el prefijo del id: `fake-1` (módulo de pruebas), `tg-1`…
+//! El servicio de cada cuenta se ve en el prefijo del id: `fake-1` (módulo de pruebas), `tg-1`,
+//! `sg-1`…
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -52,6 +53,7 @@ pub fn limpiar_nombre(texto: &str) -> Option<String> {
 pub enum Servicio {
     Pruebas,
     Telegram,
+    Signal,
 }
 
 impl Servicio {
@@ -60,6 +62,7 @@ impl Servicio {
         match self {
             Self::Pruebas => "pruebas",
             Self::Telegram => "telegram",
+            Self::Signal => "signal",
         }
     }
 
@@ -67,6 +70,7 @@ impl Servicio {
         match self {
             Self::Pruebas => "Pruebas",
             Self::Telegram => "Telegram",
+            Self::Signal => "Signal",
         }
     }
 
@@ -74,6 +78,7 @@ impl Servicio {
         match self {
             Self::Pruebas => "fake",
             Self::Telegram => "tg",
+            Self::Signal => "sg",
         }
     }
 
@@ -81,6 +86,32 @@ impl Servicio {
         match self {
             Self::Pruebas => "zumby-mod-fake",
             Self::Telegram => "zumby-mod-telegram",
+            Self::Signal => "zumby-mod-signal",
+        }
+    }
+
+    /// El servicio de una clave (`telegram`).
+    pub fn de_clave(clave: &str) -> Option<Self> {
+        [Self::Pruebas, Self::Telegram, Self::Signal].into_iter().find(|s| s.clave() == clave)
+    }
+
+    /// El de una cuenta, por el prefijo de su id.
+    pub fn de_cuenta(cuenta: &str) -> Option<Self> {
+        let prefijo = cuenta.split('-').next()?;
+        [Self::Pruebas, Self::Telegram, Self::Signal].into_iter().find(|s| s.prefijo() == prefijo)
+    }
+
+    /// Dónde está su módulo.
+    pub fn ruta_binario(self, carpeta: &Path) -> PathBuf {
+        carpeta.join(format!("{}{}", self.binario(), std::env::consts::EXE_SUFFIX))
+    }
+
+    /// Etiqueta y color (§5).
+    pub fn etiqueta(self) -> (&'static str, Color) {
+        match self {
+            Self::Pruebas => ("FAKE", Color::from_rgb_u8(0x7a, 0x87, 0x97)),
+            Self::Telegram => ("TG", Color::from_rgb_u8(0x1a, 0x6f, 0xb5)),
+            Self::Signal => ("SG", Color::from_rgb_u8(0x3b, 0x45, 0xfd)),
         }
     }
 }
@@ -136,19 +167,19 @@ pub fn descripcion(
 ) -> DescripcionCuenta {
     let args = match c.servicio {
         Servicio::Pruebas => vec!["--mensajes-cada".into(), mensajes_cada.to_string()],
-        Servicio::Telegram => Vec::new(),
+        Servicio::Telegram | Servicio::Signal => Vec::new(),
     };
-    let binario = carpeta_binarios.join(format!("{}{}", c.servicio.binario(), std::env::consts::EXE_SUFFIX));
-    DescripcionCuenta { id: c.id.clone(), binario, args, pausada: c.pausada || desactivado }
+    DescripcionCuenta {
+        id: c.id.clone(),
+        binario: c.servicio.ruta_binario(carpeta_binarios),
+        args,
+        pausada: c.pausada || desactivado,
+    }
 }
 
 /// Nombre del servicio de la cuenta ("Telegram").
 pub fn servicio(cuenta: &str) -> &'static str {
-    match cuenta.split('-').next() {
-        Some("fake") => "Pruebas",
-        Some("tg") => "Telegram",
-        _ => "Cuenta",
-    }
+    Servicio::de_cuenta(cuenta).map_or("Cuenta", Servicio::nombre)
 }
 
 /// Nombre de la cuenta para mostrar: el servicio y el nombre que le haya puesto el usuario
@@ -167,11 +198,7 @@ pub fn nombre(cuenta: &str) -> String {
 /// Etiqueta de la cuenta (texto y color, §5): la del servicio y, si el usuario le ha puesto
 /// nombre, su inicial ("TG·T", como WA·P y WA·T en los mockups).
 pub fn etiqueta(cuenta: &str) -> (String, Color) {
-    let (base, color) = match cuenta.split('-').next() {
-        Some("fake") => ("FAKE", Color::from_rgb_u8(0x7a, 0x87, 0x97)),
-        Some("tg") => ("TG", Color::from_rgb_u8(0x1a, 0x6f, 0xb5)),
-        _ => ("", Color::from_rgb_u8(0, 0, 0)),
-    };
+    let (base, color) = Servicio::de_cuenta(cuenta).map_or(("", Color::from_rgb_u8(0, 0, 0)), Servicio::etiqueta);
     let inicial = nombre_propio(cuenta).and_then(|n| n.chars().find(|c| c.is_alphanumeric()));
     match inicial {
         Some(i) => (format!("{base}·{}", i.to_uppercase()), color),
@@ -195,6 +222,9 @@ mod tests {
         assert_eq!(nombre("fake-1"), "Pruebas");
         assert_eq!(nombre("tg-2"), "Telegram 2");
         assert_eq!(servicio("tg-2"), "Telegram");
+        assert_eq!((servicio("sg-1"), etiqueta("sg-1").0.as_str()), ("Signal", "SG"));
+        assert_eq!(id_libre(&cuentas, Servicio::Signal, |_| false), "sg-1");
+        assert_eq!(Servicio::de_clave("signal"), Some(Servicio::Signal));
         let json = serde_json::to_string(&cuentas).unwrap();
         assert!(json.contains(r#""servicio":"telegram","pausada":true"#));
         assert!(!json.contains(r#""servicio":"pruebas","pausada""#));

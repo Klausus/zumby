@@ -1,0 +1,41 @@
+# Módulo de Signal con presage (AGPL-3.0). Es un workspace aparte: su SQLite (`libsqlite3-sys`
+# 0.36) no puede convivir con la del núcleo en el mismo Cargo.lock.
+# Se compila con herramientas/compilar-signal.sh, que baja presage y libsignal-service en la
+# versión fijada, les pone los parches de parches/signal y deja el binario junto a los demás.
+[package]
+name = "zumby-mod-signal"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+aes-gcm = "0.11"
+futures = "0.3"
+hex = "0.4"
+presage = { path = "../../.signal/presage/presage" }
+presage-store-sqlite = { path = "../../.signal/presage/presage-store-sqlite" }
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1.48", features = ["io-std", "io-util", "macros", "rt", "sync", "time"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zumby-protocol = { path = "../../crates/zumby-protocol" }
+
+[dev-dependencies]
+chrono = "0.4"
+
+[patch."https://github.com/whisperfish/libsignal-service-rs"]
+libsignal-service = { path = "../../.signal/libsignal-service-rs" }
+
+# Sin optimizar, el cifrado poscuántico desborda la pila (aviso de presage).
+[profile.dev.package.libcrux-ml-kem]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+strip = true
+# Si algo falla sin remedio, el proceso cae y el supervisor lo reinicia.
+panic = "abort"

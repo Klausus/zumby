@@ -2090,6 +2090,7 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
             let evento = MessageDeletedEvent {
                 chat_id: d.chat_id.to_string(),
                 message_ids: d.message_ids.iter().map(i64::to_string).collect(),
+                gone: false,
             };
             m.evento_de_chat(events::MESSAGE_DELETED, d.chat_id, EnHilo::Cualquiera, evento);
         }

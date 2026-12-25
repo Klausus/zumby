@@ -424,7 +424,7 @@ fn atender(
         // Como Telegram, después llega `message_deleted` (también si es solo para ti).
         methods::DELETE => {
             let p: DeleteParams = parametros(params)?;
-            let evento = MessageDeletedEvent { chat_id: p.chat_id, message_ids: p.message_ids };
+            let evento = MessageDeletedEvent { chat_id: p.chat_id, message_ids: p.message_ids, gone: false };
             despues.push((events::MESSAGE_DELETED, json!(evento)));
             Ok(json!({}))
         }

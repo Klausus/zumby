@@ -61,11 +61,7 @@ impl Vinculacion {
         w.on_elegir_servicio({
             let con = con.clone();
             move |clave| {
-                let servicio = match clave.as_str() {
-                    "telegram" => Servicio::Telegram,
-                    "pruebas" => Servicio::Pruebas,
-                    _ => return,
-                };
+                let Some(servicio) = Servicio::de_clave(&clave) else { return };
                 con(&|app, _, cuenta| app.cambiar_servicio_vinculacion(cuenta, servicio))
             }
         });
@@ -142,15 +138,17 @@ impl Vinculacion {
     pub fn cambiar_cuenta(&self, app: &App, cuenta: &str) {
         *self.cuenta.borrow_mut() = cuenta.to_string();
         let w = &self.ventana;
-        let pruebas = cuenta.starts_with("fake-");
-        w.set_servicio(if pruebas { "pruebas" } else { "telegram" }.into());
+        let servicio = Servicio::de_cuenta(cuenta).unwrap_or(Servicio::Telegram);
+        w.set_servicio(servicio.clave().into());
+        // Signal solo se vincula con el QR.
+        w.set_numero_disponible(servicio != Servicio::Signal);
         w.set_nombre_servicio(cuentas::servicio(cuenta).into());
         w.set_pasos_qr(
-            if pruebas {
-                "Es el módulo de pruebas: este código no se puede escanear. Usa «Usar número» con cualquier número (+34 600 000 001) y el código 12345."
-            } else {
+            match servicio {
+                Servicio::Pruebas => "Es el módulo de pruebas: este código no se puede escanear. Usa «Usar número» con cualquier número (+34 600 000 001) y el código 12345.",
                 // TODO(i18n): con Fluent (§9).
-                "1. Abre Telegram en tu móvil.\n2. Ve a Ajustes › Dispositivos.\n3. Toca «Vincular un dispositivo» y escanea el código."
+                Servicio::Telegram => "1. Abre Telegram en tu móvil.\n2. Ve a Ajustes › Dispositivos.\n3. Toca «Vincular un dispositivo» y escanea el código.",
+                Servicio::Signal => "1. Abre Signal en tu móvil.\n2. Ve a Ajustes › Dispositivos vinculados.\n3. Toca «Vincular nuevo dispositivo» y escanea el código.\n4. Si pregunta por el historial, elige no transferirlo: Zumby aún no sabe recibirlo.",
             }
             .into(),
         );
@@ -222,10 +220,11 @@ impl Vinculacion {
 
 /// Las pestañas de servicio: los que aún no hay, desactivados; el de pruebas, solo al desarrollar.
 fn pestanas(desarrollo: bool) -> Vec<PestanaServicio> {
+    let signal = Servicio::Signal.ruta_binario(&crate::carpeta_binarios()).exists();
     let mut p = vec![
         PestanaServicio { clave: "whatsapp".into(), nombre: "WhatsApp".into(), disponible: false },
         PestanaServicio { clave: "telegram".into(), nombre: "Telegram".into(), disponible: true },
-        PestanaServicio { clave: "signal".into(), nombre: "Signal".into(), disponible: false },
+        PestanaServicio { clave: "signal".into(), nombre: "Signal".into(), disponible: signal },
     ];
     if desarrollo {
         p.push(PestanaServicio { clave: "pruebas".into(), nombre: "Pruebas".into(), disponible: true });

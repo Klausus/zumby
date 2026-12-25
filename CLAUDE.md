@@ -151,7 +151,7 @@ Si la prueba de la fase 0 (§13) sale mal con Slint y con iced, se vuelve a este
 |---|---|---|---|
 | WhatsApp | `whatsapp-rust` (Rust, versión 0.x; **0.8.0** del 30/11/2026) | `whatsmeow` (Go, MPL-2.0) como sidecar | No oficial: riesgo de baneo (probar con un número secundario). Fijar versiones. Repositorio oficial: **`github.com/oxidezap/whatsapp-rust`** (el antiguo `jlucaso1/whatsapp-rust` redirige ahí; `jlucaso1` sigue siendo el autor principal y es miembro de `oxidezap`). **Licencia MIT** (comprobado). Activo: 3 versiones en 2026 (0.6, 0.7, 0.8). |
 | Telegram | **TDLib** + `tdlib-rs` | `grammers` (MTProto en Rust puro) | API abierta a clientes de terceros; hace falta `api_id` y `api_hash` de my.telegram.org. TDLib ya gestiona caché, sincronización y archivos. Admite login con QR. TDLib es BSL-1.0. |
-| Signal | `presage` (Rust, solo desde git, AGPL-3.0) | `signalmeow` (Go, de mautrix-signal, AGPL-3.0) | Se vincula como dispositivo secundario con QR. El protocolo cambia a menudo. **Depende de `libsignal-service-rs` y `libsignal`, que son AGPL-3.0** (ver §12). |
+| Signal | `presage` (Rust, desde git en una versión fijada y con dos parches, AGPL-3.0; §13, fase 8) | `signalmeow` (Go, de mautrix-signal, AGPL-3.0) | Se vincula como dispositivo secundario con QR. El protocolo cambia a menudo. **Depende de `libsignal-service-rs` y `libsignal`, que son AGPL-3.0** (ver §12). |
 | Futuro | Puentes **mautrix** (Go): mautrix-discord, mautrix-meta (Instagram/Messenger), mautrix-twitter | n/a | **Licencia AGPL**. **Discord prohíbe los "self-bots": riesgo real de baneo.** Ver la nota de abajo. |
 
 - La WhatsApp Business Cloud API **no sirve** (no permite usar la cuenta personal).
@@ -735,7 +735,20 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - Sin historial al vincular (propuesta 447). «Escribiendo…» y confirmaciones de lectura, sin función propia (propuesta 540).
      - Al enviar un enlace, presage visita la web para la vista previa: tendrá que respetar el ajuste de privacidad.
      - Llega lo enviado desde el móvil, en «Notas personales» y en un grupo nuevo, que aparece solo con su título (no hay que pedirlo).
-     - Uso: `poc-signal CARPETA vincular|estado|nota|ver`; los datos, en `datos-dev/signal-poc`. Salvo `ver`, solo escribe recuentos.
+     - **No volver a ejecutar `poc-signal` con una cuenta real:** usa presage sin los parches de abajo y cambia ajustes de la cuenta.
+   - **`zumby-mod-signal`, paso 1 (25/12/2026):** vincular con QR, lista de chats, enviar y recibir texto (con formato, menciones y respuestas), zumbidos, ✓/✓✓, leídos y «escribiendo…» de los demás. **Falta probarlo con la cuenta real.**
+     - **Compilar:** `herramientas/compilar-signal.sh` (baja las fuentes a `.signal/`, pone los parches y compila en `target/release`; con argumentos, otra orden de cargo: `build`, `test`, `clippy --all-targets`). Es un **workspace aparte**, así que `cargo test --workspace` no lo incluye: pasar también el suyo antes de cada commit. Sin el binario, la app muestra Signal como «próximamente».
+     - **Parches** (`parches/signal`; revisarlos al cambiar de versión):
+       - `presage.patch` (su propuesta 503): sin él, un dispositivo vinculado manda los atributos de la cuenta en cada conexión y el servidor **quita el bloqueo de registro** y vuelve a dejar que te encuentren por tu número.
+       - `libsignal-service.patch` (propio): cifrar y descifrar, de uno en uno en todo el proceso (incidencia 524: se perdían mensajes). Comprobado con los tests de su propuesta 488.
+     - **Ids:** el mensaje, su marca de tiempo en milisegundos; el grupo, su identificador público. **La clave de un grupo da acceso a él y no sale del módulo.**
+     - Guarda `signal.sqlite` (presage, cifrada) y `estado.bin` (AES-GCM, con la clave del núcleo): hasta dónde se ha leído cada chat y los mensajes temporales que están contando.
+     - **Los mensajes temporales desaparecen también de Zumby** (`message_deleted` con `gone`): los recibidos cuentan desde que se leen; los tuyos, desde que se envían. Lo quitado «solo para mí» en el móvil, igual.
+     - Al leer se avisa siempre a tus otros dispositivos y, a quien escribió, solo si tienes activadas las confirmaciones de lectura en el móvil. También manda el móvil en las vistas previas de los enlaces que envías.
+     - Fotos, stickers, notas de voz, encuestas y llamadas salen como «Mensaje no compatible: foto». Las reacciones se ignoran.
+     - Si se corta la conexión, reintenta a los 1, 2, 4… 60 s. Si quitas el dispositivo en el móvil, vuelve a pedir el QR.
+     - Tests sin red, con una cuenta inventada (`src/tests.rs`).
+     - **Paso 2:** multimedia, reacciones, editar y borrar, avisar de que escribes, estados e historial al vincular.
 9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.
 
 **Siguiente tarea (17/12/2026):** las fases 1 y 2 están hechas y probadas con una cuenta real de Telegram, y la multimedia se ha adelantado (ver la fase 2: recibir, y desde el 17/12/2026 también enviar y grabar notas de voz, pendiente de probar con Telegram y el micrófono real). La fase 3 (interfaz estilo MSN) está hecha y probada. La fase 4 (WhatsApp) espera a tener un número secundario. Lo siguiente lo decide el propietario: la fase 5 (contenido), lo pendiente de la multimedia o la presencia. La UI se sigue desarrollando contra `zumby-mod-fake`.
@@ -812,7 +825,7 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
 
 - **Repositorio:** git, rama `main`, en GitHub como **privado** (`Klausus/zumby`) hasta la v1.0. Sin organización (§0).
 - **Identidad de git del repositorio:** `Klausus` con el correo *noreply* de GitHub, para no publicar un correo personal cuando el repositorio sea público.
-- **Estructura:** `crates/` (librerías), `apps/` (`zumby-app`, `zumby-web`), `modules/` (un binario por servicio), `assets/` (sonidos e imágenes propios), `docs/mockup/`, `parches/` (copias parcheadas de dependencias, con `[patch.crates-io]`; de momento softbuffer, ver §13).
+- **Estructura:** `crates/` (librerías), `apps/` (`zumby-app`, `zumby-web`), `modules/` (un binario por servicio), `assets/` (sonidos e imágenes propios), `docs/mockup/`, `parches/` (softbuffer, copia parcheada con `[patch.crates-io]`; Signal, dos ficheros `.patch`; ver §13).
 - **Idioma del código:** comentarios y documentación en español. Identificadores en español en el core y la app (`es_zumbido`, `Modulo::saludar`), **salvo el protocolo**, cuyos nombres viajan por el cable y están en inglés (`hello`, `send_text`, `ChatSummary`).
 - **Antes de cada commit:** `cargo fmt --all`, `cargo clippy --workspace --all-targets` sin avisos y `cargo test --workspace`.
 - **Secretos:** nunca en el repositorio (`api_id`/`api_hash` de Telegram, sesiones, bases de datos). El `.gitignore` ya excluye `.env*`, `*.session`, `*.sqlite`, `*.db` y `datos-dev/`.
@@ -823,6 +836,7 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
   Los módulos las leen de las variables de entorno; para desarrollo se cargan desde ese fichero. Claude no debe mostrar sus valores en la conversación ni copiarlos a ningún fichero del repositorio.
   - Para las versiones publicadas, el `api_id` y el `api_hash` irán dentro del binario (es lo normal en los clientes de Telegram open source; Telegram pide que cada fork use los suyos). Se meterán al compilar, desde variables de entorno, nunca escritos en el código.
 - **Herramientas instaladas a nivel de sistema** en el Mac de desarrollo (sirven para otros proyectos): Rust con `rustup` (`clippy`, `rustfmt`, `rust-analyzer`), `cmake`, `pkg-config` y `openssl@3` con Homebrew, `ffmpeg`, `gh`.
+- **presage** (para compilar `zumby-mod-signal`): `herramientas/compilar-signal.sh`, que también consigue `protoc` si falta.
 - **TDLib** (para compilar `zumby-mod-telegram`): `herramientas/compilar-tdlib.sh` la deja en `.tdlib/1.8.61`. Sin ella, `cargo build --workspace` falla en ese crate. En el Mac de desarrollo las fuentes están en `~/.local/src/td` y la instalación en `~/.local/tdlib/1.8.61` (`.tdlib/1.8.61` es un enlace a ella).
 
 ---

@@ -1374,7 +1374,7 @@ impl Nucleo {
             };
             match borrar.await {
                 Ok(()) if para_todos => {
-                    let evento = MessageDeletedEvent { chat_id: chat, message_ids: ids };
+                    let evento = MessageDeletedEvent { chat_id: chat, message_ids: ids, gone: false };
                     (interno.avisar)(Aviso::Borrado { cuenta: cuenta.clone(), evento });
                     (interno.avisar)(Aviso::Chats { cuenta });
                 }
@@ -1469,7 +1469,7 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
             // Los bots borran sus avisos y menús cuando ya no sirven: desaparecen del todo, como
             // en el móvil. En los demás chats queda la línea «Se eliminó este mensaje».
             let es_bot = viva.almacen().chat(&evento.chat_id)?.is_some_and(|c| c.kind == ChatKind::Bot);
-            if es_bot {
+            if es_bot || evento.gone {
                 viva.almacen().quitar_mensajes(&evento.chat_id, &evento.message_ids)?;
                 let (chat, ids) = (evento.chat_id, evento.message_ids);
                 (interno.avisar)(Aviso::Quitados { cuenta: cuenta.into(), chat, ids });

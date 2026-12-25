@@ -10,6 +10,8 @@ members = [
     "modules/zumby-mod-telegram",
     "spikes/poc-conversacion",
 ]
+# Con su propio Cargo.lock (ver su Cargo.toml).
+exclude = ["modules/zumby-mod-signal", "spikes/poc-signal", ".signal"]
 
 [workspace.package]
 version = "0.0.1"

@@ -109,11 +109,8 @@ impl Ajustes {
         v.on_anadir_cuenta({
             let con = con.clone();
             move |servicio| {
-                con(&|app| match servicio.as_str() {
-                    "telegram" => app.anadir_cuenta(Servicio::Telegram),
-                    "pruebas" => app.anadir_cuenta(Servicio::Pruebas),
-                    _ => {}
-                })
+                let Some(servicio) = Servicio::de_clave(&servicio) else { return };
+                con(&|app| app.anadir_cuenta(servicio))
             }
         });
         v.on_nombrar_cuenta({
@@ -499,11 +496,13 @@ fn servicios(app: &App) -> (Vec<ServicioAjustes>, u64) {
         cuentas: ModelRc::default(),
     };
 
-    let mut v = vec![
-        proximamente("WhatsApp", "WA"),
-        bloque(Servicio::Telegram, "TG", Color::from_rgb_u8(0x1a, 0x6f, 0xb5)),
-        proximamente("Signal", "SG"),
-    ];
+    let mut v = vec![proximamente("WhatsApp", "WA"), bloque(Servicio::Telegram, "TG", Servicio::Telegram.etiqueta().1)];
+    // Su módulo se compila aparte: puede no estar.
+    v.push(if Servicio::Signal.ruta_binario(&crate::carpeta_binarios()).exists() {
+        bloque(Servicio::Signal, "SG", Servicio::Signal.etiqueta().1)
+    } else {
+        proximamente("Signal", "SG")
+    });
     // El módulo de pruebas solo sale si hay alguna cuenta suya (al desarrollar).
     if guardadas.iter().any(|c| c.servicio == Servicio::Pruebas) {
         v.push(bloque(Servicio::Pruebas, "PR", Color::from_rgb_u8(0x7a, 0x87, 0x97)));

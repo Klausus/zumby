@@ -1,0 +1,82 @@
+diff --git a/src/cipher.rs b/src/cipher.rs
+index f9aa26a..e501682 100644
+--- a/src/cipher.rs
++++ b/src/cipher.rs
+@@ -30,6 +30,17 @@ use crate::{
+     ServiceIdExt,
+ };
+ 
++/// Zumby: one step on the sessions at a time, in the whole process (one account per process).
++///
++/// Encrypting and decrypting load the session, advance it and store it again, with awaits in
++/// between: two at once overwrite each other's step and messages are lost (presage issue 524).
++/// Never held while waiting for the network.
++pub(crate) async fn session_step() -> futures::lock::MutexGuard<'static, ()> {
++    static LOCK: std::sync::LazyLock<futures::lock::Mutex<()>> =
++        std::sync::LazyLock::new(Default::default);
++    LOCK.lock().await
++}
++
+ /// Decrypts incoming messages and encrypts outgoing messages.
+ ///
+ /// Equivalent of SignalServiceCipher in Java.
+@@ -108,6 +119,7 @@ where
+         envelope: Envelope,
+         csprng: &mut R,
+     ) -> Result<Option<Content>, ServiceError> {
++        let _step = session_step().await;
+         let local_service: ServiceId =
+             ServiceId::parse_from_service_id_string(self.local_address.name())
+                 .expect("valid protocol address name");
+@@ -584,6 +596,7 @@ where
+         content: &[u8],
+         csprng: &mut R,
+     ) -> Result<OutgoingPushMessage, ServiceError> {
++        let _step = session_step().await;
+         let mut rng = rng();
+ 
+         let session_record = self
+diff --git a/src/sender.rs b/src/sender.rs
+index 11e590d..31ef17e 100644
+--- a/src/sender.rs
++++ b/src/sender.rs
+@@ -686,6 +686,7 @@ where
+                             "dropping session with device {}",
+                             extra_device_id
+                         );
++                        let _step = crate::cipher::session_step().await;
+                         self.protocol_store
+                             .delete_service_addr_device_session(
+                                 &recipient
+@@ -706,6 +707,7 @@ where
+                             .get_pre_key(&recipient, *missing_device_id)
+                             .await?;
+ 
++                        let _step = crate::cipher::session_step().await;
+                         process_prekey_bundle(
+                             &remote_address,
+                             &self
+@@ -734,6 +736,7 @@ where
+                             "dropping session with device {}",
+                             extra_device_id
+                         );
++                        let _step = crate::cipher::session_step().await;
+                         self.protocol_store
+                             .delete_service_addr_device_session(
+                                 &recipient
+@@ -995,6 +998,7 @@ where
+                         // the NotFound error is an indicator of session corruption.
+                         // Try to delete this session, if it gets succesfully deleted, retry.  Otherwise, fail.
+                         tracing::warn!("Potential session corruption for {}, deleting session", addr);
++                        let _step = crate::cipher::session_step().await;
+                         match self.protocol_store.delete_session(&addr).await {
+                             Ok(()) => continue,
+                             Err(error) => {
+@@ -1100,6 +1104,7 @@ where
+                 )
+                 .await?;
+ 
++                let _step = crate::cipher::session_step().await;
+                 process_prekey_bundle(
+                     &pre_key_address,
+                     &self

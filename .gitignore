@@ -21,3 +21,6 @@
 
 # Pruebas de concepto con su propio workspace
 /spikes/*/target/
+
+# presage y libsignal-service (herramientas/compilar-signal.sh)
+/.signal/

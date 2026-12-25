@@ -55,7 +55,7 @@
 //!   --captura-lista RUTA.png  guarda una captura de la lista de chats (o de la ventana lite) a los
 //!                         8 s y sale
 //!   --anadir-telegram     como pulsar «+ Telegram»; con --captura, guarda la ventana del QR a los 8 s
-//!   --anadir SERVICIO     igual, con otro servicio (telegram o pruebas)
+//!   --anadir SERVICIO     igual, con otro servicio (telegram, signal o pruebas)
 //!   --vincular-numero TEL (con --anadir) pasa a «Usar número» y, si TEL no está vacío, lo manda
 //!   --salir-tras S        sale a los S segundos (para medir)
 //!
@@ -233,10 +233,7 @@ fn opciones() -> Opciones {
             "--subir" => o.subir = true,
             "--anadir-telegram" => o.anadir = Some(Servicio::Telegram),
             "--anadir" => {
-                o.anadir = match args.next().as_deref() {
-                    Some("pruebas") => Some(Servicio::Pruebas),
-                    _ => Some(Servicio::Telegram),
-                }
+                o.anadir = args.next().and_then(|s| Servicio::de_clave(&s)).or(Some(Servicio::Telegram));
             }
             "--vincular-numero" => o.vincular_numero = args.next(),
             "--captura-lista" => o.captura_lista = args.next().map(PathBuf::from),

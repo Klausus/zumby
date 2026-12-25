@@ -134,7 +134,7 @@ fn haciendo(salida: &Salida, typing: bool, activity: ChatActivity) {
 }
 
 fn borrar(salida: &Salida, m: &ChatMessage) {
-    let evento = MessageDeletedEvent { chat_id: CHAT.into(), message_ids: vec![m.id.clone()] };
+    let evento = MessageDeletedEvent { chat_id: CHAT.into(), message_ids: vec![m.id.clone()], gone: false };
     salida.evento(events::MESSAGE_DELETED, json!(evento));
 }
 

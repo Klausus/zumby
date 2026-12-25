@@ -1348,6 +1348,10 @@ pub struct MessageEditedEvent {
 pub struct MessageDeletedEvent {
     pub chat_id: String,
     pub message_ids: Vec<String>,
+    /// Desaparecen sin dejar rastro (los temporales de Signal, los que quitas «solo para ti» en
+    /// el móvil), en lugar de quedar como «Se eliminó este mensaje».
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
 }
 
 /// Parámetros de `login`.
