@@ -44,6 +44,7 @@ struct Paquete {
     /// El nombre con el que se registra la fuente (uno propio, para no chocar con las del sistema).
     familia: String,
     familia_id: fontique::FamilyId,
+    fichero: PathBuf,
 }
 
 #[derive(Default)]
@@ -103,11 +104,12 @@ impl Paquetes {
     /// Noto y los importados. Lo que quedó a medias de borrar se termina de borrar.
     pub fn cargar(datos: &Path, recursos: &Path) -> Self {
         let mut lista = Vec::new();
-        match registrar(&recursos.join("NotoColorEmoji.ttf"), NOTO) {
+        let fichero = recursos.join("NotoColorEmoji.ttf");
+        match registrar(&fichero, NOTO) {
             Ok((familia, familia_id)) => {
                 let ficha =
                     Ficha { nombre: "Noto Color Emoji".into(), autor: String::new(), emojis: 0, emoticonos: vec![] };
-                lista.push(Paquete { id: NOTO.into(), ficha, familia, familia_id });
+                lista.push(Paquete { id: NOTO.into(), ficha, familia, familia_id, fichero });
             }
             Err(e) => eprintln!("[zumby] sin paquete de emojis ({e}); se usan los del sistema"),
         }
@@ -130,8 +132,9 @@ impl Paquetes {
         let c = carpeta(datos).join(id);
         let ficha = std::fs::read(c.join(FICHA)).map_err(|e| e.to_string())?;
         let ficha: Ficha = serde_json::from_slice(&ficha).map_err(|e| e.to_string())?;
-        let (familia, familia_id) = registrar(&c.join("fuente.ttf"), id)?;
-        self.0.push(Paquete { id: id.into(), ficha, familia, familia_id });
+        let fichero = c.join("fuente.ttf");
+        let (familia, familia_id) = registrar(&fichero, id)?;
+        self.0.push(Paquete { id: id.into(), ficha, familia, familia_id, fichero });
         Ok(())
     }
 
@@ -155,6 +158,11 @@ impl Paquetes {
             f.emojis.clone_from(&principal.familia);
             f.texto = if f.texto == TEXTO[0] { TEXTO[1] } else { TEXTO[0] };
         });
+    }
+
+    /// Los ficheros de las fuentes que se usan, la principal primero.
+    pub fn ficheros(&self, p: &Preferencias) -> Vec<PathBuf> {
+        self.en_orden(p).into_iter().filter(|(_, activo)| *activo).map(|(q, _)| q.fichero.clone()).collect()
     }
 
     /// El primer número de emoticono sin usar.
@@ -260,6 +268,11 @@ fn borrar(datos: &Path, id: &str) {
 }
 
 impl App {
+    /// Las fuentes de emojis que se usan, para dibujar con ellas fuera de las ventanas.
+    pub fn fuentes_de_emojis(&self) -> Vec<PathBuf> {
+        self.paquetes.borrow().ficheros(&self.prefs())
+    }
+
     pub fn refrescar_paquetes(&self, v: &VentanaAjustes) {
         v.set_paquetes(ModelRc::new(VecModel::from(self.paquetes.borrow().filas(&self.prefs()))));
     }

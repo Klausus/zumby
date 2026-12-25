@@ -360,6 +360,9 @@ export component VentanaEstados inherits Window {
     callback elegir-fichero();
     callback cambiar-cuenta(int);
     callback publicar-ya(string, int);
+    callback solo-texto(bool);
+    callback texto-nuevo(string);
+    callback fondo-nuevo(int);
     callback cancelar-publicar();
     callback ver-quien();
     callback ver-mas-espectadores();
@@ -468,6 +471,15 @@ export component VentanaEstados inherits Window {
                             }
                             publicar(pie, quien) => {
                                 root.publicar-ya(pie, quien);
+                            }
+                            solo-texto(si) => {
+                                root.solo-texto(si);
+                            }
+                            texto-nuevo(t) => {
+                                root.texto-nuevo(t);
+                            }
+                            fondo-nuevo(f) => {
+                                root.fondo-nuevo(f);
                             }
                             cancelar => {
                                 root.cancelar-publicar();

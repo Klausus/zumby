@@ -16,6 +16,8 @@
 //!                         vincularla una vez (queda marcada en su carpeta de datos). El QR no se
 //!                         puede escanear; con el número: código 12345 y, si el número acaba en 0,
 //!                         contraseña «zumby».
+//!   ZUMBY_FAKE_HISTORIAL_MOVIL=1  tras saludar, simula cómo llega el historial del móvil (con
+//!                         «fallo», acaba mal).
 //!   --historial-extra N   (o ZUMBY_FAKE_HISTORIAL_EXTRA) el chat con Ana tiene N mensajes más,
 //!                         después de los suyos: como si hubieran llegado con la app cerrada
 //!                         (para probar los huecos del historial).
@@ -211,6 +213,11 @@ fn main() {
         std::thread::spawn(move || mensajes_espontaneos(&s, Duration::from_secs(segundos)));
     }
 
+    if let Ok(como) = std::env::var("ZUMBY_FAKE_HISTORIAL_MOVIL") {
+        let s = salida.clone();
+        std::thread::spawn(move || historial_del_movil(&s, como == "fallo"));
+    }
+
     for linea in io::stdin().lock().lines() {
         let Ok(linea) = linea else { break };
         let peticion = match proto::decode(&linea) {
@@ -233,6 +240,19 @@ fn main() {
             salida.evento(metodo, params);
         }
     }
+}
+
+fn historial_del_movil(salida: &Salida, falla: bool) {
+    use proto::HistorySyncEvent as H;
+    let di = |h: H| {
+        salida.evento(events::HISTORY_SYNC, json!(h));
+        std::thread::sleep(Duration::from_millis(700));
+    };
+    std::thread::sleep(Duration::from_secs(2));
+    di(H::Waiting);
+    (0..=100).step_by(20).for_each(|n| di(H::Downloading { percent: Some(n) }));
+    (0..6).for_each(|n| di(H::Importing { messages: n * 400 }));
+    di(if falla { H::Failed { reason: "la descarga se ha cortado".into() } } else { H::Done { messages: 2318 } });
 }
 
 fn vinculada() -> (&'static str, Value) {

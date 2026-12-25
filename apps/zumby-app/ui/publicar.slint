@@ -16,7 +16,11 @@ export struct EstadoNuevo {
     // Las cuentas en las que se puede, si hay más de una.
     cuentas: [string],
     cuenta: int,
-    // Letras que caben en el pie (0: sin máximo).
+    // Solo texto: lo que se escribe va en la imagen y no hay pie.
+    solo-texto: bool,
+    fondos: [brush],
+    fondo: int,
+    // Letras que caben (0: sin máximo).
     maximo: int,
 }
 
@@ -119,6 +123,9 @@ export component PanelPublicar inherits Rectangle {
     callback cambiar-cuenta(int);
     // Pie y quién.
     callback publicar(string, int);
+    callback solo-texto(bool);
+    callback texto-nuevo(string);
+    callback fondo-nuevo(int);
     callback cancelar();
 
     public function poner-pie(texto: string) {
@@ -147,7 +154,7 @@ export component PanelPublicar inherits Rectangle {
                 }
                 if !root.nuevo.hay-vista: Text {
                     width: parent.width - 24px;
-                    text: root.nuevo.ocupado ? "Preparando…" : "Elige una foto o un vídeo";
+                    text: root.nuevo.ocupado ? "Preparando…" : "Elige una foto o un vídeo, o escribe un texto";
                     color: #b8c4d2;
                     horizontal-alignment: center;
                     wrap: word-wrap;
@@ -166,7 +173,7 @@ export component PanelPublicar inherits Rectangle {
                     }
                 }
                 // Cómo se leerá el pie.
-                if root.nuevo.hay-vista && pie.text != "": Rectangle {
+                if root.nuevo.hay-vista && !root.nuevo.solo-texto && pie.text != "": Rectangle {
                     y: parent.height - self.height;
                     height: min(muestra.preferred-height + 20px, parent.height / 2);
                     background: @linear-gradient(0deg, #000000b0 0%, #00000000 100%);
@@ -196,11 +203,44 @@ export component PanelPublicar inherits Rectangle {
 
             HorizontalLayout {
                 alignment: start;
+                spacing: 6px;
                 Pildora {
-                    texto: root.nuevo.hay-vista ? "Cambiar…" : "Elegir foto o vídeo…";
+                    texto: root.nuevo.hay-vista && !root.nuevo.solo-texto ? "Cambiar…" : "Foto o vídeo…";
                     activa: !root.nuevo.ocupado;
                     clicked => {
                         root.elegir-fichero();
+                    }
+                }
+
+                Pildora {
+                    texto: "Solo texto";
+                    elegida: root.nuevo.solo-texto;
+                    activa: !root.nuevo.ocupado;
+                    clicked => {
+                        root.solo-texto(!root.nuevo.solo-texto);
+                        pie.focus();
+                    }
+                }
+            }
+
+            if root.nuevo.solo-texto: HorizontalLayout {
+                alignment: space-between;
+                for f[i] in root.nuevo.fondos: Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 12px;
+                    background: f;
+                    border-width: i == root.nuevo.fondo ? 2px : 0px;
+                    border-color: #ffffff;
+                    accessible-role: radio-button;
+                    accessible-label: "Fondo " + (i + 1);
+                    accessible-checked: i == root.nuevo.fondo;
+                    TouchArea {
+                        enabled: !root.nuevo.ocupado;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.fondo-nuevo(i);
+                        }
                     }
                 }
             }
@@ -221,7 +261,7 @@ export component PanelPublicar inherits Rectangle {
             }
 
             Rectangle {
-                height: 76px;
+                height: root.nuevo.solo-texto ? 112px : 76px;
                 border-radius: 6px;
                 border-width: 1px;
                 border-color: !root.cabe ? #ff8f87 : pie.has-focus ? #ffffff : #ffffff59;
@@ -235,12 +275,16 @@ export component PanelPublicar inherits Rectangle {
                     text-cursor-width: 1px;
                     single-line: false;
                     wrap: word-wrap;
+                    read-only: root.nuevo.solo-texto && root.nuevo.ocupado;
+                    edited => {
+                        root.texto-nuevo(self.text);
+                    }
                 }
 
                 if pie.text == "": Text {
                     x: 10px;
                     y: 8px;
-                    text: "Pie (opcional)";
+                    text: root.nuevo.solo-texto ? "Escribe tu estado" : "Pie (opcional)";
                     color: #ffffff99;
                 }
             }

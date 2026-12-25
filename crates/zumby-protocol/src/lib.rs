@@ -150,6 +150,8 @@ pub mod events {
     /// Han cambiado los estados de alguien (`ChatStories`; sin ninguno, han caducado).
     pub const STORIES: &str = "stories";
     pub const PRESENCE: &str = "presence";
+    /// Cómo va el historial que manda el móvil al vincular ([`HistorySyncEvent`](crate::HistorySyncEvent)).
+    pub const HISTORY_SYNC: &str = "history_sync";
     pub const CHAT_UPDATED: &str = "chat_updated";
     /// Un chat ya no está en la lista (`ChatRemovedEvent`): has salido, lo has borrado o lo has
     /// archivado desde otro dispositivo. Si vuelve, llega con `chat_updated`.
@@ -1522,6 +1524,31 @@ pub struct CheckCodeParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QrCodeEvent {
     pub data: String,
+}
+
+/// Evento `history_sync`: por dónde va el historial que manda el móvil al vincular.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum HistorySyncEvent {
+    /// El móvil lo está preparando.
+    Waiting,
+    Downloading {
+        /// De 0 a 100, si se sabe lo que ocupa.
+        #[serde(default)]
+        percent: Option<u8>,
+    },
+    /// Guardando los mensajes. No se sabe cuántos hay hasta el final.
+    Importing {
+        messages: u32,
+    },
+    Done {
+        messages: u32,
+    },
+    /// Se eligió no mandarlo.
+    Declined,
+    Failed {
+        reason: String,
+    },
 }
 
 /// Evento `password_needed`.

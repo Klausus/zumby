@@ -724,7 +724,8 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - **Ocultar a alguien:** en el visor; se cambia en el servicio, también en el móvil (`hide_stories`).
      - **«Ver estado» en la conversación** de quien tenga alguno, también si no es contacto (`ChatStories.unlisted`: no sale en la lista; en Telegram se piden con `getChatActiveStories` al abrir el chat).
      - Pruebas: `--estados "" --accion estados:publicar=RUTA,publicar-ya`, y con `--estados yo`, `quien`, `mas` y `eliminar`. Comprobado con Telegram real, solo leyendo: el permiso para publicar y la lista de quién lo ha visto. **Sin probar:** publicar, eliminar y ocultar.
-     - Pendiente: estados de solo texto y privacidad por personas.
+     - **De solo texto (25/12/2026):** Telegram no los tiene, así que se dibujan sobre un color (8 fondos) y van como una foto (`src/estado_texto.rs`, con `resvg` y las fuentes de los paquetes de emojis). Hasta 500 letras; la letra se ajusta al hueco. Cada palabra y cada emoji van en su propio `<text>`: `usvg` mezcla mal varias fuentes en uno y con algunos emojis falla. Prueba: `--estados "" --accion estados:texto=TEXTO`. **Sin probar** a publicar uno de verdad.
+     - Pendiente: privacidad por personas.
 8. **Módulo Signal.**
    - **Librería (decidido el 25/12/2026): presage** y, si diera problemas, **signalmeow** (Go, la del puente mautrix-signal; AGPL). **signal-cli, descartado**: obligaría a instalar Java.
    - **Prueba de concepto (25/12/2026, macOS, cuenta real):** `spikes/poc-signal`, un workspace aparte porque el `libsqlite3-sys` de presage choca con el del núcleo. Vincula con QR, sincroniza en ~0,9 s, recibe y envía a «Notas personales» (0,18 s). Recibiendo: **14 MB** y 0 % de CPU en reposo.
@@ -749,6 +750,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - Si se corta la conexión, reintenta a los 1, 2, 4… 60 s. Si quitas el dispositivo en el móvil, vuelve a pedir el QR.
      - **Contactos:** salen todos salvo, si no hay mensajes, los ocultos y quien solo se conoce de un grupo. El número casi nunca viene: no sirve para distinguirlos.
      - **Historial al vincular (`src/historial.rs`):** el móvil solo lo ofrece si el QR lleva `capabilities=backup5`, y **solo al vincular**. Sube una copia cifrada con una clave de un solo uso; se baja, se lee con `libsignal-message-backup` (la misma etiqueta de libsignal que usa libsignal-service) y se guarda en la base de presage. Al acabar se repite `logged_in` para que el núcleo vuelva a pedir los chats. Sin reacciones todavía.
+     - **Se ve por dónde va (25/12/2026):** evento `history_sync` (preparando, bajando con su %, guardando con los mensajes que lleva, listo o fallo) → `Aviso::HistorialDelMovil`, en la línea de debajo del mensaje personal o abajo en el modo lite. Prueba: `ZUMBY_FAKE_HISTORIAL_MOVIL=1` (o `fallo`).
      - Tests sin red, con una cuenta inventada (`src/tests.rs`). `ZUMBY_COPIA_PRUEBA=fichero.binproto` importa una copia sin cifrar.
    - **Paso 2, multimedia (25/12/2026):** recibir y enviar fotos, vídeos, GIF, notas de voz, audios y documentos; recibir stickers. `src/ficheros.rs`. `message_format` 1.
      - Se bajan a `modulo/ficheros/` al verse, con un nombre que no dice de quién son, y se borran con su mensaje (también los temporales). Id: `chat/marca/parte`; ni la clave ni la dirección salen del módulo.

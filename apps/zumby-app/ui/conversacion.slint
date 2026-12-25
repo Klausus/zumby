@@ -1651,6 +1651,8 @@ export component VentanaConversacion inherits Window {
     in property <string> mensaje-perfil;
     in property <[EstadoModulo]> modulos;
     in property <string> resumen-lite;
+    // En lugar del resumen (el historial que está llegando).
+    in property <string> aviso-lite;
     callback buscar-lite(string);
     callback elegir-chat(string, string);
     callback elegir-pestana(int);
@@ -3526,7 +3528,7 @@ export component VentanaConversacion inherits Window {
 
             if root.lite: BarraCuentas {
                 modulos: root.modulos;
-                resumen: root.resumen-lite;
+                resumen: root.aviso-lite != "" ? root.aviso-lite : root.resumen-lite;
                 modulo(c) => {
                     root.modulo(c);
                 }

@@ -2,22 +2,26 @@
 //!
 //! Los servicios los quieren verticales y de un tamaño fijo. Las fotos se colocan enteras sobre un
 //! fondo borroso de ellas mismas; los vídeos, igual, con el ffmpeg del sistema (el mismo que
-//! convierte los stickers WebM) y como mucho el primer minuto.
+//! convierte los stickers WebM) y como mucho el primer minuto. Los de solo texto se dibujan sobre un
+//! color (`estado_texto`) y van como una foto.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, RgbImage};
-use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
+use slint::{Brush, Color, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 use zumby_core::protocolo::{FormattedText, PostStoryParams, StoryAudience, StoryPermission};
 
-use crate::{App, EstadoNuevo, VentanaEstados, cuentas, fotograma, historias, visor, webm};
+use crate::{App, EstadoNuevo, VentanaEstados, cuentas, estado_texto, fotograma, historias, visor, webm};
 
 const FOTO: (u32, u32) = (1080, 1920);
 const VIDEO: (u32, u32) = (720, 1280);
 const SEGUNDOS_MAXIMO: u32 = 60;
+/// Lo que se espera sin escribir para dibujar el texto.
+const ESPERA_TEXTO: Duration = Duration::from_millis(200);
 
 /// Un fichero ya preparado. Se borra al soltarlo (el núcleo manda una copia).
 struct Listo {
@@ -41,6 +45,9 @@ pub struct Publicar {
     permiso: RefCell<Option<StoryPermission>>,
     fichero: RefCell<Option<Listo>>,
     vista: RefCell<Image>,
+    /// Solo texto: lo escrito y el fondo.
+    texto: RefCell<Option<(String, usize)>>,
+    espera_texto: Timer,
     /// Cambia con cada fichero elegido: lo que llegue de otro se tira.
     turno: Cell<u64>,
     preparando: Cell<bool>,
@@ -67,6 +74,8 @@ impl Publicar {
         self.turno.set(self.turno.get() + 1);
         self.preparando.set(false);
         self.fichero.borrow_mut().take();
+        self.texto.borrow_mut().take();
+        self.espera_texto.stop();
         *self.vista.borrow_mut() = Image::default();
         self.avisar("", false);
     }
@@ -148,14 +157,68 @@ impl Publicar {
         }
     }
 
+    /// Pasa a escribir uno de solo texto, o vuelve a las fotos.
+    pub fn solo_texto(&self, app: &App, w: &VentanaEstados, si: bool) {
+        self.olvidar();
+        self.avisar_permiso();
+        if si {
+            *self.texto.borrow_mut() = Some(Default::default());
+            self.dibujar_texto(app);
+        }
+        w.invoke_poner_pie(SharedString::new());
+        self.pintar(w);
+    }
+
+    /// Ha cambiado lo escrito (`None`: solo el fondo). Se dibuja al dejar de escribir.
+    pub fn cambiar_texto(&self, w: &VentanaEstados, texto: Option<&str>, fondo: Option<i32>) {
+        {
+            let mut actual = self.texto.borrow_mut();
+            let Some((t, f)) = actual.as_mut() else { return };
+            if let Some(texto) = texto {
+                *t = texto.to_string();
+            }
+            if let Some(fondo) = fondo.and_then(|f| usize::try_from(f).ok()) {
+                *f = fondo;
+            }
+        }
+        // Lo dibujado ya no vale, aunque se siga viendo.
+        self.turno.set(self.turno.get() + 1);
+        self.fichero.borrow_mut().take();
+        self.espera_texto.start(TimerMode::SingleShot, ESPERA_TEXTO, || {
+            historias::con_publicar(|app, p, _| p.dibujar_texto(app));
+        });
+        self.pintar(w);
+    }
+
+    fn dibujar_texto(&self, app: &App) {
+        let Some((texto, fondo)) = self.texto.borrow().clone() else { return };
+        self.turno.set(self.turno.get() + 1);
+        let (turno, emojis) = (self.turno.get(), app.fuentes_de_emojis());
+        let lanzado = std::thread::Builder::new().name("zumby-publicar".into()).spawn(move || {
+            let resultado = estado_texto::componer(&texto, fondo, &emojis).and_then(|i| guardar_foto(&i, turno));
+            // TODO(i18n): con Fluent (§9).
+            let resultado = resultado.map_err(|e| format!("No se pudo dibujar el texto: {e}"));
+            let _ = slint::invoke_from_event_loop(move || {
+                historias::con_publicar(|_, p, w| p.preparado(w, turno, resultado));
+            });
+        });
+        if let Err(e) = lanzado {
+            self.avisar(&format!("No se pudo dibujar el texto: {e}"), true);
+        }
+    }
+
+    /// Lo que se ha avisado de la cuenta (que no se puede publicar) sigue valiendo.
+    fn avisar_permiso(&self) {
+        let no_deja = self.permiso.borrow().as_ref().filter(|p| !p.allowed).and_then(|p| p.reason.clone());
+        self.avisar(no_deja.as_deref().unwrap_or(""), no_deja.is_some());
+    }
+
     fn preparado(&self, w: &VentanaEstados, turno: u64, resultado: Result<Preparado, String>) {
         if self.turno.get() != turno {
             return;
         }
         self.preparando.set(false);
-        // Lo que se ha avisado de la cuenta (que no se puede publicar) sigue valiendo.
-        let no_deja = self.permiso.borrow().as_ref().filter(|p| !p.allowed).and_then(|p| p.reason.clone());
-        self.avisar(no_deja.as_deref().unwrap_or(""), no_deja.is_some());
+        self.avisar_permiso();
         match resultado {
             Ok((listo, vista)) => {
                 *self.vista.borrow_mut() = Image::from_rgba8(vista);
@@ -174,7 +237,8 @@ impl Publicar {
             video: f.video,
             duration_ms: f.ms,
             // Sin formato: Telegram solo lo admite con Premium.
-            caption: FormattedText::plain(pie.trim()),
+            // En los de solo texto, lo escrito ya está en la imagen.
+            caption: FormattedText::plain(if self.texto.borrow().is_some() { "" } else { pie.trim() }),
             audience: match quien {
                 0 => StoryAudience::Everyone,
                 2 => StoryAudience::CloseFriends,
@@ -202,6 +266,7 @@ impl Publicar {
 
     fn se_puede(&self) -> bool {
         self.fichero.borrow().is_some()
+            && self.texto.borrow().as_ref().is_none_or(|(t, _)| !t.trim().is_empty())
             && !self.publicando.get()
             && self.permiso.borrow().as_ref().is_some_and(|p| p.allowed)
     }
@@ -211,9 +276,19 @@ impl Publicar {
             self.cuentas.borrow().iter().map(|c| SharedString::from(cuentas::nombre(c).to_string())).collect();
         let fichero = self.fichero.borrow();
         let (aviso, error) = self.aviso.borrow().clone();
+        let texto = self.texto.borrow();
+        let color = |c: u32| Color::from_argb_encoded(0xFF00_0000 | c);
+        let fondos: Vec<Brush> = estado_texto::FONDOS.iter().map(|(a, _)| Brush::from(color(*a))).collect();
+        let maximo = match texto.is_some() {
+            true => estado_texto::MAXIMO as u32,
+            false => self.permiso.borrow().as_ref().and_then(|p| p.caption_max).unwrap_or(0),
+        };
         w.set_nuevo(EstadoNuevo {
             vista: self.vista.borrow().clone(),
-            hay_vista: fichero.is_some(),
+            hay_vista: fichero.is_some() || (texto.is_some() && self.vista.borrow().size().width > 0),
+            solo_texto: texto.is_some(),
+            fondo: texto.as_ref().map_or(0, |(_, f)| *f as i32),
+            fondos: ModelRc::new(VecModel::from(fondos)),
             video: fichero.as_ref().is_some_and(|f| f.video),
             aviso: aviso.into(),
             error,
@@ -221,7 +296,7 @@ impl Publicar {
             listo: self.se_puede(),
             cuentas: ModelRc::new(VecModel::from(nombres)),
             cuenta: self.cuenta.get() as i32,
-            maximo: self.permiso.borrow().as_ref().and_then(|p| p.caption_max).unwrap_or(0) as i32,
+            maximo: maximo as i32,
         });
     }
 }
@@ -238,18 +313,15 @@ fn a_pantalla(imagen: &RgbImage) -> SharedPixelBuffer<Rgba8Pixel> {
 fn preparar_foto(ruta: &Path, turno: u64) -> Result<Preparado, String> {
     // TODO(i18n): con Fluent (§9).
     let foto = visor::leer(ruta).map_err(|e| format!("No se pudo abrir la foto: {e}"))?;
-    let lista = componer(&foto, FOTO);
+    guardar_foto(&componer(&foto, FOTO), turno).map_err(|e| format!("No se pudo preparar la foto: {e}"))
+}
+
+fn guardar_foto(lista: &RgbImage, turno: u64) -> Result<Preparado, String> {
     let listo = Listo { ruta: destino(turno, "jpg"), video: false, ms: 0 };
-    std::fs::File::create(&listo.ruta)
-        .map_err(|e| e.to_string())
-        .and_then(|f| {
-            let mut f = std::io::BufWriter::new(f);
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut f, 90)
-                .encode_image(&lista)
-                .map_err(|e| e.to_string())
-        })
-        .map_err(|e| format!("No se pudo preparar la foto: {e}"))?;
-    Ok((listo, a_pantalla(&lista)))
+    let f = std::fs::File::create(&listo.ruta).map_err(|e| e.to_string())?;
+    let mut f = std::io::BufWriter::new(f);
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut f, 90).encode_image(lista).map_err(|e| e.to_string())?;
+    Ok((listo, a_pantalla(lista)))
 }
 
 /// La foto entera en `ancho` × `alto`, sobre un fondo borroso y oscuro de ella misma. Si ya es casi

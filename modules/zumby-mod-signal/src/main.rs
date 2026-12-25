@@ -53,6 +53,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::spawn_local;
+use zumby_protocol::HistorySyncEvent;
 use zumby_protocol::{
     self as proto, Capabilities, ChatActivity, ChatInfo, ChatKind, ChatMemberInfo, ChatMessage, ChatRemovedEvent,
     ChatStories, ChatSummary, CheckChatsParams, ContactCard, DownloadFileParams, DownloadFileResult, Encryption,
@@ -504,11 +505,14 @@ async fn leer_agenda(m: Rc<Modulo>) {
     }
 }
 
+/// Cada cuántos mensajes se dice por dónde va.
+const PASO_HISTORIAL: u32 = 100;
+
 async fn traer_historial(m: Rc<Modulo>, clave: [u8; 32]) {
     let copia = m.carpeta.borrow().join("historial.tmp");
     let resultado = async {
         let cuenta = m.cuenta().map_err(|e| e.message)?;
-        if !historial::bajar(&cuenta, &copia).await? {
+        if !historial::bajar(&cuenta, &copia, &|e| m.salida.evento(events::HISTORY_SYNC, e)).await? {
             return Ok(None);
         }
         let yo = m.yo().map_err(|e| e.message)?;
@@ -517,6 +521,12 @@ async fn traer_historial(m: Rc<Modulo>, clave: [u8; 32]) {
     let resultado: Result<Option<usize>, String> = resultado.await;
     let _ = std::fs::remove_file(&copia);
     m.cambiar(|d| d.historial = None);
+    let como = match &resultado {
+        Ok(Some(n)) => HistorySyncEvent::Done { messages: *n as u32 },
+        Ok(None) => HistorySyncEvent::Declined,
+        Err(e) => HistorySyncEvent::Failed { reason: e.clone() },
+    };
+    m.salida.evento(events::HISTORY_SYNC, como);
     match resultado {
         Ok(Some(n)) => {
             eprintln!("[mod-signal] historial: {n} mensajes");
@@ -1012,6 +1022,8 @@ impl Modulo {
         let ahora = ahora_ms();
         let (mut cuantos, mut leidos, mut caducan) = (0, HashMap::<String, u64>::new(), Vec::new());
         let mut encuestas = Vec::new();
+        let mut leidos_ya = 0;
+        self.salida.evento(events::HISTORY_SYNC, HistorySyncEvent::Importing { messages: 0 });
         // Si se corta a medias, lo guardado se queda.
         let resultado = loop {
             let i = match lector.siguiente().await {
@@ -1019,6 +1031,10 @@ impl Modulo {
                 Ok(None) => break Ok(()),
                 Err(e) => break Err(e),
             };
+            leidos_ya += 1;
+            if leidos_ya % PASO_HISTORIAL == 0 {
+                self.salida.evento(events::HISTORY_SYNC, HistorySyncEvent::Importing { messages: leidos_ya });
+            }
             if i.caduca.is_some_and(|c| c <= ahora) {
                 continue;
             }

@@ -23,11 +23,11 @@ use tokio::sync::mpsc;
 use zumby_protocol::{
     Capabilities, ChatInfo, ChatKeyboardEvent, ChatKind, ChatMessage, ChatStories, ChatSummary, CheckCodeParams,
     CheckPasswordParams, CodeNeededEvent, ContactCard, DownloadFileParams, DownloadFileResult, FormattedText,
-    GetChatInfoParams, GetHistoryParams, InlineQueryParams, InlineResults, LoggedInEvent, LoginParams, MarkReadParams,
-    MediaKind, MessageDeletedEvent, MessageEditedEvent, MessageStatus, Notification, PasswordNeededEvent,
-    PresenceEvent, PressButtonParams, PressButtonResult, QrCodeEvent, ReactStoryParams, ReceiptEvent, ReplyStoryParams,
-    SendContactParams, SendInlineResultParams, SendMediaParams, SendPollParams, SendTextParams, SetStoryOpenParams,
-    SetTypingParams, Story, StoryRef, TypingEvent, VoteParams, events, methods,
+    GetChatInfoParams, GetHistoryParams, HistorySyncEvent, InlineQueryParams, InlineResults, LoggedInEvent,
+    LoginParams, MarkReadParams, MediaKind, MessageDeletedEvent, MessageEditedEvent, MessageStatus, Notification,
+    PasswordNeededEvent, PresenceEvent, PressButtonParams, PressButtonResult, QrCodeEvent, ReactStoryParams,
+    ReceiptEvent, ReplyStoryParams, SendContactParams, SendInlineResultParams, SendMediaParams, SendPollParams,
+    SendTextParams, SetStoryOpenParams, SetTypingParams, Story, StoryRef, TypingEvent, VoteParams, events, methods,
 };
 use zumby_protocol::{
     ChatRemovedEvent, CheckChatsParams, ForwardParams, FoundChat, FoundPosts, HideStoriesParams, JoinChatParams,
@@ -263,6 +263,11 @@ pub enum Aviso {
     Presencia {
         cuenta: String,
         evento: PresenceEvent,
+    },
+    /// Por dónde va el historial que manda el móvil al vincular.
+    HistorialDelMovil {
+        cuenta: String,
+        estado: HistorySyncEvent,
     },
     /// Han llegado mensajes antiguos de un chat (pedidos con [`Nucleo::pedir_anteriores`]) y
     /// ya están en la base. `cuantos` es 0 si el chat no tiene más.
@@ -1620,6 +1625,10 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
             let de: ChatStories = serde_json::from_value(params).map_err(json)?;
             poner_historias(&viva, de);
             (interno.avisar)(Aviso::Historias { cuenta: cuenta.into() });
+        }
+        events::HISTORY_SYNC => {
+            let estado: HistorySyncEvent = serde_json::from_value(params).map_err(json)?;
+            (interno.avisar)(Aviso::HistorialDelMovil { cuenta: cuenta.into(), estado });
         }
         events::PRESENCE => {
             let evento: PresenceEvent = serde_json::from_value(params).map_err(json)?;

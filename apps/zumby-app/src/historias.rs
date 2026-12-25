@@ -478,6 +478,9 @@ impl Visor {
         w.on_elegir_fichero(|| con_publicar(|_, p, w| p.elegir(w)));
         w.on_cambiar_cuenta(|i| con_publicar(|app, p, w| p.cambiar_cuenta(app, w, i)));
         w.on_publicar_ya(|pie, quien| con_publicar(|app, p, w| p.publicar(app, w, &pie, quien)));
+        w.on_solo_texto(|si| con_publicar(|app, p, w| p.solo_texto(app, w, si)));
+        w.on_texto_nuevo(|t| con_publicar(|_, p, w| p.cambiar_texto(w, Some(&t), None)));
+        w.on_fondo_nuevo(|f| con_publicar(|_, p, w| p.cambiar_texto(w, None, Some(f))));
         w.on_cancelar_publicar(|| {
             con(|app, v| {
                 v.dejar(app);
@@ -976,6 +979,15 @@ pub fn probar(que: &str) {
         return con(|app, _| {
             publicar(app);
             con_publicar(|_, p, w| p.preparar(w, ruta.into()));
+        });
+    }
+    if let Some(texto) = que.strip_prefix("texto=") {
+        return con(|app, v| {
+            publicar(app);
+            v.ventana.invoke_solo_texto(true);
+            v.ventana.invoke_poner_pie(texto.into());
+            v.ventana.invoke_texto_nuevo(texto.into());
+            v.ventana.invoke_fondo_nuevo(3);
         });
     }
     con(|app, v| match que {

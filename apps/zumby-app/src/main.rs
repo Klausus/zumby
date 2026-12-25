@@ -85,6 +85,7 @@ mod emoticonos;
 mod encuestas;
 mod enlaces;
 mod enviar;
+mod estado_texto;
 mod formato;
 mod formularios;
 mod fotograma;
@@ -121,7 +122,7 @@ use slint::winit_030::WinitWindowAccessor;
 use slint::{Color, ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use zumby_core::clave::Clave;
 use zumby_core::nucleo::{Aviso, EstadoLogin, Nucleo};
-use zumby_core::protocolo::{ChatKind, ChatMessage};
+use zumby_core::protocolo::{ChatKind, ChatMessage, HistorySyncEvent};
 use zumby_core::supervisor::EstadoCuenta;
 
 use conversacion::Conversacion;
@@ -267,6 +268,9 @@ pub struct App {
     pub temblor_contenido: bool,
     /// Cómo está cada cuenta (barra de módulos y resumen del perfil).
     estados: RefCell<HashMap<String, EstadoVisible>>,
+    /// Por dónde va el historial que manda el móvil al vincular: (cuenta, texto).
+    historial_movil: RefCell<Option<(String, String)>>,
+    reloj_historial: Timer,
     /// Nombre propio en cada cuenta (llega al vincular).
     nombres: RefCell<HashMap<String, String>>,
     prefs: RefCell<lista::Preferencias>,
@@ -339,6 +343,22 @@ enum EstadoVisible {
     /// En pausa porque lo ha pedido el usuario (o su servicio está desactivado).
     EnPausa,
     Parada,
+}
+
+/// TODO(i18n): con Fluent (§9).
+fn texto_historial(estado: &HistorySyncEvent) -> String {
+    let mensajes = |n: u32| if n == 1 { "1 mensaje".to_string() } else { format!("{n} mensajes") };
+    match estado {
+        HistorySyncEvent::Waiting => "el móvil prepara el historial…".into(),
+        HistorySyncEvent::Downloading { percent: Some(n) } => format!("bajando el historial… {n} %"),
+        HistorySyncEvent::Downloading { percent: None } => "bajando el historial…".into(),
+        HistorySyncEvent::Importing { messages: 0 } => "guardando el historial…".into(),
+        HistorySyncEvent::Importing { messages } => format!("guardando el historial… {}", mensajes(*messages)),
+        HistorySyncEvent::Done { messages: 0 } => "el historial ya estaba al día".into(),
+        HistorySyncEvent::Done { messages } => format!("historial listo, {}", mensajes(*messages)),
+        HistorySyncEvent::Declined => "el móvil no manda el historial".into(),
+        HistorySyncEvent::Failed { reason } => format!("no llegó el historial ({reason})"),
+    }
 }
 
 /// Los callbacks de la lista de contactos.
@@ -557,6 +577,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         sonido: sonido::Sonido::nuevo(),
         temblor_contenido: es_wayland(),
         estados: RefCell::default(),
+        historial_movil: RefCell::default(),
+        reloj_historial: Timer::default(),
         nombres: RefCell::default(),
         prefs: RefCell::new(prefs),
         paquetes: RefCell::new(paquetes),
@@ -1117,6 +1139,7 @@ impl App {
                     c.confirmados(&ids, estado);
                 }
             }
+            Aviso::HistorialDelMovil { cuenta, estado } => self.historial_del_movil(&cuenta, &estado),
             Aviso::Presencia { cuenta, evento } => {
                 let clave = (cuenta, evento.chat_id);
                 self.presencias.borrow_mut().insert(clave.clone(), evento.status);
@@ -1796,11 +1819,34 @@ impl App {
             resumen.push_str(" · ");
             resumen.push_str(&p);
         }
-        self.principal.set_resumen_cuentas(resumen.into());
+        // Si la cuenta se para a medias, manda lo que le pasa.
+        let sigue = |c: &String| matches!(estados.get(c), Some(EstadoVisible::Conectada));
+        let historial = self.historial_movil.borrow().clone().filter(|(c, _)| sigue(c)).map(|(_, t)| t);
+        self.principal.set_resumen_cuentas(historial.clone().unwrap_or(resumen).into());
         if let Some(l) = self.lite() {
+            l.ventana.set_aviso_lite(historial.unwrap_or_default().into());
             l.poner_modulos(modulos.clone());
         }
         self.principal.set_modulos(ModelRc::new(VecModel::from(modulos)));
+    }
+
+    /// En lugar del resumen, mientras llega; el resultado se queda un rato.
+    fn historial_del_movil(self: &Rc<Self>, cuenta: &str, estado: &HistorySyncEvent) {
+        let texto = format!("{}: {}", nombre_cuenta(cuenta), texto_historial(estado));
+        *self.historial_movil.borrow_mut() = Some((cuenta.to_string(), texto));
+        self.refrescar_modulos();
+        let queda = match estado {
+            HistorySyncEvent::Done { .. } | HistorySyncEvent::Declined => 10,
+            HistorySyncEvent::Failed { .. } => 60,
+            _ => return self.reloj_historial.stop(),
+        };
+        let app = Rc::downgrade(self);
+        self.reloj_historial.start(slint::TimerMode::SingleShot, Duration::from_secs(queda), move || {
+            if let Some(app) = app.upgrade() {
+                app.historial_movil.borrow_mut().take();
+                app.refrescar_modulos();
+            }
+        });
     }
 
     /// Marca la fila elegida sin rehacer la lista.

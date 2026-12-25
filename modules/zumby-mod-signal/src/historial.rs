@@ -25,6 +25,7 @@ use presage::proto::{
 use presage::store::Thread;
 use protobuf::Message as _;
 use tokio::io::AsyncWriteExt;
+use zumby_protocol::HistorySyncEvent;
 
 use super::Cuenta;
 use super::estado::Encuesta;
@@ -55,7 +56,8 @@ pub struct Importado {
 }
 
 /// Espera la copia y la baja a `destino`. `false`: el móvil sigue sin mandarla.
-pub async fn bajar(cuenta: &Cuenta, destino: &Path) -> Result<bool, String> {
+pub async fn bajar(cuenta: &Cuenta, destino: &Path, avisar: &dyn Fn(HistorySyncEvent)) -> Result<bool, String> {
+    avisar(HistorySyncEvent::Waiting);
     let inicio = std::time::Instant::now();
     let mut fallos = 0;
     let puntero = loop {
@@ -82,19 +84,27 @@ pub async fn bajar(cuenta: &Cuenta, destino: &Path) -> Result<bool, String> {
     // Sin las credenciales de la cuenta: no hacen falta para bajar un fichero.
     let mut servidor = PushService::new(cuenta.registration_data().signal_servers, None, "presage");
     loop {
-        match guardar(&mut servidor, &puntero, destino).await {
+        match guardar(&mut servidor, &puntero, destino, avisar).await {
             Ok(()) => return Ok(true),
             Err(e) => esperar(&mut fallos, &e).await?,
         }
     }
 }
 
-async fn guardar(servidor: &mut PushService, puntero: &AttachmentPointer, destino: &Path) -> Result<(), String> {
+async fn guardar(
+    servidor: &mut PushService,
+    puntero: &AttachmentPointer,
+    destino: &Path,
+    avisar: &dyn Fn(HistorySyncEvent),
+) -> Result<(), String> {
     let texto = |e: &dyn std::fmt::Display| e.to_string();
     let mut bajada = servidor.get_attachment(puntero).await.map_err(|e| texto(&e))?;
     let mut fichero = tokio::fs::File::create(destino).await.map_err(|e| texto(&e))?;
     let mut trozo = vec![0; 64 * 1024];
     let mut total = 0;
+    let por_ciento = |n: u64| bajada.content_length.filter(|l| *l > 0).map(|l| (n * 100 / l).min(100) as u8);
+    let mut dicho = por_ciento(0);
+    avisar(HistorySyncEvent::Downloading { percent: dicho });
     loop {
         let n = bajada.stream.read(&mut trozo).await.map_err(|e| texto(&e))?;
         if n == 0 {
@@ -105,6 +115,10 @@ async fn guardar(servidor: &mut PushService, puntero: &AttachmentPointer, destin
             return Err("la copia es demasiado grande".into());
         }
         fichero.write_all(&trozo[..n]).await.map_err(|e| texto(&e))?;
+        if por_ciento(total) != dicho {
+            dicho = por_ciento(total);
+            avisar(HistorySyncEvent::Downloading { percent: dicho });
+        }
     }
     if bajada.content_length.is_some_and(|l| l != total) {
         return Err("la descarga se ha cortado".into());
