@@ -21,8 +21,8 @@ pub struct Datos {
     pub caducan: Vec<Caduca>,
     /// La clave del historial que está subiendo el móvil, hasta que se importa.
     pub historial: Option<[u8; 32]>,
-    /// La lista de contactos ya dice cuáles son los del móvil.
-    pub agenda: bool,
+    /// Con qué versión de las marcas de los contactos se leyeron ([`crate::MARCAS_CONTACTOS`]).
+    pub marcas_contactos: u32,
 }
 
 /// Un mensaje temporal que ya está contando.

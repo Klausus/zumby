@@ -407,17 +407,20 @@ index 26c4cc8..6fb4436 100644
 +    }
 +}
 diff --git a/presage/src/model/contacts.rs b/presage/src/model/contacts.rs
-index 329f850..96fb928 100644
+index 329f850..a055371 100644
 --- a/presage/src/model/contacts.rs
 +++ b/presage/src/model/contacts.rs
-@@ -76,12 +76,29 @@ impl Contact {
+@@ -76,12 +76,31 @@ impl Contact {
              expire_timer_version: existing
                  .as_ref()
                  .map_or_else(default_expire_timer_version, |c| c.expire_timer_version),
 -            inbox_position: existing.as_ref().map_or(0, |c| c.inbox_position),
-+            // Zumby: 1 for the contacts of the phone's list; 0 for whoever is known only from a
-+            // group, hidden or not accepted. Nothing else uses this field.
-+            inbox_position: u32::from(is_listed(record)),
++            // Zumby: 1 for the contacts of the phone's list, 2 for the ones hidden there and 0
++            // for the rest (not accepted yet, or seen in a group). Nothing else uses this field.
++            inbox_position: match record.hidden {
++                true => 2,
++                false => u32::from(is_listed(record)),
++            },
              avatar: existing.and_then(|c| c.avatar),
          })
      }
@@ -425,23 +428,22 @@ index 329f850..96fb928 100644
  
 +/// Zumby: whether the phone lists this contact.
 +fn is_listed(record: &ContactRecord) -> bool {
-+    !record.hidden
-+        && (record.whitelisted
-+            || record.nickname.is_some()
-+            || [
-+                &record.e164,
-+                &record.system_given_name,
-+                &record.system_family_name,
-+                &record.system_nickname,
-+            ]
-+            .iter()
-+            .any(|field| !field.is_empty()))
++    record.whitelisted
++        || record.nickname.is_some()
++        || [
++            &record.e164,
++            &record.system_given_name,
++            &record.system_family_name,
++            &record.system_nickname,
++        ]
++        .iter()
++        .any(|field| !field.is_empty())
 +}
 +
  pub(crate) fn contact_record_aci(record: &ContactRecord) -> Option<Uuid> {
      Uuid::from_slice(&record.aci_binary)
          .ok()
-@@ -174,7 +191,7 @@ mod tests {
+@@ -174,7 +193,7 @@ mod tests {
          assert_eq!(contact.name, "System");
          assert_eq!(contact.expire_timer, 3600);
          assert_eq!(contact.expire_timer_version, 7);

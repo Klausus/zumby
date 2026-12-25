@@ -62,6 +62,9 @@ const ESPERA_NOMBRE: Duration = Duration::from_secs(3);
 const MAX_PARTICIPANTES: usize = 50;
 /// Mensajes recientes en los que se busca el último que se ve.
 const RECIENTES: u64 = 40;
+/// Las marcas que deja `parches/signal/presage.patch` en los contactos: 1, en la lista del móvil;
+/// 2, oculto; 0, el resto. Al cambiar su significado, subirla: se vuelven a leer.
+const MARCAS_CONTACTOS: u32 = 2;
 /// Los que se leen cada vez para llenar una página.
 const BLOQUE: u64 = 100;
 /// Un mensaje se puede editar durante un día; se dejan dos, como Signal al recibir.
@@ -340,7 +343,7 @@ async fn conectar(m: Rc<Modulo>, cuenta: Cuenta) {
     }
     m.avisar_vinculada();
     spawn_local(caducar(m.clone()));
-    if !m.datos(|d| d.agenda) {
+    if m.datos(|d| d.marcas_contactos) != MARCAS_CONTACTOS {
         spawn_local(leer_agenda(m.clone()));
     }
     if let Some(clave) = m.datos(|d| d.historial) {
@@ -355,7 +358,7 @@ async fn leer_agenda(m: Rc<Modulo>) {
     let Ok(cuenta) = m.cuenta() else { return };
     match Box::pin(cuenta.sync_from_storage_service()).await {
         Ok(()) => {
-            m.cambiar(|d| d.agenda = true);
+            m.cambiar(|d| d.marcas_contactos = MARCAS_CONTACTOS);
             if let Err(e) = m.repasar_chats().await {
                 eprintln!("[mod-signal] al repasar los chats: {}", e.message);
             }
@@ -600,10 +603,17 @@ impl Modulo {
             Thread::Contact(quien) => {
                 let contacto = almacen.contact_by_id(quien).await.map_err(error)?;
                 let telefono = contacto.as_ref().and_then(|c| c.phone_number.as_ref()).map(|t| t.to_string());
-                // presage apunta como contacto a cualquiera que escriba en un grupo. Los del móvil
-                // llevan un 1 (parches/signal/presage.patch); el teléfono casi nunca viene.
-                if ultimo.is_none() && contacto.is_none_or(|c| c.inbox_position == 0) {
-                    return Ok(None);
+                // Sin mensajes, ni los ocultos ni quien solo se conoce de un grupo (presage los
+                // apunta a todos como contactos).
+                if ultimo.is_none() {
+                    let sale = match contacto.map(|c| c.inbox_position) {
+                        Some(1) => true,
+                        Some(0) => !self.en_algun_grupo(quien).await?,
+                        _ => false,
+                    };
+                    if !sale {
+                        return Ok(None);
+                    }
                 }
                 let nombre = match self.nombre(quien.raw_uuid(), None).await {
                     Some(n) => n,
@@ -616,6 +626,11 @@ impl Modulo {
         c.unread = self.sin_leer(hilo).await?.len() as u32;
         c.last_activity = ultimo.map(|m| m.date);
         Ok(Some(c))
+    }
+
+    async fn en_algun_grupo(&self, quien: &ServiceId) -> Result<bool, RpcError> {
+        let grupos = self.almacen()?.groups().await.map_err(error)?;
+        Ok(grupos.flatten().any(|(_, g)| g.members.iter().any(|p| *quien == p.aci)))
     }
 
     /// Todos los chats: tus contactos de Signal, los grupos y «Notas personales», del más reciente

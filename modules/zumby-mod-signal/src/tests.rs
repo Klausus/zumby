@@ -304,19 +304,32 @@ async fn los_temporales_desaparecen() {
     assert!(p.historial(&id, None, 50).await.is_empty());
 }
 
-/// Los contactos sin número (casi todos) salen; quien solo se conoce de un grupo, no.
+/// Los contactos sin número (casi todos) salen; los ocultos y quien solo se conoce de un grupo, no.
 #[tokio::test]
 async fn que_contactos_salen() {
     let p = Prueba::nueva("contactos").await;
     let mut almacen = p.m.almacen().unwrap();
-    for (n, nombre, inbox_position) in [(10, "Sin número", 1), (11, "De un grupo", 0)] {
+    for (n, nombre, inbox_position) in
+        [(10, "Sin número", 1), (11, "De un grupo", 0), (12, "Sin aceptar", 0), (13, "Oculto", 2)]
+    {
         let mut c = almacen.contact_by_id(&quien(ANA)).await.unwrap().unwrap();
         (c.uuid, c.name, c.phone_number, c.inbox_position) = (Uuid::from_u128(n), nombre.into(), None, inbox_position);
         almacen.save_contact(&c).await.unwrap();
     }
+    let mut grupo = almacen.group(GRUPO).await.unwrap().unwrap();
+    grupo.members.push(presage::model::groups::Member {
+        aci: Uuid::from_u128(11).into(),
+        role: presage::libsignal_service::groups_v2::Role::Default,
+        profile_key: ProfileKey::create([0; 32]),
+        joined_at_revision: 0,
+        label: None,
+        label_emoji: None,
+    });
+    almacen.save_group(GRUPO, grupo).await.unwrap();
     let titulos: Vec<String> = p.m.chats().await.unwrap().into_iter().map(|c| c.title).collect();
-    assert!(titulos.contains(&"Sin número".to_string()));
-    assert!(!titulos.contains(&"De un grupo".to_string()));
+    let sale = |t: &str| titulos.iter().any(|x| x == t);
+    assert!(sale("Sin número") && sale("Sin aceptar"));
+    assert!(!sale("De un grupo") && !sale("Oculto"));
 }
 
 // ───────────────────────────── La copia del móvil ─────────────────────────────
