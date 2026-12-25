@@ -159,7 +159,7 @@ fn a_48khz(muestras: &[f32], frecuencia: u32) -> Vec<f32> {
 }
 
 /// 100 valores de 0 a 31: el pico de cada tramo, relativo al pico de toda la nota.
-fn onda(audio: &[f32]) -> Vec<u8> {
+pub fn onda(audio: &[f32]) -> Vec<u8> {
     let tramo = audio.len().div_ceil(ONDA).max(1);
     let picos: Vec<f32> = audio.chunks(tramo).map(|c| c.iter().fold(0f32, |p, s| p.max(s.abs()))).collect();
     let maximo = picos.iter().copied().fold(0f32, f32::max).max(1e-6);

@@ -166,6 +166,7 @@ fn dice(m: &ChatMessage) -> &str {
     match &m.content {
         MessageContent::Text { text, .. } => &text.text,
         MessageContent::Unsupported { description } => description,
+        MessageContent::Photo { .. } => "(foto)",
         _ => "",
     }
 }
@@ -223,7 +224,11 @@ async fn editar_y_borrar() {
     p.llega(&ana, edicion(MARC, T, T + 30, "trampa")).await;
     let eventos = p.eventos();
     assert_eq!(eventos.len(), 2);
-    assert!(eventos.iter().all(|e| e.0 == events::MESSAGE_EDITED && e.1["message_id"] == json!(T.to_string())));
+    assert!(
+        eventos
+            .iter()
+            .all(|e| e.0 == events::MESSAGE_EDITED && e.1["message_id"] == json!(convertir::id_mensaje(T, 0)))
+    );
     let h = p.historial(&id, None, 50).await;
     assert_eq!((h.len(), dice(&h[0]), h[0].edit_date.is_some()), (1, "tres", true));
 
@@ -330,6 +335,88 @@ async fn que_contactos_salen() {
     let sale = |t: &str| titulos.iter().any(|x| x == t);
     assert!(sale("Sin número") && sale("Sin aceptar"));
     assert!(!sale("De un grupo") && !sale("Oculto"));
+}
+
+fn adjunto(tipo: &str) -> AttachmentPointer {
+    AttachmentPointer { content_type: Some(tipo.into()), ..Default::default() }
+}
+
+#[tokio::test]
+async fn fotos_y_sus_ficheros() {
+    let p = Prueba::nueva("fotos").await;
+    let ana = Thread::Contact(quien(ANA));
+    let id = id_chat(&ana);
+    p.llega(&ana, sobre(ANA, YO, T - 1000, texto(T - 1000, "antes"))).await;
+    p.eventos();
+    let fotos = DataMessage { attachments: vec![adjunto("image/jpeg"), adjunto("image/png")], ..texto(T, "la playa") };
+    p.llega(&ana, sobre(ANA, YO, T, fotos)).await;
+
+    // Un mensaje de Signal son dos en Zumby, del mismo álbum, y cuentan los dos.
+    let nuevos: Vec<_> = p.eventos().into_iter().filter(|e| e.0 == events::MESSAGE).map(|e| e.1).collect();
+    assert_eq!(nuevos.len(), 2);
+    assert_eq!((&nuevos[0]["album"], &nuevos[1]["album"]), (&json!(T.to_string()), &json!(T.to_string())));
+    assert_eq!(p.m.resumen(&ana).await.unwrap().unwrap().unread, 3);
+    // Una página no lo parte, y la siguiente sigue por donde toca.
+    let h = p.historial(&id, None, 1).await;
+    let ids: Vec<_> = h.iter().map(|m| m.id.clone()).collect();
+    assert_eq!(ids, [convertir::id_mensaje(T, 0), convertir::id_mensaje(T, 1)]);
+    let h = p.historial(&id, Some(marca_de(&ids[0]).unwrap()), 5).await;
+    assert_eq!(h.iter().map(dice).collect::<Vec<_>>(), ["antes"]);
+
+    // Al cambiar el pie, las fotos siguen siendo las suyas.
+    let e = EditMessage { target_sent_timestamp: Some(T), data_message: Some(texto(T + 10, "el campo")) };
+    p.llega(&ana, sobre(ANA, YO, T + 10, e)).await;
+    let eventos = p.eventos();
+    assert_eq!((eventos.len(), &eventos[0].1["message_id"]), (1, &json!(ids[0])));
+    let h = p.historial(&id, None, 2).await;
+    let MessageContent::Photo { file, caption } = &h[0].content else { panic!("{h:?}") };
+    assert_eq!((caption.text.as_str(), h[1].id.as_str()), ("el campo", ids[1].as_str()));
+
+    // Lo que ya está en el disco no se vuelve a bajar.
+    let ruta = ficheros::ruta(&p.m.ficheros(), &id, T, "a0", &adjunto("image/jpeg"));
+    ficheros::guardar(&ruta, b"foto").unwrap();
+    assert_eq!(p.m.descargar(&file.id).await.unwrap(), ruta);
+    for malo in ["", "x", "a/b/c", &format!("{id}/{T}/a7"), &format!("{id}/{T}/../../x")] {
+        assert!(p.m.descargar(malo).await.is_err(), "{malo}");
+    }
+    // Al desaparecer el mensaje, su foto también.
+    p.m.olvidar(&id, &[T]).await;
+    assert!(!ruta.exists());
+    assert!(p.m.descargar(&file.id).await.is_err());
+}
+
+#[tokio::test]
+async fn el_movil_vuelve_a_subir_un_fichero() {
+    use sync_message::attachment_backfill_response::{AttachmentData, AttachmentDataList, Data, attachment_data};
+    let p = Prueba::nueva("resubir").await;
+    let ana = Thread::Contact(quien(ANA));
+    let respuesta = |datos: Vec<attachment_data::Data>| {
+        let attachments = datos.into_iter().map(|d| AttachmentData { data: Some(d) }).collect();
+        let r = sync_message::AttachmentBackfillResponse {
+            target_message: Some(AddressableMessage { sent_timestamp: Some(T), ..Default::default() }),
+            data: Some(Data::Attachments(AttachmentDataList { attachments, long_text: None })),
+            ..Default::default()
+        };
+        let content = Some(sync_message::Content::AttachmentBackfillResponse(r));
+        sincronizado(T, SyncMessage { content, ..Default::default() })
+    };
+    let estado = |s: attachment_data::Status| attachment_data::Data::Status(s as i32);
+    // Ya pedido: sin red no se puede mandar la petición.
+    p.m.descargas.pedidos.borrow_mut().insert(T, None);
+    let contestar = async {
+        // Primero dice que lo está subiendo y después dónde está.
+        let (sube, nada) = (estado(attachment_data::Status::Pending), estado(attachment_data::Status::TerminalError));
+        p.entrega(respuesta(vec![nada.clone(), sube])).await;
+        tokio::task::yield_now().await;
+        p.entrega(respuesta(vec![nada, attachment_data::Data::Attachment(adjunto("image/png"))])).await;
+    };
+    let (segundo, primero, ()) =
+        tokio::join!(p.m.pedir_al_movil(&ana, quien(ANA), T, 1), p.m.pedir_al_movil(&ana, quien(ANA), T, 0), contestar);
+    assert_eq!(segundo.unwrap().content_type(), "image/png");
+    assert!(primero.is_none());
+    assert_eq!(chat_de(&ConversationIdentifier { identifier: Some(conversacion(&ana)) }), Some(id_chat(&ana)));
+    let grupo = Thread::Group(GRUPO);
+    assert_eq!(chat_de(&ConversationIdentifier { identifier: Some(conversacion(&grupo)) }), Some(id_grupo(GRUPO)));
 }
 
 // ───────────────────────────── La copia del móvil ─────────────────────────────
@@ -464,10 +551,10 @@ async fn historial_del_movil() {
     let h = p.historial(&ana, None, 50).await;
     let dicen: Vec<_> = h.iter().map(dice).collect();
     assert_eq!(dicen, ["hola", "temporal", "después", "mío", "seguido", "nuevo"]);
-    assert!(h[2].edit_date.is_some() && h[2].id == (T + 1000).to_string());
+    assert!(h[2].edit_date.is_some() && h[2].id == convertir::id_mensaje(T + 1000, 0));
     assert!(h[3].outgoing && !h[4].outgoing);
     assert_eq!(p.historial(&id_chat(&Thread::Contact(quien(YO))), None, 50).await[0].status, None);
-    assert_eq!(p.historial(&id_grupo(GRUPO), None, 50).await.iter().map(dice).collect::<Vec<_>>(), ["foto"]);
+    assert_eq!(p.historial(&id_grupo(GRUPO), None, 50).await.iter().map(dice).collect::<Vec<_>>(), ["(foto)"]);
     // Leído hasta donde lo estaba en el móvil.
     assert_eq!(p.m.sin_leer(&Thread::Contact(quien(ANA))).await.unwrap().len(), 1);
     assert_eq!(p.m.sin_leer(&Thread::Group(GRUPO)).await.unwrap().len(), 1);
@@ -491,7 +578,7 @@ async fn paginas_de_un_chat_largo() {
     loop {
         let pagina = p.historial(&ana, antes, 50).await;
         let Some(primero) = pagina.first() else { break };
-        antes = Some(primero.id.parse().unwrap());
+        antes = Some(marca_de(&primero.id).unwrap());
         assert!(pagina.iter().all(|m| !m.outgoing || m.status == Some(MessageStatus::Read)));
         todos.splice(0..0, pagina.iter().map(|m| dice(m).to_string()));
     }

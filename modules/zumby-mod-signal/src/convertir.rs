@@ -11,7 +11,7 @@ use presage::libsignal_service::zkgroup::GroupMasterKeyBytes;
 use presage::proto::body_range::{AssociatedValue, Style};
 use presage::proto::{AttachmentPointer, BodyRange, attachment_pointer, call_message, data_message, sync_message};
 use presage::store::{ContentExt, Thread};
-use zumby_protocol::{EntityKind, FormattedText, LinkPreview, MessageContent, TextEntity};
+use zumby_protocol::{EntityKind, FormattedText, LinkPreview, MediaFile, MessageContent, TextEntity};
 
 /// Nombres conocidos, por identificador.
 pub type Nombres = HashMap<String, String>;
@@ -81,9 +81,75 @@ pub fn marca(c: &Content) -> u64 {
     }
 }
 
-/// Lo que se ve de un mensaje. `None`: nada (una reacción, un cambio del grupo, un borrado…).
-pub fn contenido(d: &DataMessage, nombres: &Nombres) -> Option<MessageContent> {
-    let aviso = |description: String| Some(MessageContent::Unsupported { description });
+/// En Signal, un mensaje puede llevar varias fotos; en Zumby, cada una es un mensaje del mismo
+/// álbum. El id es la marca de tiempo y dos cifras más: cuál de ellas es.
+pub fn id_mensaje(ts: u64, parte: usize) -> String {
+    format!("{ts}{parte:02}")
+}
+
+/// La marca de tiempo de un id y su parte.
+pub fn marca_y_parte(id: &str) -> Option<(u64, usize)> {
+    let n: u64 = id.parse().ok()?;
+    Some((n / 100, (n % 100) as usize))
+}
+
+/// El principio de los ids de los ficheros de un mensaje.
+pub fn origen(chat: &str, ts: u64) -> String {
+    format!("{chat}/{ts}")
+}
+
+/// Los ids que puede tener un mensaje del que ya no se sabe cuántas partes tenía.
+pub fn ids_posibles(ts: u64) -> impl Iterator<Item = String> {
+    (0..MAX_ADJUNTOS).map(move |i| id_mensaje(ts, i))
+}
+
+/// Los que admite Signal en un mensaje.
+pub const MAX_ADJUNTOS: usize = 32;
+
+const TEXTO_LARGO: &str = "text/x-signal-plain";
+
+/// Los adjuntos que se ven, con su sitio en el mensaje.
+fn adjuntos(d: &DataMessage) -> impl Iterator<Item = (usize, &AttachmentPointer)> {
+    d.attachments.iter().enumerate().filter(|(_, a)| a.content_type() != TEXTO_LARGO).take(MAX_ADJUNTOS)
+}
+
+/// El fichero de un mensaje, por la última parte de su id: `a0` (un adjunto), `s` (el sticker) o
+/// `p` (la imagen de la vista previa).
+pub fn puntero<'a>(d: &'a DataMessage, parte: &str) -> Option<&'a AttachmentPointer> {
+    match parte.split_at_checked(1)? {
+        ("a", n) => d.attachments.get(n.parse::<usize>().ok()?),
+        ("s", _) => d.sticker.as_ref()?.data.as_ref(),
+        ("p", _) => d.preview.first()?.image.as_ref(),
+        _ => None,
+    }
+}
+
+/// El sitio de un adjunto entre los que se ven (así los cuenta el móvil).
+pub fn sitio(d: &DataMessage, parte: &str) -> Option<usize> {
+    let n = parte.strip_prefix('a')?.parse::<usize>().ok()?;
+    adjuntos(d).position(|(i, _)| i == n)
+}
+
+fn fichero(origen: &str, parte: &str, a: &AttachmentPointer) -> MediaFile {
+    let dato = |t: &Option<String>| t.clone().filter(|t| !t.is_empty());
+    // Del nombre, solo el nombre: lo escribe quien envía.
+    let nombre = dato(&a.file_name).and_then(|n| n.rsplit(['/', '\\']).next().map(String::from));
+    MediaFile {
+        id: format!("{origen}/{parte}"),
+        mime: dato(&a.content_type),
+        size: a.size.map(u64::from),
+        width: a.width.filter(|n| *n > 0),
+        height: a.height.filter(|n| *n > 0),
+        file_name: nombre,
+        ..Default::default()
+    }
+}
+
+/// Lo que se ve de un mensaje; con varios adjuntos, uno por cada uno, y el texto en el primero.
+/// Vacío: nada (una reacción, un cambio del grupo, un borrado…). `origen` (`chat/marca`) es el
+/// principio de los ids de sus ficheros.
+pub fn contenidos(d: &DataMessage, nombres: &Nombres, origen: &str) -> Vec<MessageContent> {
+    let aviso = |description: String| vec![MessageContent::Unsupported { description }];
     if d.reaction.is_some()
         || d.delete.is_some()
         || d.admin_delete.is_some()
@@ -93,7 +159,7 @@ pub fn contenido(d: &DataMessage, nombres: &Nombres) -> Option<MessageContent> {
         || d.unpin_message.is_some()
         || (d.story_context.is_some() && d.group_v2.is_some())
     {
-        return None;
+        return Vec::new();
     }
     // TODO(i18n): con Fluent (§9).
     if d.flags() & data_message::Flags::ExpirationTimerUpdate as u32 != 0 {
@@ -105,15 +171,19 @@ pub fn contenido(d: &DataMessage, nombres: &Nombres) -> Option<MessageContent> {
     if d.is_view_once() {
         return aviso("foto o vídeo de una sola visualización; ábrelo en el móvil".into());
     }
-    let texto = texto(d.body(), &d.body_ranges, nombres);
+    let mut texto = texto(d.body(), &d.body_ranges, nombres);
     if let Some(s) = &d.sticker {
-        return aviso(format!("sticker {}", s.emoji()).trim_end().into());
+        let Some(datos) = s.data.as_ref().filter(|a| a.attachment_identifier.is_some() || s.pack_id.is_some()) else {
+            return aviso(format!("sticker {}", s.emoji()).trim_end().into());
+        };
+        let emoji = s.emoji.clone().filter(|e| !e.is_empty());
+        return vec![MessageContent::Sticker { file: fichero(origen, "s", datos), emoji }];
     }
-    let adjuntos: Vec<String> =
-        d.attachments.iter().filter(|a| a.content_type() != "text/x-signal-plain").map(adjunto).collect();
-    if !adjuntos.is_empty() {
-        let pie = if texto.text.is_empty() { String::new() } else { format!(" · {}", texto.text) };
-        return aviso(format!("{}{pie}", adjuntos.join(", ")));
+    let v: Vec<_> = adjuntos(d)
+        .map(|(i, a)| adjunto(fichero(origen, &format!("a{i}"), a), a, std::mem::take(&mut texto)))
+        .collect();
+    if !v.is_empty() {
+        return v;
     }
     if let Some(p) = &d.poll_create {
         return aviso(format!("encuesta: {}", p.question()));
@@ -128,31 +198,62 @@ pub fn contenido(d: &DataMessage, nombres: &Nombres) -> Option<MessageContent> {
         return aviso("insignia de regalo".into());
     }
     if texto.text.is_empty() {
-        return None;
+        return Vec::new();
     }
     let preview = d.preview.first().and_then(|p| {
         let url = p.url.clone().filter(|u| es_web(u))?;
         let limpio = |t: &Option<String>| t.clone().filter(|t| !t.trim().is_empty());
         let (title, description) = (limpio(&p.title), limpio(&p.description));
+        let image = p.image.as_ref().map(|a| fichero(origen, "p", a));
+        // Como las apps de Signal: en grande si es apaisada y no muy pequeña.
+        let large = p.image.as_ref().is_some_and(|a| a.width() >= 400 && a.width() > a.height());
         (title.is_some() || description.is_some()).then(|| {
             let site_name = url.split("://").nth(1).and_then(|r| r.split('/').next()).map(String::from);
-            Box::new(LinkPreview { url, site_name, title, description, ..Default::default() })
+            Box::new(LinkPreview { url, site_name, title, description, image, large, ..Default::default() })
         })
     });
-    Some(MessageContent::Text { text: texto, preview })
+    vec![MessageContent::Text { text: texto, preview }]
 }
 
-fn adjunto(a: &AttachmentPointer) -> String {
-    let voz = a.flags() & attachment_pointer::Flags::VoiceMessage as u32 != 0;
+/// Lo que se ve de un mensaje editado (en `edicion`): solo cambia el texto, sus ficheros son los
+/// del original.
+pub fn editados(
+    (ts, original): (u64, &DataMessage),
+    (edicion, nuevo): (u64, &DataMessage),
+    nombres: &Nombres,
+    chat: &str,
+) -> Vec<MessageContent> {
+    let d = DataMessage {
+        body: nuevo.body.clone(),
+        body_ranges: nuevo.body_ranges.clone(),
+        preview: nuevo.preview.clone(),
+        ..original.clone()
+    };
+    let mut v = contenidos(&d, nombres, &origen(chat, ts));
+    if let Some(MessageContent::Text { preview: Some(p), .. }) = v.first_mut()
+        && let Some(i) = &mut p.image
+    {
+        i.id = format!("{}/p", origen(chat, edicion));
+    }
+    v
+}
+
+fn adjunto(file: MediaFile, a: &AttachmentPointer, caption: FormattedText) -> MessageContent {
+    let con = |f: attachment_pointer::Flags| a.flags() & f as u32 != 0;
     match a.content_type().split('/').next().unwrap_or_default() {
-        "image" => "foto".into(),
-        "video" => "vídeo".into(),
-        "audio" if voz => "nota de voz".into(),
-        "audio" => "audio".into(),
-        _ => match a.file_name() {
-            "" => "documento".into(),
-            nombre => format!("documento «{nombre}»"),
+        // Los GIF se animan, y eso lo hace la app con los documentos.
+        "image" if a.content_type() != "image/gif" => MessageContent::Photo { file, caption },
+        "video" => MessageContent::Video {
+            file,
+            caption,
+            // Signal no la manda.
+            duration: 0,
+            round: false,
+            animation: con(attachment_pointer::Flags::Gif),
         },
+        "audio" if con(attachment_pointer::Flags::VoiceMessage) => MessageContent::Voice { file, duration: 0 },
+        "audio" => MessageContent::Audio { file, duration: 0, title: None, caption },
+        _ => MessageContent::Document { file, caption },
     }
 }
 
@@ -347,7 +448,7 @@ mod tests {
             // Fuera del texto: se recorta o se ignora.
             estilo(90, u32::MAX, Style::Italic),
         ];
-        let Some(MessageContent::Text { text, .. }) = contenido(&d, &nombres) else { panic!() };
+        let [MessageContent::Text { text, .. }] = &contenidos(&d, &nombres, "")[..] else { panic!() };
         assert_eq!(text.text, "😛 @Ana 😛 hola");
         assert_eq!(text.entities.len(), 2);
         let trozo = |e: &TextEntity| {
@@ -388,7 +489,7 @@ mod tests {
         assert_eq!((rangos[1].start(), rangos[1].length()), (25, 5));
         // Y de vuelta, igual.
         let d = DataMessage { body: Some(texto), body_ranges: rangos, ..Default::default() };
-        let Some(MessageContent::Text { text, .. }) = contenido(&d, &Nombres::new()) else { panic!() };
+        let [MessageContent::Text { text, .. }] = &contenidos(&d, &Nombres::new(), "")[..] else { panic!() };
         assert!(text.entities.iter().any(|e| e.offset == 25 && e.length == 5 && e.kind == EntityKind::Spoiler));
         // Una dirección sin más no se repite.
         let url = "https://a.es".to_string();
@@ -402,26 +503,52 @@ mod tests {
     #[test]
     fn lo_que_no_es_texto() {
         let nombres = Nombres::new();
-        let descripcion = |d: &DataMessage| match contenido(d, &nombres) {
-            Some(MessageContent::Unsupported { description }) => description,
+        let descripcion = |d: &DataMessage| match &contenidos(d, &nombres, "")[..] {
+            [MessageContent::Unsupported { description }] => description.clone(),
             otro => panic!("{otro:?}"),
         };
-        let foto = AttachmentPointer { content_type: Some("image/jpeg".into()), ..Default::default() };
-        let mut d = con_texto("la playa");
-        d.attachments = vec![foto];
-        assert_eq!(descripcion(&d), "foto · la playa");
+        let una_vez = DataMessage { is_view_once: Some(true), ..Default::default() };
+        assert!(descripcion(&una_vez).contains("una sola"));
         // El zumbido llega como texto y lo detecta el núcleo.
-        let Some(MessageContent::Text { text, .. }) = contenido(&con_texto("📳"), &nombres) else { panic!() };
+        let [MessageContent::Text { text, .. }] = &contenidos(&con_texto("📳"), &nombres, "")[..] else { panic!() };
         assert_eq!(text.text, "📳");
         // Avisos del grupo y reacciones: nada.
-        assert!(contenido(&DataMessage::default(), &nombres).is_none());
+        assert!(contenidos(&DataMessage::default(), &nombres, "").is_empty());
         let reaccion = DataMessage { reaction: Some(Default::default()), ..Default::default() };
-        assert!(contenido(&reaccion, &nombres).is_none());
+        assert!(contenidos(&reaccion, &nombres, "").is_empty());
         let temporales = DataMessage {
             flags: Some(data_message::Flags::ExpirationTimerUpdate as u32),
             expire_timer: Some(604_800),
             ..Default::default()
         };
         assert!(descripcion(&temporales).contains("1 semana después"));
+    }
+    #[test]
+    fn adjuntos_y_sus_ids() {
+        let a = |tipo: &str, flags: u32| AttachmentPointer {
+            content_type: Some(tipo.into()),
+            flags: Some(flags),
+            file_name: Some("../../a.pdf".into()),
+            ..Default::default()
+        };
+        let mut d = con_texto("la playa");
+        d.attachments =
+            vec![a("image/jpeg", 0), a(TEXTO_LARGO, 0), a("video/mp4", 8), a("audio/aac", 1), a("application/pdf", 0)];
+        let v = contenidos(&d, &Nombres::new(), "chat/7");
+        let [
+            MessageContent::Photo { file, caption },
+            MessageContent::Video { animation: true, caption: vacio, .. },
+            MessageContent::Voice { .. },
+            MessageContent::Document { file: pdf, .. },
+        ] = &v[..]
+        else {
+            panic!("{v:?}")
+        };
+        assert_eq!((file.id.as_str(), caption.text.as_str(), vacio.text.as_str()), ("chat/7/a0", "la playa", ""));
+        assert_eq!((pdf.id.as_str(), pdf.file_name.as_deref()), ("chat/7/a4", Some("a.pdf")));
+        assert_eq!(puntero(&d, "a4").unwrap().content_type(), "application/pdf");
+        assert!(puntero(&d, "a9").is_none() && puntero(&d, "").is_none() && puntero(&d, "s").is_none());
+        assert_eq!((id_mensaje(1234, 5).as_str(), marca_y_parte("123405")), ("123405", Some((1234, 5))));
+        assert_eq!((sitio(&d, "a0"), sitio(&d, "a1"), sitio(&d, "a4")), (Some(0), None, Some(3)));
     }
 }

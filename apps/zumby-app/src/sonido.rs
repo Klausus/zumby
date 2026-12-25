@@ -119,6 +119,30 @@ fn abrir_audio(ruta: &Path) -> Result<(Box<dyn rodio::Source + Send>, Option<Dur
     Ok((Box::new(decodificador), duracion))
 }
 
+/// Los segundos y la onda de una nota de voz que ha llegado sin esos datos (Signal no los manda).
+/// La decodifica entera: fuera del hilo de la interfaz.
+pub fn medir_nota(ruta: &Path) -> Result<(u32, Vec<u8>), String> {
+    /// Con el pico de cada trozo basta, y no hay que guardar todas las muestras.
+    const TROZO: usize = 480;
+    /// Una nota no dura más (2 horas a 48 kHz).
+    const MAXIMO: usize = 2 * 3600 * 48_000;
+    let (fuente, _) = abrir_audio(ruta)?;
+    let por_segundo = u64::from(fuente.sample_rate().get()) * u64::from(fuente.channels().get());
+    let (mut picos, mut pico, mut muestras) = (Vec::new(), 0f32, 0u64);
+    for m in fuente.take(MAXIMO) {
+        pico = pico.max(m.abs());
+        muestras += 1;
+        if muestras.is_multiple_of(TROZO as u64) {
+            picos.push(std::mem::take(&mut pico));
+        }
+    }
+    if muestras == 0 {
+        return Err("no tiene sonido".into());
+    }
+    picos.push(pico);
+    Ok((muestras.div_ceil(por_segundo) as u32, crate::grabar::onda(&picos)))
+}
+
 /// Si el fichero es un OGG con Opus dentro (las notas de voz, los `.opus`).
 pub(crate) fn es_opus(ruta: &Path) -> bool {
     use std::io::Read;
@@ -308,6 +332,9 @@ mod tests_formatos {
             let (fuente, duracion) = abrir_audio(&ruta).unwrap_or_else(|e| panic!("{}: {e}", ruta.display()));
             assert!(duracion.is_some(), "{}", ruta.display());
             assert!(fuente.take(4800).count() > 0, "{}", ruta.display());
+            let (segundos, onda) = super::medir_nota(&ruta).unwrap();
+            assert!(duracion.unwrap().as_secs().abs_diff(segundos.into()) <= 1, "{}: {segundos}", ruta.display());
+            assert!(onda.len() > 1 && onda.len() <= 100);
         }
     }
 }

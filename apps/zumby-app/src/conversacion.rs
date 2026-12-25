@@ -102,9 +102,17 @@ enum TipoMedio {
     Animacion,
     Video,
     Voz,
+    Audio,
     Documento,
     /// La imagen de la vista previa de un enlace.
     Enlace,
+}
+
+impl Medio {
+    /// Una nota de voz de la que no se sabe la duración.
+    fn sin_medir(&self) -> bool {
+        self.tipo == TipoMedio::Voz && self.segundos == 0
+    }
 }
 
 /// Un fichero del servicio: su id y, si ya está en disco, la ruta.
@@ -141,6 +149,15 @@ enum Para {
     Sistema,
     /// Animarlo en su hueco.
     Animar,
+    /// Calcular la duración y la onda de una nota de voz que ha llegado sin ellas.
+    Medir,
+}
+
+impl Para {
+    /// Se ha pedido solo, al verse el mensaje: no se dice «Descargando…».
+    fn callado(&self) -> bool {
+        matches!(self, Para::Imagen | Para::Animar | Para::Medir)
+    }
 }
 
 pub struct Conversacion {
@@ -164,6 +181,8 @@ pub struct Conversacion {
     actividad: Cell<ChatActivity>,
     /// Imagen que se ve de cada mensaje (por id), para no decodificarla otra vez.
     imagenes: RefCell<HashMap<String, Image>>,
+    /// La duración y la onda de las notas de voz que han llegado sin ellas.
+    notas: RefCell<HashMap<String, (u32, Vec<u8>)>>,
     /// Mensajes cuya imagen ya se ha pedido.
     pedidas: RefCell<HashSet<String>>,
     /// Descargas en espera: fichero → (mensaje, para qué).
@@ -320,6 +339,7 @@ impl Conversacion {
             escritores: RefCell::default(),
             actividad: Cell::default(),
             imagenes: RefCell::default(),
+            notas: RefCell::default(),
             pedidas: RefCell::default(),
             pendientes: RefCell::default(),
             animaciones: RefCell::default(),
@@ -1536,6 +1556,14 @@ impl Conversacion {
                         info.medidas = (file.width.unwrap_or(0) as f32, file.height.unwrap_or(0) as f32);
                         info.hueco = (datos.ancho, datos.alto);
                     }
+                    let mut medio = medio;
+                    if medio.sin_medir()
+                        && let Some((segundos, valores)) = self.notas.borrow().get(&m.id)
+                    {
+                        medio.segundos = *segundos;
+                        datos.duracion = duracion(*segundos);
+                        datos.onda = onda(Some(valores));
+                    }
                     info.medio = Some(medio);
                     multimedia = datos;
                     (tipo, StyledText::default(), false)
@@ -1567,7 +1595,10 @@ impl Conversacion {
             reenviado: if m.forwarded && !g.borrado { reenviado(m.forwarded_from.as_deref()) } else { String::new() }
                 .into(),
             id: m.id.as_str().into(),
-            necesita_medio: info.medio.as_ref().is_some_and(|m| m.imagen.is_some() || m.animacion.is_some())
+            necesita_medio: info
+                .medio
+                .as_ref()
+                .is_some_and(|m| m.imagen.is_some() || m.animacion.is_some() || m.sin_medir())
                 && imagen.is_none(),
             hay_imagen: imagen.is_some(),
             imagen: imagen.unwrap_or_default(),
@@ -1711,6 +1742,7 @@ impl Conversacion {
             return;
         }
         let Some(medio) = self.medio(id) else { return };
+        let sin_medir = medio.sin_medir();
         // La imagen fija (la miniatura) mientras llega lo que se anima.
         if let Some(imagen) = medio.imagen {
             match imagen.ruta {
@@ -1725,6 +1757,38 @@ impl Conversacion {
                 None => self.esperar(app, &anima.id, id, Para::Animar),
             }
         }
+        if sin_medir {
+            match medio.fichero.ruta {
+                Some(ruta) => self.medir_nota(id, ruta),
+                None => self.esperar(app, &medio.fichero.id, id, Para::Medir),
+            }
+        }
+    }
+
+    fn medir_nota(&self, id: &str, ruta: PathBuf) {
+        let (cuenta, chat, id) = (self.cuenta.clone(), self.chat.clone(), id.to_string());
+        std::thread::spawn(move || match crate::sonido::medir_nota(&ruta) {
+            Ok((segundos, onda)) => {
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = crate::APP.with(|a| a.borrow().clone()) {
+                        app.nota_medida(&cuenta, &chat, &id, segundos, onda);
+                    }
+                });
+            }
+            Err(e) => eprintln!("[zumby] no se pudo leer la nota de voz {}: {e}", ruta.display()),
+        });
+    }
+
+    pub fn nota_medida(&self, id: &str, segundos: u32, valores: Vec<u8>) {
+        if let Some(m) = self.filas.borrow_mut().iter_mut().find(|f| f.id == id).and_then(|f| f.medio.as_mut()) {
+            m.segundos = segundos;
+        }
+        self.cambiar_fila(id, |f| {
+            f.duracion = duracion(segundos).into();
+            f.onda = ModelRc::new(VecModel::from(onda(Some(&valores))));
+            f.necesita_medio = false;
+        });
+        self.notas.borrow_mut().insert(id.to_string(), (segundos, valores));
     }
 
     fn esperar(&self, app: &App, fichero: &str, id: &str, para: Para) {
@@ -1734,7 +1798,7 @@ impl Conversacion {
             lista.push((id.to_string(), para));
         }
         drop(pendientes);
-        if !matches!(para, Para::Imagen | Para::Animar) {
+        if !para.callado() {
             self.cambiar_fila(id, |f| f.estado_medio = "Descargando…".into());
         }
         app.nucleo.descargar(&self.cuenta, fichero);
@@ -1843,12 +1907,13 @@ impl Conversacion {
                 self.cambiar_fila(&id, |f| f.estado_medio = "No se pudo descargar".into());
                 continue;
             };
-            if !matches!(para, Para::Imagen | Para::Animar) {
+            if !para.callado() {
                 self.cambiar_fila(&id, |f| f.estado_medio = SharedString::new());
             }
             match para {
                 Para::Imagen => self.decodificar(app, &id, r.clone()),
                 Para::Animar => self.empezar_animacion(&id, r.clone(), vueltas_sticker()),
+                Para::Medir => self.medir_nota(&id, r.clone()),
                 Para::Abrir(modo) => self.abrir_fichero(&id, r, modo),
                 Para::Sistema => {
                     if let Err(e) = crate::abrir_con_sistema(r) {
@@ -1975,7 +2040,7 @@ impl Conversacion {
             // derecho, una animación se abre como un vídeo.
             TipoMedio::Sticker => self.animar(id),
             TipoMedio::Animacion if modo.is_none() => self.animar(id),
-            TipoMedio::Voz => self.reproducir(app, id),
+            TipoMedio::Voz | TipoMedio::Audio => self.reproducir(app, id),
             TipoMedio::Foto => self.abrir_visor(app, id),
             _ => match &medio.fichero.ruta {
                 Some(ruta) => self.abrir_fichero(id, ruta, modo),
@@ -2550,7 +2615,7 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
             datos.duracion = duracion(*duration);
             datos.pie = pie(caption);
             let medio = Medio {
-                tipo: TipoMedio::Voz,
+                tipo: TipoMedio::Audio,
                 imagen: None,
                 animacion: None,
                 fichero: fichero(file),
@@ -2580,7 +2645,7 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
             }
             let audio = es_audio(file);
             let medio = Medio {
-                tipo: if audio { TipoMedio::Voz } else { TipoMedio::Documento },
+                tipo: if audio { TipoMedio::Audio } else { TipoMedio::Documento },
                 imagen: None,
                 animacion: None,
                 fichero: fichero(file),
@@ -2665,7 +2730,11 @@ fn encajar(f: &MediaFile, max_ancho: f32, max_alto: f32, defecto: (f32, f32)) ->
 }
 
 /// "0:12", "3:05", "1:02:00".
+/// Vacía si no se sabe (Signal no la manda).
 fn duracion(segundos: u32) -> String {
+    if segundos == 0 {
+        return String::new();
+    }
     let (h, m, s) = (segundos / 3600, segundos / 60 % 60, segundos % 60);
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }

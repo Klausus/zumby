@@ -1255,6 +1255,13 @@ impl App {
         }
     }
 
+    pub fn nota_medida(&self, cuenta: &str, chat: &str, id: &str, segundos: u32, onda: Vec<u8>) {
+        let c = self.conversaciones.borrow().get(&(cuenta.to_string(), chat.to_string())).cloned();
+        if let Some(c) = c {
+            c.nota_medida(id, segundos, onda);
+        }
+    }
+
     /// Un fotograma (o el final) de una animación de la conversación `cuenta`/`chat`.
     pub fn evento_animacion(&self, cuenta: &str, chat: &str, id: &str, evento: animacion::Evento) {
         let c = self.conversaciones.borrow().get(&(cuenta.to_string(), chat.to_string())).cloned();

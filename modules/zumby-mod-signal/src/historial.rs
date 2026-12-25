@@ -373,7 +373,14 @@ fn texto(t: Option<pb::Text>) -> (Option<String>, Vec<BodyRange>) {
 }
 
 fn adjunto(a: pb::MessageAttachment) -> Option<AttachmentPointer> {
-    let voz = a.flag.enum_value() == Ok(pb::message_attachment::Flag::VOICE_MESSAGE);
+    use attachment_pointer::Flags;
+    use pb::message_attachment::Flag;
+    let flags = match a.flag.enum_value() {
+        Ok(Flag::VOICE_MESSAGE) => Some(Flags::VoiceMessage as u32),
+        Ok(Flag::BORDERLESS) => Some(Flags::Borderless as u32),
+        Ok(Flag::GIF) => Some(Flags::Gif as u32),
+        _ => None,
+    };
     let p = a.pointer.into_option()?;
     let mut v = AttachmentPointer {
         content_type: p.contentType,
@@ -382,7 +389,7 @@ fn adjunto(a: pb::MessageAttachment) -> Option<AttachmentPointer> {
         height: p.height,
         caption: p.caption,
         blur_hash: p.blurHash,
-        flags: voz.then_some(attachment_pointer::Flags::VoiceMessage as u32),
+        flags,
         ..Default::default()
     };
     // Dónde está, por si todavía se puede bajar.

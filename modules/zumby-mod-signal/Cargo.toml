@@ -17,6 +17,9 @@ futures = "0.3"
 hex = "0.4"
 # La misma versión que usa libsignal-service: comparten tipos.
 libsignal-message-backup = { git = "https://github.com/signalapp/libsignal", tag = "v0.108.2", features = ["test-util"] }
+mp3lame-encoder = "0.3"
+ogg = "0.9"
+opus-decoder = "0.1"
 presage = { path = "../../.signal/presage/presage" }
 presage-store-sqlite = { path = "../../.signal/presage/presage-store-sqlite" }
 protobuf = "3.7.2"

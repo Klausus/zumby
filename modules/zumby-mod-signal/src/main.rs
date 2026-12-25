@@ -1,16 +1,20 @@
 //! Módulo de Signal (CLAUDE.md §4 y §13, fase 8): presage, un proceso por cuenta.
 //!
 //! - Habla el protocolo de Zumby por stdio (una línea JSON por mensaje; los registros, por stderr).
-//! - Se vincula como dispositivo secundario con un QR. Signal no da el historial anterior.
+//! - Se vincula como dispositivo secundario con un QR; el historial lo manda el móvil.
 //! - presage guarda la sesión, los contactos y los mensajes en `signal.sqlite`, cifrada con la
 //!   clave que manda el núcleo en el saludo.
 //! - El almacén de presage no es `Send`: todo va en un hilo (`LocalSet`).
 //!
 //! En Signal un mensaje no tiene id: se conoce por quién lo envió y su marca de tiempo en
-//! milisegundos, que es la que se usa aquí como id.
+//! milisegundos; el id en Zumby es esa marca y cuál de sus fotos es (`convertir::id_mensaje`).
+//!
+//! Los ficheros se bajan a `ficheros/` al pedirlos. El servidor los borra a las pocas semanas:
+//! los más antiguos se le piden al móvil, que los vuelve a subir.
 
 mod convertir;
 mod estado;
+mod ficheros;
 mod historial;
 
 use std::cell::{Cell, RefCell};
@@ -31,23 +35,28 @@ use presage::libsignal_service::configuration::SignalServers;
 use presage::libsignal_service::content::{Content, ContentBody, DataMessage, ReceiptMessage, SyncMessage};
 use presage::libsignal_service::prelude::{ProfileKey, Uuid};
 use presage::libsignal_service::protocol::{Aci, ServiceId};
+use presage::libsignal_service::sender::AttachmentSpec;
 use presage::libsignal_service::zkgroup::GroupMasterKeyBytes;
 use presage::manager::Registered;
 use presage::model::identity::OnNewIdentity;
 use presage::model::messages::Received;
-use presage::proto::{addressable_message, conversation_identifier, data_message, receipt_message, sync_message};
+use presage::proto::{
+    AddressableMessage, AttachmentPointer, ConversationIdentifier, addressable_message, conversation_identifier,
+    data_message, receipt_message, sync_message,
+};
 use presage::store::{ContentsStore, MessageIterationOrder, MessagesQueryParams, StateStore, Store, Thread};
 use presage_store_sqlite::SqliteStore;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use tokio::task::spawn_local;
 use zumby_protocol::{
     self as proto, Capabilities, ChatActivity, ChatInfo, ChatKind, ChatMemberInfo, ChatMessage, ChatRemovedEvent,
-    ChatSummary, CheckChatsParams, Encryption, GetChatInfoParams, GetHistoryParams, HelloParams, HelloResult,
-    LoggedInEvent, LoginParams, MarkReadParams, Message, MessageActions, MessageContent, MessageDeletedEvent,
-    MessageEditedEvent, MessageStatus, Notification, PROTOCOL_VERSION, QrCodeEvent, ReceiptEvent, Response, RpcError,
-    SendTextParams, TypingEvent, events, methods,
+    ChatSummary, CheckChatsParams, DownloadFileParams, DownloadFileResult, Encryption, GetChatInfoParams,
+    GetHistoryParams, HelloParams, HelloResult, LoggedInEvent, LoginParams, MarkReadParams, MediaKind, Message,
+    MessageActions, MessageContent, MessageDeletedEvent, MessageEditedEvent, MessageStatus, Notification,
+    PROTOCOL_VERSION, QrCodeEvent, ReceiptEvent, Response, RpcError, SendMediaParams, SendTextParams, TypingEvent,
+    events, methods,
 };
 
 type Cuenta = Manager<SqliteStore, Registered>;
@@ -69,6 +78,20 @@ const MARCAS_CONTACTOS: u32 = 2;
 const BLOQUE: u64 = 100;
 /// Un mensaje se puede editar durante un día; se dejan dos, como Signal al recibir.
 const PLAZO_EDITAR: u64 = 48 * 3600 * 1000;
+/// Descargas a la vez.
+const DESCARGAS: usize = 4;
+/// Lo que se espera a que el móvil vuelva a subir un fichero.
+const ESPERA_MOVIL: Duration = Duration::from_secs(40);
+/// Si el móvil no contesta, no se le pide nada más en este rato.
+const DESCANSO_MOVIL: Duration = Duration::from_secs(120);
+
+/// Lo que dice el móvil de un adjunto que ya no estaba en el servidor.
+#[derive(Clone)]
+enum Resubido {
+    Subiendo,
+    Perdido,
+    Listo(Box<AttachmentPointer>),
+}
 
 #[derive(Default)]
 struct Salida {
@@ -119,6 +142,27 @@ struct Modulo {
     envio: tokio::sync::Mutex<u64>,
     /// Hay un mensaje temporal nuevo contando.
     caducidad: Notify,
+    descargas: Descargas,
+}
+
+struct Descargas {
+    turno: Semaphore,
+    /// Los mensajes cuyos ficheros se han pedido al móvil, por su marca. `None`: aún no contesta.
+    pedidos: RefCell<HashMap<u64, Option<Vec<Resubido>>>>,
+    contestado: Notify,
+    /// Desde cuándo no contesta el móvil.
+    callado: Cell<Option<Instant>>,
+}
+
+impl Default for Descargas {
+    fn default() -> Self {
+        Self {
+            turno: Semaphore::new(DESCARGAS),
+            pedidos: RefCell::default(),
+            contestado: Notify::new(),
+            callado: Cell::default(),
+        }
+    }
 }
 
 fn main() {
@@ -202,7 +246,15 @@ fn error_signal(e: Fallo) -> RpcError {
 }
 
 fn capacidades() -> Capabilities {
-    Capabilities { qr_login: true, typing: true, receipts: true, stable_file_ids: true, ..Default::default() }
+    Capabilities {
+        qr_login: true,
+        typing: true,
+        receipts: true,
+        stable_file_ids: true,
+        // 1: la multimedia, y los ids con la parte.
+        message_format: 1,
+        ..Default::default()
+    }
 }
 
 async fn atender(m: &Rc<Modulo>, metodo: &str, params: Value) -> Result<Value, RpcError> {
@@ -264,6 +316,14 @@ async fn atender(m: &Rc<Modulo>, metodo: &str, params: Value) -> Result<Value, R
             let p: SendTextParams = parametros(params)?;
             Ok(json!(m.enviar_texto(p).await?))
         }
+        methods::SEND_MEDIA => {
+            let p: SendMediaParams = parametros(params)?;
+            Ok(json!(m.enviar_medio(p).await?))
+        }
+        methods::DOWNLOAD_FILE => {
+            let p: DownloadFileParams = parametros(params)?;
+            Ok(json!(DownloadFileResult { path: m.descargar(&p.file_id).await?.display().to_string() }))
+        }
         methods::MARK_READ => {
             let p: MarkReadParams = parametros(params)?;
             m.marcar_leido(&p.chat_id).await?;
@@ -277,7 +337,9 @@ async fn atender(m: &Rc<Modulo>, metodo: &str, params: Value) -> Result<Value, R
 }
 
 fn marca_de(id: &str) -> Result<u64, RpcError> {
-    id.parse().map_err(|_| RpcError::new(RpcError::INVALID_PARAMS, format!("id no válido: {id}")))
+    let (ts, _) = convertir::marca_y_parte(id)
+        .ok_or_else(|| RpcError::new(RpcError::INVALID_PARAMS, format!("id no válido: {id}")))?;
+    Ok(ts)
 }
 
 // ───────────────────────────── Vincular y conectar ─────────────────────────────
@@ -623,7 +685,7 @@ impl Modulo {
             }
         };
         c.encryption = Some(Encryption::EndToEnd);
-        c.unread = self.sin_leer(hilo).await?.len() as u32;
+        c.unread = self.sin_leer(hilo).await?.iter().map(|m| m.3 as u32).sum();
         c.last_activity = ultimo.map(|m| m.date);
         Ok(Some(c))
     }
@@ -733,8 +795,9 @@ impl Modulo {
             // Lo que pone en «Acerca de».
             let clave = almacen.profile_key(&quien).await.ok().flatten();
             let (Some(clave), Some(aci)) = (clave, quien.aci()) else { return Ok(ChatInfo::default()) };
-            let perfil = self.cuenta()?.retrieve_profile_by_uuid(aci, clave).await.map_err(error_signal)?;
-            let description = perfil.about.filter(|a| !a.trim().is_empty());
+            // Puede haber dejado Signal: entonces no hay nada que enseñar.
+            let perfil = self.cuenta()?.retrieve_profile_by_uuid(aci, clave).await.ok();
+            let description = perfil.and_then(|p| p.about).filter(|a| !a.trim().is_empty());
             return Ok(ChatInfo { description, ..Default::default() });
         };
         let g = almacen.group(clave).await.map_err(error)?.ok_or_else(|| error("no se conoce este grupo"))?;
@@ -765,8 +828,9 @@ impl Modulo {
 
     // ───────────────────────────── Mensajes guardados ─────────────────────────────
 
-    /// Los últimos `limite` mensajes que se ven de un chat anteriores a `antes`, del más antiguo al
-    /// más nuevo y con sus ediciones aplicadas. `mirar`: solo entre los más recientes.
+    /// Los últimos `limite` mensajes que se ven de un chat anteriores a `antes` (alguno más si el
+    /// primero lleva varias fotos: no se parte), del más antiguo al más nuevo y con sus ediciones
+    /// aplicadas. `mirar`: solo entre los más recientes.
     async fn mensajes(
         &self,
         hilo: &Thread,
@@ -794,11 +858,11 @@ impl Modulo {
             let (cuantas, antes_vistos) = (filas.len() as u64, vistos.len());
             for c in filas.into_iter().flatten() {
                 let ts = convertir::marca(&c);
-                if v.len() == limite || !vistos.insert((ts, c.metadata.sender)) {
+                if v.len() >= limite || !vistos.insert((ts, c.metadata.sender)) {
                     continue;
                 }
                 desde = ts;
-                v.extend(self.convertir(&chat, &c, &yo).await);
+                v.extend(self.convertir(&chat, &c, &yo).await.into_iter().rev());
             }
             if cuantas < bloque || mirar.is_some() || vistos.len() == antes_vistos {
                 break;
@@ -811,12 +875,18 @@ impl Modulo {
         let ediciones = ediciones(&guardados, &yo);
         let recibido = confirmaciones(&guardados, &yo);
         for m in &mut v {
-            let Ok(ts) = m.id.parse::<u64>() else { continue };
+            let Some((ts, parte)) = convertir::marca_y_parte(&m.id) else { continue };
             if let (Some((fecha, d)), Some(autor)) =
                 (ediciones.get(&ts), ServiceId::parse_from_service_id_string(&m.sender_id))
             {
+                let original = guardados
+                    .iter()
+                    .filter_map(|c| convertir::escrito(c, &yo))
+                    .find(|e| e.ts == ts && e.autor == autor && e.edita.is_none());
+                let Some(original) = original else { continue };
                 self.aprender(autor, d).await;
-                if let Some(nuevo) = convertir::contenido(d, &self.nombres.borrow()) {
+                let nuevos = convertir::editados((ts, original.datos), (*fecha, d), &self.nombres.borrow(), &chat);
+                if let Some(nuevo) = nuevos.into_iter().nth(parte) {
                     m.content = nuevo;
                     m.edit_date = Some((*fecha / 1000) as i64);
                 }
@@ -874,10 +944,11 @@ impl Modulo {
         resultado.map(|()| cuantos)
     }
 
-    /// Un mensaje de Signal para el núcleo. `None`: no se ve (una reacción, una edición…).
-    async fn convertir(&self, chat: &str, c: &Content, yo: &Aci) -> Option<ChatMessage> {
+    /// Un mensaje de Signal para el núcleo: con varias fotos, uno por cada una. Vacío: no se ve
+    /// (una reacción, una edición…).
+    async fn convertir(&self, chat: &str, c: &Content, yo: &Aci) -> Vec<ChatMessage> {
         let base = |autor: ServiceId, ts: u64, content| ChatMessage {
-            id: ts.to_string(),
+            id: convertir::id_mensaje(ts, 0),
             chat_id: chat.to_string(),
             sender_id: autor.service_id_string(),
             sender_name: self.nombre_sabido(&autor.raw_uuid().to_string()),
@@ -899,28 +970,34 @@ impl Modulo {
             self.nombre(c.metadata.sender.raw_uuid(), None).await;
             // TODO(i18n): con Fluent (§9).
             let description = format!("{}; se contesta en el móvil", if video { "videollamada" } else { "llamada" });
-            return Some(base(c.metadata.sender, convertir::marca(c), MessageContent::Unsupported { description }));
+            return vec![base(c.metadata.sender, convertir::marca(c), MessageContent::Unsupported { description })];
         }
-        let e = convertir::escrito(c, yo)?;
-        if e.edita.is_some() {
-            return None;
-        }
+        let Some(e) = convertir::escrito(c, yo).filter(|e| e.edita.is_none()) else { return Vec::new() };
         self.aprender(e.autor, e.datos).await;
-        let content = convertir::contenido(e.datos, &self.nombres.borrow())?;
-        let mut m = base(e.autor, e.ts, content);
-        m.outgoing = e.propio;
-        // En «Notas personales» no hay nadie que lo reciba.
-        m.status = (e.propio && chat != yo.service_id_string()).then_some(MessageStatus::Sent);
-        m.reply_to = e.datos.quote.as_ref().and_then(|q| q.id).map(|id| id.to_string());
-        if e.propio {
-            m.sender_name = self.datos(|d| d.nombre.clone());
-        }
-        Some(m)
+        let origen = convertir::origen(chat, e.ts);
+        let partes = convertir::contenidos(e.datos, &self.nombres.borrow(), &origen);
+        let album = (partes.len() > 1).then(|| e.ts.to_string());
+        let partes = partes.into_iter().enumerate().map(|(i, content)| {
+            let mut m = base(e.autor, e.ts, content);
+            m.id = convertir::id_mensaje(e.ts, i);
+            m.album.clone_from(&album);
+            m.outgoing = e.propio;
+            // En «Notas personales» no hay nadie que lo reciba.
+            m.status = (e.propio && chat != yo.service_id_string()).then_some(MessageStatus::Sent);
+            // La cita, solo en el primero.
+            let cita = e.datos.quote.as_ref().and_then(|q| q.id).filter(|_| i == 0);
+            m.reply_to = cita.map(|ts| convertir::id_mensaje(ts, 0));
+            if e.propio {
+                m.sender_name = self.datos(|d| d.nombre.clone());
+            }
+            m
+        });
+        partes.collect()
     }
 
-    /// Los mensajes recibidos que no están leídos: quién lo envió, su marca y, si es temporal,
-    /// cuántos segundos dura.
-    async fn sin_leer(&self, hilo: &Thread) -> Result<Vec<(ServiceId, u64, u32)>, RpcError> {
+    /// Los mensajes recibidos que no están leídos: quién lo envió, su marca, cuántos segundos dura
+    /// si es temporal y cuántos son en Zumby (uno por foto).
+    async fn sin_leer(&self, hilo: &Thread) -> Result<Vec<(ServiceId, u64, u32, usize)>, RpcError> {
         let yo = self.yo()?;
         let chat = id_chat(hilo);
         let leido = self.datos(|d| d.leidos.get(&chat).copied().unwrap_or(0));
@@ -930,8 +1007,11 @@ impl Modulo {
             .flatten()
             .filter_map(|c| {
                 let e = convertir::escrito(&c, &yo)?;
-                let cuenta = !e.propio && e.edita.is_none() && convertir::contenido(e.datos, &nada).is_some();
-                cuenta.then(|| (e.autor, e.ts, e.datos.expire_timer()))
+                if e.propio || e.edita.is_some() {
+                    return None;
+                }
+                let cuantos = convertir::contenidos(e.datos, &nada, "").len();
+                (cuantos > 0).then(|| (e.autor, e.ts, e.datos.expire_timer(), cuantos))
             })
             .collect())
     }
@@ -976,7 +1056,8 @@ impl Modulo {
         if let Err(e) = borrar.await {
             eprintln!("[mod-signal] no se pudieron quitar mensajes caducados: {}", e.message);
         }
-        let message_ids = marcas.iter().map(u64::to_string).collect();
+        ficheros::borrar(&self.ficheros(), chat, marcas);
+        let message_ids = marcas.iter().flat_map(|ts| convertir::ids_posibles(*ts)).collect();
         self.salida
             .evento(events::MESSAGE_DELETED, MessageDeletedEvent { chat_id: chat.into(), message_ids, gone: true });
     }
@@ -1021,7 +1102,251 @@ impl Modulo {
         if let Some(e) = convertir::escrito(&enviado, &yo) {
             self.contar(&p.chat_id, [(e.ts, e.datos.expire_timer())], e.ts);
         }
-        self.convertir(&p.chat_id, &enviado, &yo).await.ok_or_else(|| error("el mensaje está vacío"))
+        self.convertir(&p.chat_id, &enviado, &yo).await.pop().ok_or_else(|| error("el mensaje está vacío"))
+    }
+
+    async fn enviar_medio(&self, p: SendMediaParams) -> Result<ChatMessage, RpcError> {
+        let hilo = self.hilo(&p.chat_id).await?;
+        let yo = self.yo()?;
+        // TODO(i18n): con Fluent (§9).
+        let origen = PathBuf::from(&p.path);
+        if tokio::fs::metadata(&origen).await.map_err(error)?.len() > ficheros::MAX_FICHERO {
+            return Err(error("no admite ficheros de más de 100 MB"));
+        }
+        let (kind, ruta) = (p.kind, origen.clone());
+        let (bytes, tipo) = tokio::task::spawn_blocking(move || {
+            let bytes = std::fs::read(&ruta).map_err(|e| e.to_string())?;
+            Ok::<_, String>(match kind {
+                MediaKind::Photo => {
+                    let limpia = ficheros::sin_metadatos(&bytes)?;
+                    let tipo = ficheros::tipo_foto(&limpia);
+                    (limpia, Some(tipo))
+                }
+                MediaKind::Voice => (ficheros::a_mp3(&bytes)?, Some("audio/mpeg")),
+                _ => (bytes, None),
+            })
+        })
+        .await
+        .map_err(error)?
+        .map_err(error)?;
+
+        let voz = kind == MediaKind::Voice;
+        let spec = AttachmentSpec {
+            content_type: tipo
+                .map(String::from)
+                .or(p.mime.clone())
+                .unwrap_or_else(|| "application/octet-stream".into()),
+            length: bytes.len(),
+            file_name: p.file_name.clone().filter(|_| !voz),
+            voice_note: Some(voz),
+            width: p.width,
+            height: p.height,
+            ..Default::default()
+        };
+        let cuenta = self.cuenta()?;
+        let adjunto =
+            Box::pin(cuenta.upload_attachment(spec, bytes.clone())).await.map_err(error_signal)?.map_err(|e| {
+                eprintln!("[mod-signal] no se pudo subir un fichero: {e}");
+                error("no se pudo subir el fichero")
+            })?;
+        let quote = match &p.reply_to {
+            Some(id) => self.cita(&hilo, marca_de(id)?, &yo).await?,
+            None => None,
+        };
+        let (body, body_ranges) = convertir::a_signal(&p.caption);
+        let enviado = self
+            .enviar(&hilo, |ts| DataMessage {
+                body: Some(body).filter(|b| !b.is_empty()),
+                body_ranges,
+                quote,
+                attachments: vec![adjunto.clone()],
+                timestamp: Some(ts),
+                ..Default::default()
+            })
+            .await?;
+        let mut m =
+            self.convertir(&p.chat_id, &enviado, &yo).await.pop().ok_or_else(|| error("el mensaje está vacío"))?;
+        if let Some(e) = convertir::escrito(&enviado, &yo) {
+            // Ya está aquí: que no se baje. La copia que hizo el núcleo sobra.
+            let ruta = ficheros::ruta(&self.ficheros(), &p.chat_id, e.ts, "a0", &adjunto);
+            match ficheros::guardar(&ruta, &bytes) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&origen);
+                }
+                Err(e) => eprintln!("[mod-signal] no se pudo guardar lo enviado: {e}"),
+            }
+            self.contar(&p.chat_id, [(e.ts, e.datos.expire_timer())], e.ts);
+        }
+        // Signal no guarda la duración ni la onda.
+        match &mut m.content {
+            MessageContent::Voice { file, duration } => {
+                *duration = p.duration;
+                file.waveform = p.waveform;
+            }
+            MessageContent::Audio { duration, .. } | MessageContent::Video { duration, .. } => *duration = p.duration,
+            _ => {}
+        }
+        Ok(m)
+    }
+
+    // ───────────────────────────── Ficheros ─────────────────────────────
+
+    fn ficheros(&self) -> PathBuf {
+        self.carpeta.borrow().join("ficheros")
+    }
+
+    /// Baja un fichero (`chat/marca/parte`), si no está ya, y dice dónde ha quedado.
+    async fn descargar(&self, id: &str) -> Result<PathBuf, RpcError> {
+        // TODO(i18n): con Fluent (§9).
+        let no_valido = || RpcError::new(RpcError::INVALID_PARAMS, "fichero no válido");
+        let mut trozos = id.rsplitn(3, '/');
+        let (Some(parte), Some(ts), Some(chat)) = (trozos.next(), trozos.next(), trozos.next()) else {
+            return Err(no_valido());
+        };
+        let ts: u64 = ts.parse().map_err(|_| no_valido())?;
+        let hilo = self.hilo(chat).await?;
+        let yo = self.yo()?;
+        let c = self.almacen()?.message(&hilo, ts).await.map_err(error)?;
+        let e = c.as_ref().and_then(|c| convertir::escrito(c, &yo)).ok_or_else(|| error("el mensaje ya no está"))?;
+        let p = convertir::puntero(e.datos, parte).ok_or_else(|| error("el mensaje ya no está"))?;
+        let ruta = ficheros::ruta(&self.ficheros(), chat, ts, parte, p);
+        if ruta.exists() {
+            return Ok(ruta);
+        }
+        let no_esta = || error("el fichero ya no está en Signal");
+        let bajado = {
+            let _turno = self.descargas.turno.acquire().await.map_err(error)?;
+            ficheros::bajar(SignalServers::Production, p).await
+        };
+        let bytes = match bajado {
+            Ok(b) => b,
+            Err(ficheros::Fallo::Otro(e)) => return Err(error(e)),
+            Err(ficheros::Fallo::NoEsta) => match (&e.datos.sticker, convertir::sitio(e.datos, parte)) {
+                // Los stickers siguen en su paquete.
+                (Some(s), _) if parte == "s" => {
+                    let _turno = self.descargas.turno.acquire().await.map_err(error)?;
+                    let cuenta = self.cuenta()?;
+                    Box::pin(cuenta.download_sticker(s.pack_id(), s.pack_key(), s.sticker_id()))
+                        .await
+                        .map_err(|_| no_esta())?
+                }
+                (_, Some(sitio)) => {
+                    let nuevo = self.pedir_al_movil(&hilo, e.autor, ts, sitio).await.ok_or_else(no_esta)?;
+                    let _turno = self.descargas.turno.acquire().await.map_err(error)?;
+                    match ficheros::bajar(SignalServers::Production, &nuevo).await {
+                        Ok(b) => b,
+                        Err(ficheros::Fallo::Otro(e)) => return Err(error(e)),
+                        Err(ficheros::Fallo::NoEsta) => return Err(no_esta()),
+                    }
+                }
+                _ => return Err(no_esta()),
+            },
+        };
+        // Puede haberse borrado o caducado mientras se bajaba.
+        let sigue = self.almacen()?.message(&hilo, ts).await.map_err(error)?;
+        if sigue.as_ref().and_then(|c| convertir::escrito(c, &yo)).is_none() {
+            return Err(error("el mensaje ya no está"));
+        }
+        ficheros::guardar(&ruta, &bytes).map_err(error)?;
+        Ok(ruta)
+    }
+
+    /// Pide al móvil que vuelva a subir los adjuntos de un mensaje y espera el de `sitio`. `None`:
+    /// no lo tiene o no contesta.
+    async fn pedir_al_movil(
+        &self,
+        hilo: &Thread,
+        autor: ServiceId,
+        ts: u64,
+        sitio: usize,
+    ) -> Option<AttachmentPointer> {
+        let d = &self.descargas;
+        if d.callado.get().is_some_and(|c| c.elapsed() < DESCANSO_MOVIL) {
+            return None;
+        }
+        // Las fotos de un álbum van en la misma petición.
+        let nuevo = !d.pedidos.borrow().contains_key(&ts);
+        if nuevo {
+            d.pedidos.borrow_mut().insert(ts, None);
+            let peticion = sync_message::AttachmentBackfillRequest {
+                target_message: Some(AddressableMessage {
+                    author: Some(addressable_message::Author::AuthorServiceIdBinary(autor.service_id_binary())),
+                    sent_timestamp: Some(ts),
+                }),
+                target_conversation: Some(ConversationIdentifier { identifier: Some(conversacion(hilo)) }),
+            };
+            let content = Some(sync_message::Content::AttachmentBackfillRequest(peticion));
+            let aviso = SyncMessage { content, ..SyncMessage::with_padding(&mut rand::rng()) };
+            let yo = Thread::Contact(self.yo().ok()?.into());
+            if let Err(e) = self.enviar(&yo, |_| aviso).await {
+                eprintln!("[mod-signal] no se pudo pedir un fichero al móvil: {}", e.message);
+                d.pedidos.borrow_mut().remove(&ts);
+                d.contestado.notify_waiters();
+                return None;
+            }
+        }
+        let espera = async {
+            loop {
+                let aviso = d.contestado.notified();
+                match d.pedidos.borrow().get(&ts) {
+                    None => return None,
+                    Some(None) => {}
+                    Some(Some(v)) => match v.get(sitio) {
+                        Some(Resubido::Listo(p)) => return Some((**p).clone()),
+                        Some(Resubido::Subiendo) => {}
+                        Some(Resubido::Perdido) | None => return None,
+                    },
+                }
+                aviso.await;
+            }
+        };
+        match tokio::time::timeout(ESPERA_MOVIL, espera).await {
+            Ok(p) => p,
+            Err(_) => {
+                // Si no ha dicho nada, estará apagado o sin conexión. Se podrá volver a pedir.
+                if matches!(d.pedidos.borrow_mut().remove(&ts), Some(None)) {
+                    d.callado.set(Some(Instant::now()));
+                }
+                None
+            }
+        }
+    }
+
+    /// El móvil contesta a [`Self::pedir_al_movil`].
+    fn resubidos(&self, r: &sync_message::AttachmentBackfillResponse) {
+        use sync_message::attachment_backfill_response::{Data, attachment_data};
+        let Some(ts) = r.target_message.as_ref().and_then(|m| m.sent_timestamp) else { return };
+        let d = &self.descargas;
+        d.callado.set(None);
+        let estados = match &r.data {
+            Some(Data::Attachments(l)) => l
+                .attachments
+                .iter()
+                .map(|a| match &a.data {
+                    Some(attachment_data::Data::Attachment(p)) => Resubido::Listo(Box::new(p.clone())),
+                    Some(attachment_data::Data::Status(s)) if *s == attachment_data::Status::Pending as i32 => {
+                        Resubido::Subiendo
+                    }
+                    _ => Resubido::Perdido,
+                })
+                .collect(),
+            // No tiene el mensaje.
+            _ => Vec::new(),
+        };
+        if let Some(p) = d.pedidos.borrow_mut().get_mut(&ts) {
+            *p = Some(estados);
+        }
+        d.contestado.notify_waiters();
+    }
+
+    /// Los ids en Zumby de un mensaje guardado.
+    async fn ids(&self, hilo: &Thread, ts: u64) -> Vec<String> {
+        let cuantos = async {
+            let c = self.almacen().ok()?.message(hilo, ts).await.ok()??;
+            let e = convertir::escrito(&c, &self.yo().ok()?)?;
+            Some(convertir::contenidos(e.datos, &Nombres::new(), "").len())
+        };
+        (0..cuantos.await.unwrap_or(1).max(1)).map(|i| convertir::id_mensaje(ts, i)).collect()
     }
 
     /// La cita de un mensaje para responderle. Si ya no está guardado, se responde sin ella.
@@ -1050,7 +1375,7 @@ impl Modulo {
 
         let read: Vec<sync_message::Read> = sin_leer
             .iter()
-            .map(|(autor, ts, _)| {
+            .map(|(autor, ts, ..)| {
                 let autor = autor.raw_uuid();
                 sync_message::Read {
                     sender_aci: Some(autor.to_string()),
@@ -1067,7 +1392,7 @@ impl Modulo {
             return Ok(());
         }
         let mut por_autor: HashMap<ServiceId, Vec<u64>> = HashMap::new();
-        for (autor, ts, _) in sin_leer {
+        for (autor, ts, ..) in sin_leer {
             por_autor.entry(autor).or_default().push(ts);
         }
         for (autor, timestamp) in por_autor {
@@ -1130,7 +1455,10 @@ impl Modulo {
                 return self.edicion(&hilo, &e, ts, &yo).await;
             }
             if let Some(ts) = e.datos.delete.as_ref().and_then(|b| b.target_sent_timestamp) {
-                let evento = MessageDeletedEvent { chat_id: chat, message_ids: vec![ts.to_string()], gone: false };
+                // presage ya lo ha quitado: no se sabe cuántas fotos llevaba.
+                ficheros::borrar(&self.ficheros(), &chat, &[ts]);
+                let message_ids = convertir::ids_posibles(ts).collect();
+                let evento = MessageDeletedEvent { chat_id: chat, message_ids, gone: false };
                 self.salida.evento(events::MESSAGE_DELETED, evento);
                 return Ok(());
             }
@@ -1145,13 +1473,13 @@ impl Modulo {
                 self.contar(&chat, [(e.ts, e.datos.expire_timer())], desde);
             }
         }
-        let mensaje = self.convertir(&chat, &c, &yo).await;
+        let mensajes = self.convertir(&chat, &c, &yo).await;
         // Un grupo se crea o cambia con mensajes sin nada que ver.
-        if mensaje.is_some() || matches!(hilo, Thread::Group(_)) {
-            let sumara = mensaje.as_ref().is_some_and(|m| !m.outgoing);
-            self.avisar_chat(&hilo, sumara.into()).await?;
+        if !mensajes.is_empty() || matches!(hilo, Thread::Group(_)) {
+            let sumara = mensajes.iter().filter(|m| !m.outgoing).count();
+            self.avisar_chat(&hilo, sumara as u32).await?;
         }
-        if let Some(m) = mensaje {
+        for m in mensajes {
             self.salida.evento(events::MESSAGE, m);
         }
         Ok(())
@@ -1161,6 +1489,7 @@ impl Modulo {
         // Puede apuntar a otra edición: se busca el mensaje original.
         let almacen = self.almacen()?;
         let mut original = ts;
+        let mut primero = None;
         for _ in 0..100 {
             let Some(c) = almacen.message(hilo, original).await.map_err(error)? else { return Ok(()) };
             let Some(o) = convertir::escrito(&c, yo) else { return Ok(()) };
@@ -1170,16 +1499,24 @@ impl Modulo {
             }
             match o.edita {
                 Some(anterior) => original = anterior,
-                None => break,
+                None => {
+                    primero = Some(o.datos.clone());
+                    break;
+                }
             }
         }
+        let Some(primero) = primero else { return Ok(()) };
         self.aprender(e.autor, e.datos).await;
-        let content = convertir::contenido(e.datos, &self.nombres.borrow());
+        let chat = id_chat(hilo);
+        // El texto va en el primero de sus mensajes.
+        let content = convertir::editados((original, &primero), (e.ts, e.datos), &self.nombres.borrow(), &chat)
+            .into_iter()
+            .next();
         self.salida.evento(
             events::MESSAGE_EDITED,
             MessageEditedEvent {
-                chat_id: id_chat(hilo),
-                message_id: original.to_string(),
+                chat_id: chat,
+                message_id: convertir::id_mensaje(original, 0),
                 content,
                 edit_date: Some((e.ts / 1000) as i64),
                 buttons: None,
@@ -1202,10 +1539,10 @@ impl Modulo {
             // La confirmación no dice de qué chat es el mensaje.
             let hilo = almacen.thread_for_sender_and_timestamp(&(*yo).into(), *ts).await.map_err(error)?;
             let Some(hilo) = hilo else { continue };
-            self.salida.evento(
-                events::RECEIPT,
-                ReceiptEvent { chat_id: id_chat(&hilo), message_id: ts.to_string(), status, up_to: false },
-            );
+            for message_id in self.ids(&hilo, *ts).await {
+                let chat_id = id_chat(&hilo);
+                self.salida.evento(events::RECEIPT, ReceiptEvent { chat_id, message_id, status, up_to: false });
+            }
         }
         Ok(())
     }
@@ -1238,17 +1575,19 @@ impl Modulo {
             Some(Sinc::DeleteForMe(b)) => {
                 for grupo in &b.message_deletes {
                     let Some(chat) = grupo.conversation.as_ref().and_then(chat_de) else { continue };
-                    let message_ids: Vec<String> = grupo
+                    let marcas: Vec<u64> = grupo
                         .messages
                         .iter()
                         .filter(|m| !matches!(m.author, Some(addressable_message::Author::AuthorE164(_))))
                         .filter_map(|m| m.sent_timestamp)
-                        .map(|ts| ts.to_string())
                         .collect();
+                    ficheros::borrar(&self.ficheros(), &chat, &marcas);
+                    let message_ids = marcas.into_iter().flat_map(convertir::ids_posibles).collect();
                     let evento = MessageDeletedEvent { chat_id: chat, message_ids, gone: true };
                     self.salida.evento(events::MESSAGE_DELETED, evento);
                 }
             }
+            Some(Sinc::AttachmentBackfillResponse(r)) => self.resubidos(r),
             Some(Sinc::Contacts(_) | Sinc::Blocked(_) | Sinc::FetchLatest(_)) => self.repasar_chats().await?,
             _ => {}
         }
@@ -1256,7 +1595,15 @@ impl Modulo {
     }
 }
 
-fn chat_de(c: &presage::proto::ConversationIdentifier) -> Option<String> {
+fn conversacion(hilo: &Thread) -> conversation_identifier::Identifier {
+    use conversation_identifier::Identifier;
+    match hilo {
+        Thread::Contact(quien) => Identifier::ThreadServiceIdBinary(quien.service_id_binary()),
+        Thread::Group(clave) => Identifier::ThreadGroupId(hex::decode(id_grupo(*clave)).unwrap_or_default()),
+    }
+}
+
+fn chat_de(c: &ConversationIdentifier) -> Option<String> {
     use conversation_identifier::Identifier;
     match c.identifier.as_ref()? {
         Identifier::ThreadServiceId(t) => Some(ServiceId::parse_from_service_id_string(t)?.service_id_string()),
