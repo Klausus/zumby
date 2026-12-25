@@ -18,3 +18,6 @@
 
 # TDLib compilada (herramientas/compilar-tdlib.sh)
 /.tdlib/
+
+# Pruebas de concepto con su propio workspace
+/spikes/*/target/

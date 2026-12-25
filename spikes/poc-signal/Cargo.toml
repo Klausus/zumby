@@ -1,0 +1,28 @@
+# Prueba de concepto de Signal con presage (AGPL-3.0). Es un workspace aparte: su SQLite
+# (`libsqlite3-sys` 0.36) no puede convivir con la del núcleo en el mismo Cargo.lock.
+[package]
+name = "poc-signal"
+version = "0.0.1"
+edition = "2024"
+publish = false
+description = "Fase 8.1: prueba de concepto de Signal con presage"
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+futures = "0.3"
+presage = { git = "https://github.com/whisperfish/presage", rev = "ce0802f902dfab4ab44111edef0e6a1b25cd0331" }
+presage-store-sqlite = { git = "https://github.com/whisperfish/presage", rev = "ce0802f902dfab4ab44111edef0e6a1b25cd0331" }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+rand = "0.9"
+tokio = { version = "1.48", features = ["macros", "rt-multi-thread", "time"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Sin optimizar, el cifrado poscuántico desborda la pila (aviso de presage).
+[profile.dev.package.libcrux-ml-kem]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+strip = true

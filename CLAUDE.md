@@ -151,7 +151,7 @@ Si la prueba de la fase 0 (§13) sale mal con Slint y con iced, se vuelve a este
 |---|---|---|---|
 | WhatsApp | `whatsapp-rust` (Rust, versión 0.x; **0.8.0** del 30/11/2026) | `whatsmeow` (Go, MPL-2.0) como sidecar | No oficial: riesgo de baneo (probar con un número secundario). Fijar versiones. Repositorio oficial: **`github.com/oxidezap/whatsapp-rust`** (el antiguo `jlucaso1/whatsapp-rust` redirige ahí; `jlucaso1` sigue siendo el autor principal y es miembro de `oxidezap`). **Licencia MIT** (comprobado). Activo: 3 versiones en 2026 (0.6, 0.7, 0.8). |
 | Telegram | **TDLib** + `tdlib-rs` | `grammers` (MTProto en Rust puro) | API abierta a clientes de terceros; hace falta `api_id` y `api_hash` de my.telegram.org. TDLib ya gestiona caché, sincronización y archivos. Admite login con QR. TDLib es BSL-1.0. |
-| Signal | `presage` (Rust, solo desde git) | `signal-cli` (Java, daemon JSON-RPC, GPL-3.0) | Se vincula como dispositivo secundario con QR. El protocolo cambia a menudo. **Depende de `libsignal-service-rs` y `libsignal`, que son AGPL-3.0** (ver §12). |
+| Signal | `presage` (Rust, solo desde git, AGPL-3.0) | `signalmeow` (Go, de mautrix-signal, AGPL-3.0) | Se vincula como dispositivo secundario con QR. El protocolo cambia a menudo. **Depende de `libsignal-service-rs` y `libsignal`, que son AGPL-3.0** (ver §12). |
 | Futuro | Puentes **mautrix** (Go): mautrix-discord, mautrix-meta (Instagram/Messenger), mautrix-twitter | n/a | **Licencia AGPL**. **Discord prohíbe los "self-bots": riesgo real de baneo.** Ver la nota de abajo. |
 
 - La WhatsApp Business Cloud API **no sirve** (no permite usar la cuenta personal).
@@ -726,6 +726,15 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - Pruebas: `--estados "" --accion estados:publicar=RUTA,publicar-ya`, y con `--estados yo`, `quien`, `mas` y `eliminar`. Comprobado con Telegram real, solo leyendo: el permiso para publicar y la lista de quién lo ha visto. **Sin probar:** publicar, eliminar y ocultar.
      - Pendiente: estados de solo texto y privacidad por personas.
 8. **Módulo Signal.**
+   - **Librería (decidido el 25/12/2026): presage** y, si diera problemas, **signalmeow** (Go, la del puente mautrix-signal; AGPL). **signal-cli, descartado**: obligaría a instalar Java.
+   - **Prueba de concepto (25/12/2026, macOS, cuenta real):** `spikes/poc-signal`, un workspace aparte porque el `libsqlite3-sys` de presage choca con el del núcleo. Vincula con QR, sincroniza en ~0,9 s, recibe y envía a «Notas personales» (0,18 s). Recibiendo: **14 MB** y 0 % de CPU en reposo.
+     - presage, desde git, fijado en `ce0802f` (22/12/2026): su última versión publicada (0.7.0) es de mayo de 2025.
+     - Para compilar hace falta `protoc` en el `PATH` (la variable `PROTOC` no basta).
+     - Hay que cerrar la base (`Store::close`) antes de salir; si no, el proceso se cae (SIGSEGV en el hilo de SQLite).
+     - Su almacén no es `Send` (`LocalSet`), y no se debe enviar mientras se descifra (incidencia 524: se pierden mensajes).
+     - Sin historial al vincular (propuesta 447). «Escribiendo…» y confirmaciones de lectura, sin función propia (propuesta 540).
+     - Al enviar un enlace, presage visita la web para la vista previa: tendrá que respetar el ajuste de privacidad.
+     - Uso: `poc-signal CARPETA vincular|estado|nota`; los datos, en `datos-dev/signal-poc`. Solo escribe recuentos.
 9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.
 
 **Siguiente tarea (17/12/2026):** las fases 1 y 2 están hechas y probadas con una cuenta real de Telegram, y la multimedia se ha adelantado (ver la fase 2: recibir, y desde el 17/12/2026 también enviar y grabar notas de voz, pendiente de probar con Telegram y el micrófono real). La fase 3 (interfaz estilo MSN) está hecha y probada. La fase 4 (WhatsApp) espera a tener un número secundario. Lo siguiente lo decide el propietario: la fase 5 (contenido), lo pendiente de la multimedia o la presencia. La UI se sigue desarrollando contra `zumby-mod-fake`.
@@ -756,7 +765,6 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 - Por qué Skia en macOS no dibuja las fuentes de emojis registradas por la app (§2), y si en Windows y Linux sí.
 - Si `wry` funciona bien en una ventana propia de `tao` en Wayland, y si WebKitGTK reproduce MP4 H.264 con los plugins habituales de GStreamer (fase 0).
 - YouTube y vídeo local en `zumby-web` en Windows (WebView2) y Linux (WebKitGTK). En macOS funcionan (§7).
-- La licencia exacta de `presage` (su `LICENSE`); sus dependencias son AGPL-3.0.
 - El estado actual de las APIs de `whatsapp-rust` (versión 0.x, cambia a menudo), `presage` y `tdlib-rs`.
 
 ## 15. Diferencias entre plataformas que afectan al diseño
