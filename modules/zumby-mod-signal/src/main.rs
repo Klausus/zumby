@@ -12,6 +12,7 @@
 //! Los ficheros se bajan a `ficheros/` al pedirlos. El servidor los borra a las pocas semanas:
 //! los más antiguos se le piden al móvil, que los vuelve a subir.
 
+mod acciones;
 mod convertir;
 mod estado;
 mod ficheros;
@@ -25,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use acciones::Reacciones;
 use convertir::{Nombres, Votos, id_chat, id_grupo};
 use estado::{Caduca, Estado};
 use futures::channel::oneshot;
@@ -76,8 +78,6 @@ const RECIENTES: u64 = 40;
 const MARCAS_CONTACTOS: u32 = 2;
 /// Los que se leen cada vez para llenar una página.
 const BLOQUE: u64 = 100;
-/// Un mensaje se puede editar durante un día; se dejan dos, como Signal al recibir.
-const PLAZO_EDITAR: u64 = 48 * 3600 * 1000;
 /// Descargas a la vez.
 const DESCARGAS: usize = 4;
 /// Lo que se espera a que el móvil vuelva a subir un fichero.
@@ -250,11 +250,14 @@ fn error_signal(e: Fallo) -> RpcError {
 fn capacidades() -> Capabilities {
     Capabilities {
         qr_login: true,
+        reactions: true,
+        edit: true,
+        delete: true,
         typing: true,
         receipts: true,
         stable_file_ids: true,
-        // 1: la multimedia, y los ids con la parte. 2: encuestas y contactos.
-        message_format: 2,
+        // 1: la multimedia, y los ids con la parte. 2: encuestas y contactos. 3: reacciones.
+        message_format: 3,
         ..Default::default()
     }
 }
@@ -361,9 +364,25 @@ async fn atender(m: &Rc<Modulo>, metodo: &str, params: Value) -> Result<Value, R
             m.marcar_leido(&p.chat_id).await?;
             Ok(Value::Null)
         }
-        // Editar, borrar, reaccionar y reenviar, en el paso siguiente (§13, fase 8).
-        methods::GET_MESSAGE_ACTIONS => Ok(json!(MessageActions::default())),
-        methods::SET_TYPING | methods::SET_CHAT_OPEN => Ok(Value::Null),
+        methods::GET_MESSAGE_ACTIONS => {
+            let p: MessageRef = parametros(params)?;
+            Ok(json!(m.acciones(&p.chat_id, &p.message_id).await?))
+        }
+        methods::REACT => {
+            m.reaccionar(parametros(params)?).await?;
+            Ok(Value::Null)
+        }
+        methods::EDIT => Ok(json!(m.editar(parametros(params)?).await?)),
+        methods::DELETE => {
+            m.borrar(parametros(params)?).await?;
+            Ok(Value::Null)
+        }
+        methods::FORWARD => Ok(json!(m.reenviar(parametros(params)?).await?)),
+        methods::SET_TYPING => {
+            m.escribiendo(parametros(params)?).await?;
+            Ok(Value::Null)
+        }
+        methods::SET_CHAT_OPEN => Ok(Value::Null),
         otro => Err(RpcError::method_not_found(otro)),
     }
 }
@@ -908,16 +927,24 @@ impl Modulo {
             }
             hasta = Bound::Included(desde);
         }
-        // Lo posterior también cuenta: ediciones y confirmaciones.
-        let tope = antes.map_or(i64::MAX as u64, |a| a + PLAZO_EDITAR);
-        let guardados: Vec<Content> = almacen.messages(hilo, desde..=tope).await.map_err(error)?.flatten().collect();
+        // Lo posterior también cuenta: ediciones, reacciones y confirmaciones.
+        let guardados: Vec<Content> = almacen
+            .messages(hilo, desde..)
+            .await
+            .map_err(error)?
+            .flatten()
+            .filter(|c| antes.is_none_or(|a| convertir::marca(c) < a) || !convertir::se_ve(c, &yo))
+            .collect();
         let ediciones = ediciones(&guardados, &yo);
+        let reacciones = Reacciones::leer(&guardados, &ediciones, &yo);
         let recibido = confirmaciones(&guardados, &yo);
         for m in &mut v {
             let Some((ts, parte)) = convertir::marca_y_parte(&m.id) else { continue };
-            if let (Some((fecha, d)), Some(autor)) =
-                (ediciones.get(&ts), ServiceId::parse_from_service_id_string(&m.sender_id))
-            {
+            let autor = ServiceId::parse_from_service_id_string(&m.sender_id);
+            if let Some(autor) = autor.filter(|_| parte == 0) {
+                m.reactions = reacciones.de(ts, autor, &yo);
+            }
+            if let (Some((fecha, d)), Some(autor)) = (ediciones.ultimas.get(&ts), autor) {
                 let original = guardados
                     .iter()
                     .filter_map(|c| convertir::escrito(c, &yo))
@@ -985,6 +1012,12 @@ impl Modulo {
                 cuantos += 1;
                 if let Some(e) = i.encuesta {
                     encuestas.push((convertir::origen(&chat, i.ts), e));
+                }
+            }
+            // También las de lo que ya estaba: puede haberlo traído una versión que no las leía.
+            for r in i.reacciones {
+                if almacen.message(&i.hilo, convertir::marca(&r)).await.map_err(|e| e.to_string())?.is_none() {
+                    almacen.save_message(&i.hilo, r).await.map_err(|e| e.to_string())?;
                 }
             }
             if let Some(cuando) = i.caduca {
@@ -1101,30 +1134,9 @@ impl Modulo {
 
     /// Quita del todo unos mensajes (y sus ediciones): aquí y en el núcleo.
     async fn olvidar(&self, chat: &str, marcas: &[u64]) {
-        let borrar = async {
-            let hilo = self.hilo(chat).await?;
-            let mut almacen = self.almacen()?;
-            let yo = self.yo()?;
-            let guardados: Vec<Content> = almacen.messages(&hilo, ..).await.map_err(error)?.flatten().collect();
-            let de_edicion = guardados.iter().filter_map(|c| {
-                let e = convertir::escrito(c, &yo)?;
-                marcas.contains(&e.edita?).then(|| convertir::marca(c))
-            });
-            let todas: Vec<u64> = marcas.iter().copied().chain(de_edicion).collect();
-            for ts in todas {
-                almacen.delete_message(&hilo, ts).await.map_err(error)?;
-            }
-            Ok::<_, RpcError>(())
-        };
-        if let Err(e) = borrar.await {
+        if let Err(e) = self.quitar(chat, marcas).await {
             eprintln!("[mod-signal] no se pudieron quitar mensajes caducados: {}", e.message);
         }
-        ficheros::borrar(&self.ficheros(), chat, marcas);
-        self.cambiar(|d| {
-            for ts in marcas {
-                d.encuestas.remove(&convertir::origen(chat, *ts));
-            }
-        });
         let message_ids = marcas.iter().flat_map(|ts| convertir::ids_posibles(*ts)).collect();
         self.salida
             .evento(events::MESSAGE_DELETED, MessageDeletedEvent { chat_id: chat.into(), message_ids, gone: true });
@@ -1646,19 +1658,18 @@ impl Modulo {
         let chat = id_chat(&hilo);
         if let Some(e) = convertir::escrito(&c, &yo) {
             if let Some(ts) = e.edita {
-                return self.edicion(&hilo, &e, ts, &yo).await;
+                return self.edicion(&hilo, &e, ts).await;
             }
             let encuesta = e.datos.poll_vote.as_ref().and_then(convertir::votada).map(|v| v.0);
             if let Some(ts) = encuesta.or_else(|| convertir::cierra(e.datos)) {
                 return self.avisar_encuesta(&hilo, ts).await;
             }
-            if let Some(ts) = e.datos.delete.as_ref().and_then(|b| b.target_sent_timestamp) {
-                // presage ya lo ha quitado: no se sabe cuántas fotos llevaba.
-                ficheros::borrar(&self.ficheros(), &chat, &[ts]);
-                let message_ids = convertir::ids_posibles(ts).collect();
-                let evento = MessageDeletedEvent { chat_id: chat, message_ids, gone: false };
-                self.salida.evento(events::MESSAGE_DELETED, evento);
-                return Ok(());
+            if e.datos.delete.is_some() || e.datos.admin_delete.is_some() {
+                return self.borrado(&hilo, e.autor, e.datos).await;
+            }
+            if let Some(r) = &e.datos.reaction {
+                let Some((ts, autor)) = convertir::reaccionado(r) else { return Ok(()) };
+                return self.avisar_reacciones(&hilo, ts, Aci::from(autor).into()).await;
             }
             if e.propio && matches!(c.body, ContentBody::SynchronizeMessage(_)) {
                 let desde = match &c.body {
@@ -1683,27 +1694,9 @@ impl Modulo {
         Ok(())
     }
 
-    async fn edicion(&self, hilo: &Thread, e: &convertir::Escrito<'_>, ts: u64, yo: &Aci) -> Result<(), RpcError> {
-        // Puede apuntar a otra edición: se busca el mensaje original.
-        let almacen = self.almacen()?;
-        let mut original = ts;
-        let mut primero = None;
-        for _ in 0..100 {
-            let Some(c) = almacen.message(hilo, original).await.map_err(error)? else { return Ok(()) };
-            let Some(o) = convertir::escrito(&c, yo) else { return Ok(()) };
-            // Solo puede editarlo quien lo escribió.
-            if o.autor != e.autor {
-                return Ok(());
-            }
-            match o.edita {
-                Some(anterior) => original = anterior,
-                None => {
-                    primero = Some(o.datos.clone());
-                    break;
-                }
-            }
-        }
-        let Some(primero) = primero else { return Ok(()) };
+    async fn edicion(&self, hilo: &Thread, e: &convertir::Escrito<'_>, ts: u64) -> Result<(), RpcError> {
+        // Solo puede editarlo quien lo escribió.
+        let Some((original, primero)) = self.original(hilo, ts, e.autor).await? else { return Ok(()) };
         self.aprender(e.autor, e.datos).await;
         let chat = id_chat(hilo);
         // El texto va en el primero de sus mensajes.
@@ -1773,13 +1766,27 @@ impl Modulo {
             Some(Sinc::DeleteForMe(b)) => {
                 for grupo in &b.message_deletes {
                     let Some(chat) = grupo.conversation.as_ref().and_then(chat_de) else { continue };
-                    let marcas: Vec<u64> = grupo
-                        .messages
-                        .iter()
-                        .filter(|m| !matches!(m.author, Some(addressable_message::Author::AuthorE164(_))))
-                        .filter_map(|m| m.sent_timestamp)
-                        .collect();
-                    ficheros::borrar(&self.ficheros(), &chat, &marcas);
+                    let hilo = self.hilo(&chat).await?;
+                    let mut marcas = Vec::new();
+                    for m in &grupo.messages {
+                        let autor = match &m.author {
+                            Some(addressable_message::Author::AuthorServiceId(a)) => {
+                                ServiceId::parse_from_service_id_string(a)
+                            }
+                            Some(addressable_message::Author::AuthorServiceIdBinary(a)) => {
+                                ServiceId::parse_from_service_id_binary(a)
+                            }
+                            _ => None,
+                        };
+                        let (Some(autor), Some(ts)) = (autor, m.sent_timestamp) else { continue };
+                        if let Some((ts, _)) = self.original(&hilo, ts, autor).await? {
+                            marcas.push(ts);
+                        }
+                    }
+                    if marcas.is_empty() {
+                        continue;
+                    }
+                    self.quitar(&chat, &marcas).await?;
                     let message_ids = marcas.into_iter().flat_map(convertir::ids_posibles).collect();
                     let evento = MessageDeletedEvent { chat_id: chat, message_ids, gone: true };
                     self.salida.evento(events::MESSAGE_DELETED, evento);
@@ -1811,13 +1818,20 @@ fn chat_de(c: &ConversationIdentifier) -> Option<String> {
     }
 }
 
-/// La última edición de cada mensaje: su fecha (milisegundos) y lo que dice ahora. Una edición
-/// puede apuntar al mensaje original o a la edición anterior.
-fn ediciones(guardados: &[Content], yo: &Aci) -> HashMap<u64, (u64, DataMessage)> {
+/// Las ediciones de unos mensajes guardados. Una puede apuntar al original o a la anterior.
+#[derive(Default)]
+struct Ediciones {
+    /// La última de cada mensaje: su fecha (milisegundos) y lo que dice ahora.
+    ultimas: HashMap<u64, (u64, DataMessage)>,
+    /// De cada edición, el mensaje original.
+    originales: HashMap<u64, u64>,
+}
+
+fn ediciones(guardados: &[Content], yo: &Aci) -> Ediciones {
     let escritos: Vec<_> = guardados.iter().filter_map(|c| convertir::escrito(c, yo)).collect();
     let por_marca: HashMap<u64, (ServiceId, Option<u64>)> =
         escritos.iter().map(|e| (e.ts, (e.autor, e.edita))).collect();
-    let mut v: HashMap<u64, (u64, DataMessage)> = HashMap::new();
+    let mut v = Ediciones::default();
     for e in &escritos {
         let Some(mut original) = e.edita else { continue };
         let mut valida = false;
@@ -1833,8 +1847,12 @@ fn ediciones(guardados: &[Content], yo: &Aci) -> HashMap<u64, (u64, DataMessage)
                 _ => break,
             }
         }
-        if valida && v.get(&original).is_none_or(|(ts, _)| *ts < e.ts) {
-            v.insert(original, (e.ts, e.datos.clone()));
+        if !valida {
+            continue;
+        }
+        v.originales.insert(e.ts, original);
+        if v.ultimas.get(&original).is_none_or(|(ts, _)| *ts < e.ts) {
+            v.ultimas.insert(original, (e.ts, e.datos.clone()));
         }
     }
     v

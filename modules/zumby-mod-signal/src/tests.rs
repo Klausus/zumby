@@ -7,7 +7,7 @@ use presage::libsignal_service::protocol::DeviceId;
 use presage::manager::RegistrationData;
 use presage::model::contacts::Contact;
 use presage::model::groups::Group;
-use presage::proto::{EditMessage, NullMessage, TypingMessage, typing_message};
+use presage::proto::{EditMessage, TypingMessage, typing_message};
 
 use libsignal_message_backup::proto::backup as pb;
 use protobuf::{Message as _, MessageField};
@@ -232,15 +232,175 @@ async fn editar_y_borrar() {
     let h = p.historial(&id, None, 50).await;
     assert_eq!((h.len(), dice(&h[0]), h[0].edit_date.is_some()), (1, "tres", true));
 
-    // Borrado para todos: presage deja un hueco en su sitio.
-    let borrado = data_message::Delete { target_sent_timestamp: Some(T) };
-    let borra = DataMessage { delete: Some(borrado), ..Default::default() };
-    p.m.almacen().unwrap().save_message(&ana, sobre(ANA, YO, T, NullMessage::default())).await.unwrap();
-    p.entrega(sobre(ANA, YO, T + 40, borra)).await;
+    // Nadie borra lo de otro; un borrado puede apuntar a una edición.
+    p.llega(&ana, sobre(MARC, YO, T + 35, borra(T))).await;
+    assert!(p.eventos().is_empty());
+    p.llega(&ana, sobre(ANA, YO, T + 40, borra(T + 20))).await;
     let eventos = p.eventos();
-    assert_eq!(eventos[0].0, events::MESSAGE_DELETED);
+    assert_eq!((eventos.len(), eventos[0].0.as_str()), (1, events::MESSAGE_DELETED));
+    assert_eq!(eventos[0].1["message_ids"], json!([convertir::id_mensaje(T, 0)]));
     assert!(eventos[0].1.get("gone").is_none());
     assert!(p.historial(&id, None, 50).await.is_empty());
+    // No queda nada de lo que decía.
+    let quedan = p.m.almacen().unwrap().messages(&ana, ..).await.unwrap().flatten();
+    assert!(
+        quedan
+            .filter_map(|c| convertir::escrito(&c, &p.m.yo().unwrap()).map(|e| e.datos.body.clone()))
+            .all(|b| b.is_none_or(|b| b == "trampa"))
+    );
+}
+
+fn borra(ts: u64) -> DataMessage {
+    DataMessage { delete: Some(data_message::Delete { target_sent_timestamp: Some(ts) }), ..Default::default() }
+}
+
+fn reaccion(a: u128, de: u64, emoji: &str, remove: bool) -> DataMessage {
+    let reaccion = data_message::Reaction {
+        emoji: Some(emoji.into()),
+        remove: Some(remove),
+        target_author_aci: Some(quien(a).service_id_string()),
+        target_sent_timestamp: Some(de),
+        ..Default::default()
+    };
+    DataMessage { reaction: Some(reaccion), ..Default::default() }
+}
+
+#[tokio::test]
+async fn reacciones() {
+    let p = Prueba::nueva("reacciones").await;
+    let ana = Thread::Contact(quien(ANA));
+    let id = id_chat(&ana);
+    let vistas = |m: &ChatMessage| -> Vec<(String, u32, bool)> {
+        m.reactions.iter().map(|r| (r.emoji.clone(), r.count, r.chosen)).collect()
+    };
+    p.llega(&ana, sobre(ANA, YO, T, texto(T, "uno"))).await;
+    let e = EditMessage { target_sent_timestamp: Some(T), data_message: Some(texto(T + 10, "dos")) };
+    p.llega(&ana, sobre(ANA, YO, T + 10, e)).await;
+    p.eventos();
+    // A la edición o al original, da igual.
+    p.llega(&ana, sobre(ANA, YO, T + 20, reaccion(ANA, T, "👍", false))).await;
+    p.llega(&ana, desde_el_movil(ANA, T + 30, reaccion(ANA, T + 10, "👍", false))).await;
+    let eventos = p.eventos();
+    assert_eq!(eventos.len(), 2);
+    assert_eq!(
+        (eventos[1].0.as_str(), &eventos[1].1["message_id"]),
+        (events::MESSAGE_REACTIONS, &json!(convertir::id_mensaje(T, 0)))
+    );
+    assert_eq!(eventos[1].1["reactions"][0]["count"], 2);
+    // Ana la cambia.
+    p.llega(&ana, sobre(ANA, YO, T + 40, reaccion(ANA, T + 10, "😂", false))).await;
+    let h = p.historial(&id, None, 50).await;
+    assert_eq!((h.len(), dice(&h[0])), (1, "dos"));
+    assert_eq!(vistas(&h[0]), [("👍".to_string(), 1, true), ("😂".to_string(), 1, false)]);
+    // Y la quita; una antigua que llega tarde no la devuelve.
+    p.llega(&ana, sobre(ANA, YO, T + 60, reaccion(ANA, T + 10, "😂", true))).await;
+    p.llega(&ana, sobre(ANA, YO, T + 50, reaccion(ANA, T + 10, "😮", false))).await;
+    // En una página anterior también cuentan, aunque hayan llegado después.
+    p.llega(&ana, sobre(ANA, YO, T + 70, texto(T + 70, "tres"))).await;
+    let h = p.historial(&id, Some(T + 70), 50).await;
+    assert_eq!((h.len(), vistas(&h[0])), (1, vec![("👍".to_string(), 1, true)]));
+    // A un mensaje que no está o de otro autor, nada.
+    p.eventos();
+    p.llega(&ana, sobre(ANA, YO, T + 80, reaccion(MARC, T, "👍", false))).await;
+    assert!(p.eventos().is_empty());
+    assert_eq!(p.m.sin_leer(&ana).await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn que_se_puede_hacer() {
+    let p = Prueba::nueva("acciones").await;
+    let ana = Thread::Contact(quien(ANA));
+    let id = id_chat(&ana);
+    let ahora = ahora_ms() - 60_000;
+    let hacer = |ts: u64| p.m.acciones(&id, convertir::id_mensaje(ts, 0).leak());
+    p.llega(&ana, desde_el_movil(ANA, T, texto(T, "antiguo"))).await;
+    p.llega(&ana, desde_el_movil(ANA, ahora, texto(ahora, "mío"))).await;
+    p.llega(&ana, sobre(ANA, YO, ahora + 1, texto(ahora + 1, "suyo"))).await;
+    let foto = DataMessage { attachments: vec![adjunto("image/jpeg"), adjunto("image/jpeg")], ..texto(ahora + 2, "") };
+    p.llega(&ana, desde_el_movil(ANA, ahora + 2, foto)).await;
+    let ver = |a: MessageActions| (a.can_edit, a.can_delete_for_me, a.can_delete_for_all, a.can_forward);
+    assert_eq!(ver(hacer(T).await.unwrap()), (false, true, false, true));
+    assert_eq!(ver(hacer(ahora).await.unwrap()), (true, true, true, true));
+    assert_eq!(ver(hacer(ahora + 1).await.unwrap()), (false, true, false, true));
+    assert_eq!(ver(hacer(ahora + 2).await.unwrap()), (true, true, true, true));
+    let segunda = p.m.acciones(&id, &convertir::id_mensaje(ahora + 2, 1)).await.unwrap();
+    assert_eq!(ver(segunda), (false, true, true, true));
+    assert_eq!(hacer(ahora + 9).await.unwrap(), MessageActions::default());
+    // Lo que no se puede no llega a enviarse.
+    let edita = zumby_protocol::EditParams {
+        chat_id: id.clone(),
+        message_id: convertir::id_mensaje(T, 0),
+        text: zumby_protocol::FormattedText::plain("no"),
+    };
+    assert!(p.m.editar(edita).await.unwrap_err().message.contains("editar"));
+    let suyo = zumby_protocol::DeleteParams {
+        chat_id: id.clone(),
+        message_ids: vec![convertir::id_mensaje(ahora + 1, 0)],
+        for_all: true,
+    };
+    assert!(p.m.borrar(suyo).await.unwrap_err().message.contains("para todos"));
+    assert_eq!(p.historial(&id, None, 50).await.len(), 5);
+}
+
+#[tokio::test]
+async fn borrado_en_el_movil_o_por_un_administrador() {
+    let p = Prueba::nueva("administrador").await;
+    let ana = Thread::Contact(quien(ANA));
+    p.llega(&ana, sobre(ANA, YO, T, texto(T, "uno"))).await;
+    let e = EditMessage { target_sent_timestamp: Some(T), data_message: Some(texto(T + 10, "dos")) };
+    p.llega(&ana, sobre(ANA, YO, T + 10, e)).await;
+    // Quitado solo para mí en el móvil, que nombra la edición.
+    let grupo = sync_message::delete_for_me::MessageDeletes {
+        conversation: Some(ConversationIdentifier { identifier: Some(conversacion(&ana)) }),
+        messages: vec![AddressableMessage {
+            author: Some(addressable_message::Author::AuthorServiceIdBinary(quien(ANA).service_id_binary())),
+            sent_timestamp: Some(T + 10),
+        }],
+    };
+    let borrado = sync_message::DeleteForMe { message_deletes: vec![grupo], ..Default::default() };
+    let content = Some(sync_message::Content::DeleteForMe(borrado));
+    p.eventos();
+    p.entrega(sincronizado(T + 20, SyncMessage { content, ..Default::default() })).await;
+    let eventos = p.eventos();
+    assert_eq!((eventos[0].0.as_str(), &eventos[0].1["gone"]), (events::MESSAGE_DELETED, &json!(true)));
+    assert!(p.historial(&id_chat(&ana), None, 50).await.is_empty());
+
+    // En un grupo, solo quien lo administra borra lo de otros.
+    let almacen = p.m.almacen().unwrap();
+    let mut g = almacen.group(GRUPO).await.unwrap().unwrap();
+    use presage::libsignal_service::groups_v2::Role;
+    for (n, role) in [(ANA, Role::Default), (MARC, Role::Administrator)] {
+        g.members.push(presage::model::groups::Member {
+            aci: Uuid::from_u128(n).into(),
+            role,
+            profile_key: ProfileKey::create([0; 32]),
+            joined_at_revision: 0,
+            label: None,
+            label_emoji: None,
+        });
+    }
+    almacen.save_group(GRUPO, g).await.unwrap();
+    let hilo = Thread::Group(GRUPO);
+    p.llega(&hilo, desde_el_grupo(YO, T)).await;
+    p.eventos();
+    let admin = |ts| {
+        let b = data_message::AdminDelete {
+            target_author_aci_binary: Some(Uuid::from_u128(YO).as_bytes().to_vec()),
+            target_sent_timestamp: Some(T),
+        };
+        DataMessage { admin_delete: Some(b), body: None, ..en_grupo(ts, "") }
+    };
+    p.llega(&hilo, sobre(ANA, YO, T + 1, admin(T + 1))).await;
+    assert!(p.eventos().iter().all(|e| e.0 != events::MESSAGE_DELETED));
+    p.llega(&hilo, sobre(MARC, YO, T + 2, admin(T + 2))).await;
+    assert_eq!(p.eventos()[0].0, events::MESSAGE_DELETED);
+    assert!(p.historial(&id_grupo(GRUPO), None, 50).await.is_empty());
+}
+
+/// Un mensaje mío en el grupo, enviado desde el móvil.
+fn desde_el_grupo(autor: u128, ts: u64) -> Content {
+    let enviado = sync_message::Sent { timestamp: Some(ts), message: Some(en_grupo(ts, "mío")), ..Default::default() };
+    sobre(autor, YO, ts, SyncMessage { content: Some(sync_message::Content::Sent(enviado)), ..Default::default() })
 }
 
 #[tokio::test]
@@ -598,6 +758,20 @@ fn enviado(chat: u64, ts: u64, t: &str) -> pb::ChatItem {
     }
 }
 
+fn con_reacciones(mut m: pb::ChatItem, de: &[(u64, &str, u64)]) -> pb::ChatItem {
+    let Some(pb::chat_item::Item::StandardMessage(s)) = &mut m.item else { panic!() };
+    s.reactions = de
+        .iter()
+        .map(|(quien, emoji, ts)| pb::Reaction {
+            emoji: (*emoji).into(),
+            authorId: *quien,
+            sentTimestamp: *ts,
+            ..Default::default()
+        })
+        .collect();
+    m
+}
+
 fn copia(sucesos: Vec<Suceso>) -> Vec<u8> {
     let info = pb::BackupInfo { version: 1, ..Default::default() };
     let mut v = info.write_length_delimited_to_bytes().unwrap();
@@ -662,12 +836,12 @@ async fn historial_del_movil() {
         Suceso::ChatItem(caducado),
         Suceso::ChatItem(temporal),
         Suceso::ChatItem(editado),
-        Suceso::ChatItem(enviado(1, T + 2000, "mío")),
+        Suceso::ChatItem(con_reacciones(enviado(1, T + 2000, "mío"), &[(2, "👍", T + 2500), (1, "👍", T + 2600)])),
         // Justo después: no se pierde aunque la confirmación del anterior ocupe su sitio.
         Suceso::ChatItem(recibido(1, 2, T + 2001, "seguido", true)),
         Suceso::ChatItem(foto),
         Suceso::ChatItem(enviado(3, T + 4000, "nota")),
-        Suceso::ChatItem(recibido(1, 2, T + 5000, "otro", false)),
+        Suceso::ChatItem(con_reacciones(recibido(1, 2, T + 5000, "otro", false), &[(1, "❤️", T + 5500)])),
         // En el chat de Ana no escribe Marc.
         Suceso::ChatItem(recibido(1, 3, T + 6000, "intruso", false)),
     ];
@@ -684,6 +858,11 @@ async fn historial_del_movil() {
     assert_eq!(dicen, ["hola", "temporal", "después", "mío", "seguido", "nuevo"]);
     assert!(h[2].edit_date.is_some() && h[2].id == convertir::id_mensaje(T + 1000, 0));
     assert!(h[3].outgoing && !h[4].outgoing);
+    let reacciones =
+        |m: &ChatMessage| m.reactions.iter().map(|r| (r.emoji.clone(), r.count, r.chosen)).collect::<Vec<_>>();
+    assert_eq!(reacciones(&h[3]), [("👍".to_string(), 2, true)]);
+    // También las de los mensajes que ya estaban.
+    assert_eq!(reacciones(&h[5]), [("❤️".to_string(), 1, true)]);
     assert_eq!(p.historial(&id_chat(&Thread::Contact(quien(YO))), None, 50).await[0].status, None);
     assert_eq!(p.historial(&id_grupo(GRUPO), None, 50).await.iter().map(dice).collect::<Vec<_>>(), ["(foto)"]);
     // Leído hasta donde lo estaba en el móvil.

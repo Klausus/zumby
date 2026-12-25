@@ -12,7 +12,7 @@ index cad4d4b..29a705d 100644
  pub use self::registration::{Registration, RegistrationOptions};
  
 diff --git a/presage/src/manager/registered.rs b/presage/src/manager/registered.rs
-index 26c4cc8..6fb4436 100644
+index 26c4cc8..7846098 100644
 --- a/presage/src/manager/registered.rs
 +++ b/presage/src/manager/registered.rs
 @@ -14,7 +14,7 @@ use libsignal_service::provisioning::ProvisioningSecrets;
@@ -33,7 +33,18 @@ index 26c4cc8..6fb4436 100644
      sender::{AttachmentSpec, AttachmentUploadError},
      sticker_cipher::derive_key,
      unidentified_access::UnidentifiedAccess,
-@@ -100,6 +100,9 @@ pub struct Registered {
+@@ -53,9 +53,7 @@ use libsignal_service::{
+     },
+     AccountManager, Profile, ServiceIdExt,
+ };
+-use libsignal_service::{
+-    libsignal_account_keys::AccountEntropyPool, proto::addressable_message::Author,
+-};
++use libsignal_service::libsignal_account_keys::AccountEntropyPool;
+ use rand::rng;
+ use serde::{Deserialize, Serialize};
+ use sha2::Digest;
+@@ -100,6 +98,9 @@ pub struct Registered {
      pub(crate) settings: Arc<RwLock<Settings>>,
  
      pub(crate) data: Arc<RegistrationData>,
@@ -43,7 +54,7 @@ index 26c4cc8..6fb4436 100644
  }
  
  impl fmt::Debug for Registered {
-@@ -118,10 +121,19 @@ impl Registered {
+@@ -118,10 +119,19 @@ impl Registered {
              unidentified_sender_certificate: Default::default(),
              link_preview_client: Default::default(),
              settings: Default::default(),
@@ -63,7 +74,7 @@ index 26c4cc8..6fb4436 100644
      fn servers(&self) -> SignalServers {
          self.data.signal_servers
      }
-@@ -236,6 +248,31 @@ impl<S: Store> Manager<S, Registered> {
+@@ -236,6 +246,31 @@ impl<S: Store> Manager<S, Registered> {
          &self.state.data
      }
  
@@ -95,7 +106,7 @@ index 26c4cc8..6fb4436 100644
      /// Returns a clone of a cached push service (with credentials).
      ///
      /// If no service is yet cached, it will create and cache one.
-@@ -436,7 +473,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -436,7 +471,7 @@ impl<S: Store> Manager<S, Registered> {
  
      /// Fetches the profile (name, about, status emoji) of the registered user.
      pub async fn retrieve_profile(&mut self) -> Result<Profile, Error<S::Error>> {
@@ -104,7 +115,7 @@ index 26c4cc8..6fb4436 100644
              .await
      }
  
-@@ -509,7 +546,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -509,7 +544,7 @@ impl<S: Store> Manager<S, Registered> {
          let mut account_manager = AccountManager::new(
              self.identified_push_service(),
              self.identified_websocket(false).await?,
@@ -113,7 +124,7 @@ index 26c4cc8..6fb4436 100644
          );
  
          account_manager
-@@ -527,7 +564,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -527,7 +562,7 @@ impl<S: Store> Manager<S, Registered> {
          let profile = account_manager.retrieve_profile(aci).await?;
          let _ = self
              .store
@@ -122,7 +133,7 @@ index 26c4cc8..6fb4436 100644
              .await;
  
          Ok(())
-@@ -683,6 +720,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -683,6 +718,7 @@ impl<S: Store> Manager<S, Registered> {
  
          let store_inner = self.store.clone();
          let registration_data_inner = self.registration_data().clone();
@@ -130,7 +141,7 @@ index 26c4cc8..6fb4436 100644
  
          // We make a task to update the account attributes and refresh pre keys as needed that will
          // only yield a value if one of the two operations fail (stop signal).
-@@ -690,9 +728,13 @@ impl<S: Store> Manager<S, Registered> {
+@@ -690,9 +726,13 @@ impl<S: Store> Manager<S, Registered> {
          // This is necessary because in this context, we can't do the classic tokio::spawn with a
          // oneshot::channel() or CancellationToken because of !Send constraints in the Store.
          let refresh_registration_task = async move {
@@ -147,7 +158,7 @@ index 26c4cc8..6fb4436 100644
              {
                  error!(%error, "failed to set account attributes, this is problematic and should never happen!");
              }
-@@ -778,8 +820,13 @@ impl<S: Store> Manager<S, Registered> {
+@@ -778,8 +818,13 @@ impl<S: Store> Manager<S, Registered> {
                                      {
                                          use libsignal_service::content::sync_message::request::Type as RequestType;
  
@@ -163,7 +174,7 @@ index 26c4cc8..6fb4436 100644
                                                  let contacts = state
                                                      .manager
                                                      .store
-@@ -821,7 +868,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -821,7 +866,7 @@ impl<S: Store> Manager<S, Registered> {
                                                      }
                                                  });
                                              }
@@ -172,7 +183,7 @@ index 26c4cc8..6fb4436 100644
                                                  let mut message_sender =
                                                      state.message_sender.clone();
                                                  let account_entropy_pool = match state
-@@ -849,7 +896,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -849,7 +894,7 @@ impl<S: Store> Manager<S, Registered> {
                                                      }
                                                  });
                                              }
@@ -181,7 +192,7 @@ index 26c4cc8..6fb4436 100644
                                                  let blocked = match state
                                                      .manager
                                                      .store
-@@ -881,7 +928,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -881,7 +926,7 @@ impl<S: Store> Manager<S, Registered> {
                                                      }
                                                  });
                                              }
@@ -190,8 +201,28 @@ index 26c4cc8..6fb4436 100644
                                                  info!(type = ?t, "Got sync request of currently unhandled type")
                                              }
                                          }
-@@ -1304,7 +1351,7 @@ impl<S: Store> Manager<S, Registered> {
-         if let ContentBody::DataMessage(message) = &mut content_body {
+@@ -1284,13 +1329,14 @@ impl<S: Store> Manager<S, Registered> {
+         let mut sender = self.new_message_sender().await?;
+         let recipient = recipient.into();
+ 
+-        let online_only = false;
+         // TODO: Populate this flag based on the recipient information
+         //
+         // Issue <https://github.com/whisperfish/presage/issues/252>
+         let include_pni_signature = false;
+         let thread = Thread::Contact(recipient);
+         let mut content_body: ContentBody = message.into();
++        // Not kept for devices that are offline.
++        let online_only = matches!(content_body, ContentBody::TypingMessage(_));
+ 
+         self.restore_thread_timer(&thread, &mut content_body).await;
+         self.fetch_link_previews(&mut content_body).await;
+@@ -1301,10 +1347,10 @@ impl<S: Store> Manager<S, Registered> {
+             .await?;
+ 
+         // we need to put our profile key in DataMessage
+-        if let ContentBody::DataMessage(message) = &mut content_body {
++        if let Some(message) = data_message_mut(&mut content_body) {
              message
                  .profile_key
 -                .get_or_insert(self.state.data.profile_key().get_bytes().to_vec());
@@ -199,7 +230,25 @@ index 26c4cc8..6fb4436 100644
              message.required_protocol_version = Some(0);
          }
  
-@@ -2053,10 +2100,11 @@ impl<S: Store> Manager<S, Registered> {
+@@ -1489,7 +1535,7 @@ impl<S: Store> Manager<S, Registered> {
+             return Err(Error::UnknownGroup);
+         };
+ 
+-        if let ContentBody::DataMessage(message) = &mut content_body {
++        if let Some(message) = data_message_mut(&mut content_body) {
+             message.group_v2 = Some(GroupContextV2 {
+                 master_key: Some(master_key_bytes.to_vec()),
+                 revision: Some(group.revision),
+@@ -1515,7 +1561,7 @@ impl<S: Store> Manager<S, Registered> {
+             ));
+         }
+ 
+-        let online_only = false;
++        let online_only = matches!(content_body, ContentBody::TypingMessage(_));
+         let results = sender
+             .send_message_to_group(recipients, content_body.clone(), timestamp, online_only)
+             .await;
+@@ -2053,10 +2099,11 @@ impl<S: Store> Manager<S, Registered> {
  
      /// Returns how this client was registered, either as a primary or secondary device.
      pub fn registration_type(&self) -> RegistrationType {
@@ -214,7 +263,7 @@ index 26c4cc8..6fb4436 100644
          }
      }
  
-@@ -2071,7 +2119,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -2071,7 +2118,7 @@ impl<S: Store> Manager<S, Registered> {
          let mut account_manager = AccountManager::new(
              self.identified_push_service(),
              self.identified_websocket(false).await?,
@@ -223,7 +272,7 @@ index 26c4cc8..6fb4436 100644
          );
  
          account_manager
-@@ -2117,7 +2165,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -2117,7 +2164,7 @@ impl<S: Store> Manager<S, Registered> {
          let mut account_manager = AccountManager::new(
              self.identified_push_service(),
              self.identified_websocket(false).await?,
@@ -232,7 +281,7 @@ index 26c4cc8..6fb4436 100644
          );
  
          Ok(account_manager.linked_devices(&aci_protocol_store).await?)
-@@ -2142,7 +2190,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -2142,7 +2189,7 @@ impl<S: Store> Manager<S, Registered> {
          let mut account_manager = AccountManager::new(
              self.identified_push_service(),
              self.identified_websocket(false).await?,
@@ -241,7 +290,7 @@ index 26c4cc8..6fb4436 100644
          );
          account_manager
              .update_device_name(
-@@ -2155,6 +2203,79 @@ impl<S: Store> Manager<S, Registered> {
+@@ -2155,6 +2202,79 @@ impl<S: Store> Manager<S, Registered> {
              .await?;
          Ok(())
      }
@@ -321,7 +370,74 @@ index 26c4cc8..6fb4436 100644
  }
  
  // Signal-Android and Signal-iOS drop messages whose body exceeds this.
-@@ -2966,11 +3087,34 @@ async fn upsert_contact_from_profile<S: Store>(
+@@ -2715,16 +2835,10 @@ async fn save_message<S: Store>(
+                     if deleted_story {
+                         debug!(ts, "story deleted");
+                         None
+-                    } else if let Some(mut existing_msg) = store.message(&thread, *ts).await? {
+-                        // replace an existing message by an empty NullMessage
+-                        existing_msg.metadata.sender = Aci::from(Uuid::nil()).into();
+-                        existing_msg.body = NullMessage::default().into();
+-                        store.save_message(&thread, existing_msg).await?;
+-                        debug!(%thread, ts, "message in thread deleted");
+-                        None
+                     } else {
+-                        warn!(%thread, ts, "could not find message to delete in thread");
+-                        None
++                        // Whoever uses the library applies it: it has to check who the author is,
++                        // and `ts` may be the one of an edit.
++                        Some(message)
+                     }
+                 }
+                 DataMessage {
+@@ -2742,44 +2856,8 @@ async fn save_message<S: Store>(
+             content: Some(SyncContent::DeleteForMe(ref delete)),
+             ..
+         }) => {
+-            // TODO: Conversations, local-only deletes, attachments
+-            for d in delete.message_deletes.iter().flat_map(|m| &m.messages) {
+-                let sender = match &d.author {
+-                    Some(Author::AuthorServiceId(id)) => {
+-                        ServiceId::parse_from_service_id_string(id)
+-                    }
+-                    Some(Author::AuthorServiceIdBinary(id)) => {
+-                        ServiceId::parse_from_service_id_binary(id)
+-                    }
+-                    Some(Author::AuthorE164(_)) => None,
+-                    None => None,
+-                };
+-                let Some(sender) = sender else {
+-                    tracing::warn!("Could not parse author of delete-for-self message; ignoring.");
+-                    continue;
+-                };
+-                let Some(timestamp) = d.sent_timestamp else {
+-                    tracing::warn!("Timestamp of delete-for-self message not given; ignoring.");
+-                    continue;
+-                };
+-                let Ok(Some(thread)) = store
+-                    .thread_for_sender_and_timestamp(&sender, timestamp)
+-                    .await
+-                else {
+-                    tracing::warn!(
+-                        "Message referenced by delete-for-self message not found; ignoring."
+-                    );
+-                    continue;
+-                };
+-                // Note: Not marking the message as deleted, like when receiving deletion requests by others.
+-                // This matches the behavior of Signal Desktop, where the message completely disappears from the timeline.
+-                let result = store.delete_message(&thread, timestamp).await;
+-                if !result.is_ok_and(|d| d) {
+-                    tracing::warn!(
+-                        "Could not delete message referenced by delete-for-self message; ignoring."
+-                    );
+-                }
+-            }
++            // Also applied by whoever uses the library: `sent_timestamp` may be the one of an edit.
++            debug!(messages = delete.message_deletes.len(), "delete for me");
+             None
+         }
+         ContentBody::EditMessage(EditMessage {
+@@ -2966,11 +3044,34 @@ async fn upsert_contact_from_profile<S: Store>(
      Ok(())
  }
  
@@ -356,7 +472,7 @@ index 26c4cc8..6fb4436 100644
      trace!("setting account attributes");
  
      let pni_registration_id = data.pni_registration_id.ok_or(Error::RelinkNecessary)?;
-@@ -2996,14 +3140,7 @@ async fn set_account_attributes<S: Store>(
+@@ -2996,14 +3097,7 @@ async fn set_account_attributes<S: Store>(
              registration_lock: None,
              unidentified_access_key: Some(data.profile_key.derive_access_key().to_vec()),
              unrestricted_unidentified_access: false,
@@ -372,7 +488,7 @@ index 26c4cc8..6fb4436 100644
              discoverable_by_phone_number: true,
              recovery_password: None,
              video: false,
-@@ -3064,3 +3201,33 @@ async fn register_pre_keys_kind<S: PreKeysStore>(
+@@ -3064,3 +3158,33 @@ async fn register_pre_keys_kind<S: PreKeysStore>(
      trace!("registered pre keys");
      Ok(())
  }

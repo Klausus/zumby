@@ -50,6 +50,8 @@ pub struct Importado {
     pub caduca: Option<u64>,
     /// Los votos, si es una encuesta.
     pub encuesta: Option<Encuesta>,
+    /// Las reacciones, como si acabaran de llegar.
+    pub reacciones: Vec<Content>,
 }
 
 /// Espera la copia y la baja a `destino`. `false`: el móvil sigue sin mandarla.
@@ -216,6 +218,7 @@ impl Indice {
             Some(pb::chat_item::Item::Poll(p)) => Some(self.votos(p)),
             _ => None,
         };
+        let puestas = m.item.as_mut().map(reacciones_de).unwrap_or_default();
         let fecha = m.dateSent;
         let primera = std::mem::take(&mut m.revisions).into_iter().next();
         let con_todo = |d: DataMessage, ts| DataMessage {
@@ -244,7 +247,24 @@ impl Indice {
             Thread::Contact(otro) if propio && *otro != self.yo => self.confirmado(*otro, ts, &estados),
             _ => None,
         };
-        Some(Importado { hilo, ts, contenidos, confirmado, leido, caduca, encuesta })
+        let reacciones = puestas
+            .into_iter()
+            .filter_map(|r| {
+                let reaccion = data_message::Reaction {
+                    emoji: Some(r.emoji),
+                    remove: Some(false),
+                    target_author_aci_binary: Some(autor.raw_uuid().as_bytes().to_vec()),
+                    target_sent_timestamp: Some(ts),
+                    ..Default::default()
+                };
+                let d = DataMessage {
+                    expire_timer: None,
+                    ..con_todo(DataMessage { reaction: Some(reaccion), ..Default::default() }, r.sentTimestamp)
+                };
+                Some(self.contenido(&hilo, self.quien(r.authorId)?, r.sentTimestamp, d.into(), None))
+            })
+            .collect();
+        Some(Importado { hilo, ts, contenidos, confirmado, leido, caduca, encuesta, reacciones })
     }
 
     /// Como lo habría guardado presage: lo propio, como lo manda el móvil.
@@ -369,6 +389,19 @@ impl Indice {
             ..Default::default()
         })
     }
+}
+
+fn reacciones_de(item: &mut pb::chat_item::Item) -> Vec<pb::Reaction> {
+    use pb::chat_item::Item;
+    std::mem::take(match item {
+        Item::StandardMessage(m) => &mut m.reactions,
+        Item::ContactMessage(m) => &mut m.reactions,
+        Item::StickerMessage(m) => &mut m.reactions,
+        Item::ViewOnceMessage(m) => &mut m.reactions,
+        Item::DirectStoryReplyMessage(m) => &mut m.reactions,
+        Item::Poll(m) => &mut m.reactions,
+        _ => return Vec::new(),
+    })
 }
 
 fn sobre(sender: ServiceId, destination: ServiceId, ts: u64) -> Metadata {

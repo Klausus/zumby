@@ -265,6 +265,30 @@ fn contacto(c: &data_message::Contact) -> Option<MessageContent> {
     Some(MessageContent::Contact { name, organization, phones, emails })
 }
 
+/// El mensaje al que va una reacción.
+pub fn reaccionado(r: &data_message::Reaction) -> Option<(u64, Uuid)> {
+    let autor = match &r.target_author_aci_binary {
+        Some(b) => Uuid::from_slice(b).ok()?,
+        None => Uuid::parse_str(r.target_author_aci.as_deref()?).ok()?,
+    };
+    Some((r.target_sent_timestamp?, autor))
+}
+
+/// Un mensaje de los que salen en la conversación, no algo que cambia otro.
+pub fn se_ve(c: &Content, yo: &Aci) -> bool {
+    escrito(c, yo).is_some_and(|e| e.edita.is_none() && !contenidos(e.datos, &Nombres::new(), "").is_empty())
+}
+
+/// El texto o el pie de un mensaje.
+pub fn texto_de(d: &DataMessage, nombres: &Nombres) -> FormattedText {
+    texto(d.body(), &d.body_ranges, nombres)
+}
+
+/// El adjunto que se ve en ese sitio.
+pub fn adjunto_en(d: &DataMessage, sitio: usize) -> Option<usize> {
+    adjuntos(d).nth(sitio).map(|(i, _)| i)
+}
+
 pub fn contacto_signal(c: &ContactCard) -> data_message::Contact {
     use data_message::contact::{Email, Name, Phone, email, phone};
     let (nombre, apellidos) = c.name.trim().split_once(' ').unwrap_or((c.name.trim(), ""));

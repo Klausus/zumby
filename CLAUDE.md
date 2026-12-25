@@ -767,7 +767,15 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - **Signal:** solo en los grupos, como en sus apps; nunca son anónimas. Casi ningún contacto trae el teléfono, así que casi siempre hay que escribirlo.
      - Pruebas: `--accion formulario:encuesta|contacto` (con `-ya`, lo envía). **Sin probar con cuentas reales.**
    - **Avisar de que escribes (25/12/2026), en Telegram:** `set_typing`, repetido cada 4 s; se quita a los 5 s sin teclear, al enviar o al cerrar. Ajustes › Privacidad y datos › «Avisar de que estás escribiendo» (sí por defecto; `avisar_escribiendo`).
-   - **Falta del paso 2:** reacciones, editar y borrar, avisar de que escribes y estados.
+   - **Reaccionar, editar, borrar, reenviar y avisar de que escribes en Signal (25/12/2026):** `src/acciones.rs`. `message_format` 3.
+     - En Signal todo son mensajes que apuntan a otro por su autor y su marca de tiempo; si está editado, a la de su última versión. Al recibirlos pueden apuntar a cualquiera de ellas (`Ediciones`).
+     - Una reacción por persona. Editar y borrar para todos, durante 24 horas y como mucho 10 ediciones (en «Notas personales», sin plazo y solo borrar para ti). «Solo para mí» lo quita también del móvil. De los demás, un borrado solo vale si es de su autor o de quien administra el grupo.
+     - **Al reenviar, el fichero se baja y se vuelve a subir.** Signal no marca lo reenviado. Las encuestas no se reenvían.
+     - «Está escribiendo…» manda también el ajuste del móvil; en grupos de más de 30 no se avisa (va a cada uno por separado).
+     - **Parche de presage:** los borrados los aplica el módulo (presage no miraba quién borraba ni las ediciones), las ediciones en grupos llevan su grupo y «escribiendo…» no se guarda para quien esté desconectado.
+     - Las reacciones de antes de esta versión solo están en la copia del móvil: vuelven al vincular otra vez, junto con las encuestas, los contactos y los stickers antiguos.
+     - Tests sin red. **Sin probar con la cuenta real** (se puede en «Notas personales» y «Grupo de pruebas»).
+   - **Falta del paso 2:** estados.
 9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.
 
 **Siguiente tarea (17/12/2026):** las fases 1 y 2 están hechas y probadas con una cuenta real de Telegram, y la multimedia se ha adelantado (ver la fase 2: recibir, y desde el 17/12/2026 también enviar y grabar notas de voz, pendiente de probar con Telegram y el micrófono real). La fase 3 (interfaz estilo MSN) está hecha y probada. La fase 4 (WhatsApp) espera a tener un número secundario. Lo siguiente lo decide el propietario: la fase 5 (contenido), lo pendiente de la multimedia o la presencia. La UI se sigue desarrollando contra `zumby-mod-fake`.
