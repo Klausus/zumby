@@ -69,6 +69,13 @@ impl Sonido {
         }
     }
 
+    /// Para la nota (o el audio) que suene y la suelta.
+    pub fn parar_nota(&self) {
+        if let Some((_, reproductor, _)) = self.nota.borrow_mut().take() {
+            reproductor.stop();
+        }
+    }
+
     pub fn clave_nota(&self) -> Option<String> {
         self.nota.borrow().as_ref().map(|(clave, ..)| clave.clone())
     }

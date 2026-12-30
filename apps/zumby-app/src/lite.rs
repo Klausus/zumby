@@ -272,7 +272,8 @@ impl Lite {
         };
         if i == activa {
             self.desmontar(app);
-            self.pestanas.borrow_mut().remove(i);
+            let p = self.pestanas.borrow_mut().remove(i);
+            app.parar_nota_de(&p.cuenta, &p.chat);
             self.activa.set(None);
             let quedan = self.pestanas.borrow().len();
             if quedan == 0 {
@@ -293,7 +294,8 @@ impl Lite {
         if i >= self.pestanas.borrow().len() {
             return;
         }
-        self.pestanas.borrow_mut().remove(i);
+        let p = self.pestanas.borrow_mut().remove(i);
+        app.parar_nota_de(&p.cuenta, &p.chat);
         if let Some(a) = self.activa.get()
             && a > i
         {

@@ -272,6 +272,14 @@ impl Conversacion {
         let desplazamiento = 30.0 * (posicion % 8) as f32;
         ventana.window().set_position(slint::LogicalPosition::new(420.0 + desplazamiento, 80.0 + desplazamiento));
         let c = Self::montar(app, ventana, cuenta, chat);
+        // Si la cierra el sistema (⌘W…), lo mismo que con la ×.
+        let debil = c.ventana.as_weak();
+        c.ventana.window().on_close_requested(move || {
+            if let Some(v) = debil.upgrade() {
+                v.invoke_cerrar();
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
         c.ventana.show()?;
         crate::en_srgb(&c.ventana);
         c.bajar_al_final();

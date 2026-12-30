@@ -705,7 +705,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             } else if let Some((id, que)) = accion.as_deref().and_then(|a| a.split_once(':')) {
                 let ultimo = c.ventana.get_mensajes().iter().last().map(|m| m.id.to_string()).unwrap_or_default();
                 let id = if id == "ultimo" { ultimo.as_str() } else { id };
-                if id == "miniapp" {
+                if id == "ventana" {
+                    // `cerrar`, a los 3,5 s (con `--pulsar`: lo que suene se tiene que parar).
+                    let v = c.ventana.as_weak();
+                    Timer::single_shot(Duration::from_millis(3500), move || {
+                        if let Some(v) = v.upgrade() {
+                            v.invoke_cerrar();
+                        }
+                    });
+                } else if id == "miniapp" {
                     // `menu` o `tecla` (la del bot de pruebas); con `-ya`, dice que sí a la pregunta.
                     let (v, ya, tecla) = (c.ventana.as_weak(), que.ends_with("-ya"), que.starts_with("tecla"));
                     if tecla {
@@ -1356,6 +1364,16 @@ impl App {
                 app.actualizar_nota();
             }
         });
+    }
+
+    /// Al cerrar un chat se calla lo que estuviera sonando en él.
+    pub fn parar_nota_de(&self, cuenta: &str, chat: &str) {
+        let suya = |n: &(String, String, String)| n.0 == cuenta && n.1 == chat;
+        let Some(nota) = self.nota.borrow_mut().take_if(|n| suya(n)) else { return };
+        self.reloj_nota.stop();
+        self.sonido.parar_nota();
+        eprintln!("[zumby] audio parado: se ha cerrado su chat");
+        self.pintar_nota(&nota, false, 0.0);
     }
 
     fn actualizar_nota(&self) {
@@ -2164,12 +2182,12 @@ impl App {
             l.quitar(self, cuenta, chat);
             return;
         }
+        self.parar_nota_de(cuenta, chat);
         let clave = (cuenta.to_string(), chat.to_string());
         let quitada = self.conversaciones.borrow_mut().remove(&clave);
         let Some(c) = quitada else { return };
-        c.guardar_borrador(self);
-        self.nucleo.chat_abierto(cuenta, chat, false);
         let _ = c.ventana.hide();
+        c.desmontar(self);
         // Se suelta fuera del callback que la está cerrando.
         Timer::single_shot(Duration::ZERO, move || drop(c));
     }

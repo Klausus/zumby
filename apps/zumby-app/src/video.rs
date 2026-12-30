@@ -212,6 +212,8 @@ impl Integrado {
     /// Destruye el webview (no se oculta: así deja de gastar).
     pub fn cerrar(&self) {
         self.arranque.stop();
+        // Antes, que se calle: WebKit puede tardar en soltarlo.
+        self.pausar(true);
         self.webview.borrow_mut().take();
         self.video.borrow_mut().take();
     }
