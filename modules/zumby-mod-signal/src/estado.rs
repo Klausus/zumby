@@ -27,6 +27,16 @@ pub struct Datos {
     /// Los votos de las encuestas del historial (los demás son mensajes de la base), por
     /// `convertir::origen`.
     pub encuestas: BTreeMap<String, Encuesta>,
+    /// Tus estados de las últimas 24 horas, por su marca de tiempo.
+    pub publicados: BTreeMap<u64, Publicado>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Publicado {
+    /// A quién ha llegado: hay que decírselo si se elimina.
+    pub para: Vec<Uuid>,
+    /// Quién lo ha visto y cuándo (milisegundos).
+    pub vistos: Vec<(Uuid, u64)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

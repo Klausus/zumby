@@ -2,8 +2,8 @@
 //!
 //! Los servicios los quieren verticales y de un tamaño fijo. Las fotos se colocan enteras sobre un
 //! fondo borroso de ellas mismas; los vídeos, igual, con el ffmpeg del sistema (el mismo que
-//! convierte los stickers WebM) y como mucho el primer minuto. Los de solo texto se dibujan sobre un
-//! color (`estado_texto`) y van como una foto.
+//! convierte los stickers WebM), en el formato que pida el servicio y como mucho el primer minuto. Los
+//! de solo texto se dibujan sobre un color (`estado_texto`); donde no los hay, van como una foto.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use std::time::Duration;
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, RgbImage};
 use slint::{Brush, Color, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
-use zumby_core::protocolo::{FormattedText, PostStoryParams, StoryAudience, StoryPermission};
+use zumby_core::protocolo::{FormattedText, PostStoryParams, StoryAudience, StoryPermission, StoryText};
 
 use crate::{App, EstadoNuevo, VentanaEstados, cuentas, estado_texto, fotograma, historias, visor, webm};
 
@@ -22,6 +22,20 @@ const VIDEO: (u32, u32) = (720, 1280);
 const SEGUNDOS_MAXIMO: u32 = 60;
 /// Lo que se espera sin escribir para dibujar el texto.
 const ESPERA_TEXTO: Duration = Duration::from_millis(200);
+
+/// Cómo quiere los vídeos el servicio.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Formato {
+    h264: bool,
+    segundos: u32,
+}
+
+impl Formato {
+    fn de(p: Option<&StoryPermission>) -> Self {
+        let segundos = p.and_then(|p| p.video_max).unwrap_or(SEGUNDOS_MAXIMO);
+        Self { h264: p.is_some_and(|p| p.h264), segundos }
+    }
+}
 
 /// Un fichero ya preparado. Se borra al soltarlo (el núcleo manda una copia).
 struct Listo {
@@ -44,6 +58,8 @@ pub struct Publicar {
     cuenta: Cell<usize>,
     permiso: RefCell<Option<StoryPermission>>,
     fichero: RefCell<Option<Listo>>,
+    /// El vídeo elegido y cómo se ha preparado: puede haber que repetirlo para otra cuenta.
+    video: RefCell<Option<(PathBuf, Formato)>>,
     vista: RefCell<Image>,
     /// Solo texto: lo escrito y el fondo.
     texto: RefCell<Option<(String, usize)>>,
@@ -74,6 +90,7 @@ impl Publicar {
         self.turno.set(self.turno.get() + 1);
         self.preparando.set(false);
         self.fichero.borrow_mut().take();
+        self.video.borrow_mut().take();
         self.texto.borrow_mut().take();
         self.espera_texto.stop();
         *self.vista.borrow_mut() = Image::default();
@@ -120,6 +137,11 @@ impl Publicar {
                     self.avisar(p.reason.as_deref().unwrap_or("Ahora no se puede publicar en esta cuenta."), true);
                 }
                 *self.permiso.borrow_mut() = Some(p);
+                let formato = Formato::de(self.permiso.borrow().as_ref());
+                let otro = self.video.borrow().clone().filter(|(_, f)| *f != formato);
+                if let Some((ruta, _)) = otro.filter(|_| !self.publicando.get()) {
+                    return self.preparar(w, ruta);
+                }
             }
             Err(e) => self.avisar(&format!("No se sabe si se puede publicar: {e}"), true),
         }
@@ -144,8 +166,10 @@ impl Publicar {
         self.avisar(if video { "Preparando el vídeo… Puede tardar un poco." } else { "Preparando la foto…" }, false);
         self.pintar(w);
         let turno = self.turno.get();
+        let formato = Formato::de(self.permiso.borrow().as_ref());
+        *self.video.borrow_mut() = video.then(|| (ruta.clone(), formato));
         let lanzado = std::thread::Builder::new().name("zumby-publicar".into()).spawn(move || {
-            let resultado = if video { preparar_video(&ruta, turno) } else { preparar_foto(&ruta, turno) };
+            let resultado = if video { preparar_video(&ruta, turno, formato) } else { preparar_foto(&ruta, turno) };
             let _ = slint::invoke_from_event_loop(move || {
                 historias::con_publicar(|_, p, w| p.preparado(w, turno, resultado));
             });
@@ -221,6 +245,13 @@ impl Publicar {
         self.avisar_permiso();
         match resultado {
             Ok((listo, vista)) => {
+                let maximo = Formato::de(self.permiso.borrow().as_ref()).segundos;
+                if listo.ms + 100 >= maximo * 1000 && !self.aviso.borrow().1 {
+                    self.avisar(
+                        &format!("Los vídeos son de {maximo} segundos como máximo: solo va el principio."),
+                        false,
+                    );
+                }
                 *self.vista.borrow_mut() = Image::from_rgba8(vista);
                 *self.fichero.borrow_mut() = Some(listo);
             }
@@ -232,13 +263,18 @@ impl Publicar {
     pub fn publicar(&self, app: &App, w: &VentanaEstados, pie: &str, quien: i32) {
         let (Some(cuenta), fichero) = (self.cuenta_elegida(), self.fichero.borrow()) else { return };
         let Some(f) = fichero.as_ref().filter(|_| self.se_puede()) else { return };
+        let texto = self.texto.borrow().as_ref().map(|(t, f)| StoryText {
+            text: t.trim().to_string(),
+            colors: estado_texto::FONDOS[f % estado_texto::FONDOS.len()],
+        });
         let nueva = PostStoryParams {
             path: f.ruta.display().to_string(),
             video: f.video,
             duration_ms: f.ms,
             // Sin formato: Telegram solo lo admite con Premium.
             // En los de solo texto, lo escrito ya está en la imagen.
-            caption: FormattedText::plain(if self.texto.borrow().is_some() { "" } else { pie.trim() }),
+            caption: FormattedText::plain(if texto.is_some() { "" } else { pie.trim() }),
+            text: texto,
             audience: match quien {
                 0 => StoryAudience::Everyone,
                 2 => StoryAudience::CloseFriends,
@@ -297,6 +333,7 @@ impl Publicar {
             cuentas: ModelRc::new(VecModel::from(nombres)),
             cuenta: self.cuenta.get() as i32,
             maximo: maximo as i32,
+            audiencia: self.permiso.borrow().as_ref().and_then(|p| p.audience.clone()).unwrap_or_default().into(),
         });
     }
 }
@@ -341,7 +378,7 @@ fn componer(foto: &DynamicImage, (ancho, alto): (u32, u32)) -> RgbImage {
     lienzo
 }
 
-fn preparar_video(ruta: &Path, turno: u64) -> Result<Preparado, String> {
+fn preparar_video(ruta: &Path, turno: u64, formato: Formato) -> Result<Preparado, String> {
     // TODO(i18n): con Fluent (§9).
     let ffmpeg = webm::ffmpeg().ok_or("Para publicar vídeos hace falta tener ffmpeg instalado.")?;
     let mut listo = Listo { ruta: destino(turno, "mp4"), video: true, ms: 0 };
@@ -352,13 +389,29 @@ fn preparar_video(ruta: &Path, turno: u64) -> Result<Preparado, String> {
          [b]scale={an}:{al}:force_original_aspect_ratio=decrease[v];\
          [f][v]overlay=(W-w)/2:(H-h)/2,fps=30,setsar=1,format=yuv420p"
     );
+    let codec: &[&str] = if formato.h264 {
+        &["-c:v", "libx264", "-preset", "fast", "-crf", "23", "-g", "60", "-tag:v", "avc1"]
+    } else {
+        // Un fotograma clave por segundo, como lo pide Telegram.
+        &[
+            "-c:v",
+            "libx265",
+            "-preset",
+            "fast",
+            "-crf",
+            "26",
+            "-x265-params",
+            "log-level=error:keyint=30:min-keyint=30",
+            "-tag:v",
+            "hvc1",
+        ]
+    };
     let salida = Command::new(ffmpeg)
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(ruta)
-        .args(["-t", &SEGUNDOS_MAXIMO.to_string(), "-map", "0:v:0", "-map", "0:a:0?", "-vf", &filtro])
-        // H.265 con un fotograma clave por segundo, como lo pide Telegram.
-        .args(["-c:v", "libx265", "-preset", "fast", "-crf", "26", "-maxrate", "3500k", "-bufsize", "7000k"])
-        .args(["-x265-params", "log-level=error:keyint=30:min-keyint=30", "-tag:v", "hvc1"])
+        .args(["-t", &formato.segundos.to_string(), "-map", "0:v:0", "-map", "0:a:0?", "-vf", &filtro])
+        .args(codec)
+        .args(["-maxrate", "3500k", "-bufsize", "7000k"])
         .args(["-c:a", "aac", "-b:a", "128k", "-ac", "2", "-movflags", "+faststart"])
         .args(["-progress", "pipe:1", "-y"])
         .arg(&listo.ruta)
@@ -410,7 +463,7 @@ mod tests {
         assert_eq!(duracion_ms("out_time_us=N/A\nprogress=end"), None);
     }
 
-    /// Con ffmpeg: un vídeo apaisado con sonido queda vertical, en H.265 y con su duración.
+    /// Con ffmpeg: un vídeo apaisado con sonido queda vertical, en el formato pedido y sin pasarse.
     #[test]
     fn el_video_queda_vertical() {
         let Some(ffmpeg) = webm::ffmpeg() else { return eprintln!("sin ffmpeg: no se prueba") };
@@ -421,8 +474,13 @@ mod tests {
             .arg(&origen)
             .status();
         assert!(hecho.unwrap().success());
-        let (listo, _) = preparar_video(&origen, 999_999).unwrap();
+        let corto = preparar_video(&origen, 999_998, Formato { h264: true, segundos: 1 }).unwrap().0;
+        assert!((950..=1100).contains(&corto.ms), "{}", corto.ms);
+        let lleva = |l: &Listo, marca: &[u8]| std::fs::read(&l.ruta).unwrap().windows(4).any(|v| v == marca);
+        assert!(lleva(&corto, b"avc1") && !lleva(&corto, b"hvc1"));
+        let (listo, _) = preparar_video(&origen, 999_999, Formato::de(None)).unwrap();
         assert!(listo.video && (1400..=1700).contains(&listo.ms), "{}", listo.ms);
+        assert!(lleva(&listo, b"hvc1"));
         #[cfg(target_os = "macos")]
         {
             let d = fotograma::datos_video(&listo.ruta).unwrap();

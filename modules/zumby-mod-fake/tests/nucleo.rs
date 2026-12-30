@@ -774,6 +774,7 @@ fn estados() {
         duration_ms: 0,
         caption: FormattedText::plain("De paseo"),
         audience: StoryAudience::CloseFriends,
+        text: None,
     };
     nucleo.publicar_historia("fake-1", nueva);
     // La respuesta y el evento pueden llegar en cualquier orden.

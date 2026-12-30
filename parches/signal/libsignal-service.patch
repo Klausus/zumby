@@ -37,10 +37,97 @@ index f9aa26a..e501682 100644
  
          let session_record = self
 diff --git a/src/sender.rs b/src/sender.rs
-index 11e590d..31ef17e 100644
+index 11e590d..3e9bbac 100644
 --- a/src/sender.rs
 +++ b/src/sender.rs
-@@ -686,6 +686,7 @@ where
+@@ -590,6 +590,55 @@ where
+         fields(unidentified_access = unidentified_access.is_some(), recipient = recipient.service_id_string()),
+     )]
+     async fn try_send_message(
++        &mut self,
++        recipient: ServiceId,
++        unidentified_access: Option<&UnidentifiedAccess>,
++        content_body: &ContentBody,
++        timestamp: u64,
++        include_pni_signature: bool,
++        online: bool,
++    ) -> SendMessageResult {
++        self.try_send(
++            recipient,
++            unidentified_access,
++            content_body,
++            timestamp,
++            include_pni_signature,
++            online,
++            false,
++        )
++        .await
++    }
++
++    /// Send a story, or the deletion of one, to a single recipient, sealed
++    /// with `certificate`. Nothing is synced to our other devices.
++    #[tracing::instrument(skip_all)]
++    pub async fn send_story(
++        &mut self,
++        recipient: &Aci,
++        certificate: &SenderCertificate,
++        message: impl Into<ContentBody>,
++        timestamp: u64,
++    ) -> SendMessageResult {
++        let access = UnidentifiedAccess {
++            // Not used: stories need no access key.
++            key: Vec::new(),
++            certificate: certificate.clone(),
++        };
++        self.try_send(
++            (*recipient).into(),
++            Some(&access),
++            &message.into(),
++            timestamp,
++            false,
++            false,
++            true,
++        )
++        .await
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    async fn try_send(
+         &mut self,
+         recipient: ServiceId,
+         mut unidentified_access: Option<&UnidentifiedAccess>,
+@@ -597,6 +646,7 @@ where
+         timestamp: u64,
+         include_pni_signature: bool,
+         online: bool,
++        story: bool,
+     ) -> SendMessageResult {
+         trace!("trying to send a message");
+ 
+@@ -652,6 +702,11 @@ where
+             let send = if recipient == self.local_aci {
+                 tracing::debug!("sending sync");
+                 self.identified_ws.send_sync_messages(messages).await
++            } else if story {
++                tracing::debug!("sending story");
++                let urgent =
++                    !matches!(content_body, ContentBody::StoryMessage(_));
++                self.unidentified_ws.send_story(messages, urgent).await
+             } else if let Some(unidentified) = &unidentified_access {
+                 tracing::debug!("sending via unidentified");
+                 self.unidentified_ws
+@@ -673,8 +728,9 @@ where
+                         needs_sync,
+                     });
+                 },
++                // A story is never sent any other way.
+                 Err(ServiceError::Unauthorized)
+-                    if unidentified_access.is_some() =>
++                    if unidentified_access.is_some() && !story =>
+                 {
+                     tracing::trace!("unauthorized error using unidentified; retry over identified");
+                     unidentified_access = None;
+@@ -686,6 +742,7 @@ where
                              "dropping session with device {}",
                              extra_device_id
                          );
@@ -48,7 +135,7 @@ index 11e590d..31ef17e 100644
                          self.protocol_store
                              .delete_service_addr_device_session(
                                  &recipient
-@@ -706,6 +707,7 @@ where
+@@ -706,6 +763,7 @@ where
                              .get_pre_key(&recipient, *missing_device_id)
                              .await?;
  
@@ -56,7 +143,7 @@ index 11e590d..31ef17e 100644
                          process_prekey_bundle(
                              &remote_address,
                              &self
-@@ -734,6 +736,7 @@ where
+@@ -734,6 +792,7 @@ where
                              "dropping session with device {}",
                              extra_device_id
                          );
@@ -64,7 +151,7 @@ index 11e590d..31ef17e 100644
                          self.protocol_store
                              .delete_service_addr_device_session(
                                  &recipient
-@@ -995,6 +998,7 @@ where
+@@ -995,6 +1054,7 @@ where
                          // the NotFound error is an indicator of session corruption.
                          // Try to delete this session, if it gets succesfully deleted, retry.  Otherwise, fail.
                          tracing::warn!("Potential session corruption for {}, deleting session", addr);
@@ -72,7 +159,7 @@ index 11e590d..31ef17e 100644
                          match self.protocol_store.delete_session(&addr).await {
                              Ok(()) => continue,
                              Err(error) => {
-@@ -1100,6 +1104,7 @@ where
+@@ -1100,6 +1160,7 @@ where
                  )
                  .await?;
  
@@ -80,3 +167,62 @@ index 11e590d..31ef17e 100644
                  process_prekey_bundle(
                      &pre_key_address,
                      &self
+diff --git a/src/websocket/sender.rs b/src/websocket/sender.rs
+index b7fe082..e1a5934 100644
+--- a/src/websocket/sender.rs
++++ b/src/websocket/sender.rs
+@@ -8,7 +8,8 @@ use libsignal_net_grpc::proto::chat::messages::{
+     send_sealed_sender_message_request, ChallengeRequired,
+     IndividualRecipientMessageBundle, MismatchedDevices,
+     SendAuthenticatedSenderMessageRequest, SendMessageType,
+-    SendSealedSenderMessageRequest, SendSyncMessageRequest,
++    SendSealedSenderMessageRequest, SendStoryMessageRequest,
++    SendSyncMessageRequest,
+ };
+ 
+ use crate::{
+@@ -61,8 +62,6 @@ impl<C: WebSocketType> SignalWebSocket<C> {
+         messages: OutgoingPushMessages,
+         access: &UnidentifiedAccess,
+     ) -> Result<SendMessageResponse, ServiceError> {
+-        use send_message_response::Response;
+-
+         let (destination, ephemeral, messages) = messages.into_parts()?;
+         let response =
+             MessagesAnonymousClient::new(self.grpc.unauthenticated())
+@@ -81,7 +80,34 @@ impl<C: WebSocketType> SignalWebSocket<C> {
+                 )
+                 .await?
+                 .into_inner();
+-        match response.response {
++        Self::sealed_sender_response(response.response)
++    }
++
++    /// Sends a story, or the deletion of one: the server checks no access key.
++    pub async fn send_story(
++        &mut self,
++        messages: OutgoingPushMessages,
++        urgent: bool,
++    ) -> Result<SendMessageResponse, ServiceError> {
++        let (destination, _ephemeral, messages) = messages.into_parts()?;
++        let response =
++            MessagesAnonymousClient::new(self.grpc.unauthenticated())
++                .send_story(SendStoryMessageRequest {
++                    destination: Some(destination.into()),
++                    urgent,
++                    messages: Some(messages),
++                })
++                .await?
++                .into_inner();
++        Self::sealed_sender_response(response.response)
++    }
++
++    fn sealed_sender_response(
++        response: Option<send_message_response::Response>,
++    ) -> Result<SendMessageResponse, ServiceError> {
++        use send_message_response::Response;
++
++        match response {
+             Some(Response::Success(())) => {
+                 Ok(SendMessageResponse { needs_sync: false })
+             },

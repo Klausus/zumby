@@ -1379,6 +1379,15 @@ pub struct StoryPermission {
     /// Cuántas letras puede tener el pie, si el servicio tiene un máximo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caption_max: Option<u32>,
+    /// Quién lo verá, para enseñarlo, si no se elige al publicar (Signal: lo que hay en el móvil).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience: Option<String>,
+    /// Los vídeos, en H.264 (si no, en H.265).
+    #[serde(default)]
+    pub h264: bool,
+    /// Segundos que puede durar un vídeo; sin él, 60.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_max: Option<u32>,
 }
 
 /// Quién puede ver un estado tuyo.
@@ -1391,8 +1400,16 @@ pub enum StoryAudience {
     CloseFriends,
 }
 
-/// Parámetros de `post_story`: una foto (JPEG de 1080 × 1920) o un vídeo (MP4 H.265 de 720 × 1280,
-/// de 60 s como mucho), ya preparados.
+/// Un estado de solo texto: letras blancas sobre un degradado de arriba a la izquierda a abajo a la
+/// derecha (0xRRGGBB).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoryText {
+    pub text: String,
+    pub colors: (u32, u32),
+}
+
+/// Parámetros de `post_story`: una foto (JPEG de 1080 × 1920) o un vídeo (MP4 de 720 × 1280, como
+/// lo pide `StoryPermission`), ya preparados.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PostStoryParams {
     pub path: String,
@@ -1405,6 +1422,9 @@ pub struct PostStoryParams {
     pub caption: FormattedText,
     #[serde(default)]
     pub audience: StoryAudience,
+    /// Es de solo texto: la foto es un dibujo, para los servicios que no los tienen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<StoryText>,
 }
 
 /// Parámetros de `story_viewers`.

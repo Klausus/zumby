@@ -22,6 +22,8 @@ export struct EstadoNuevo {
     fondo: int,
     // Letras que caben (0: sin máximo).
     maximo: int,
+    // Quién lo verá, si no se elige aquí.
+    audiencia: string,
 }
 
 // Botón redondeado sobre fondo oscuro.
@@ -300,7 +302,20 @@ export component PanelPublicar inherits Rectangle {
                 font-size: 11px;
             }
 
-            VerticalLayout {
+            if root.nuevo.audiencia != "": Text {
+                text: root.nuevo.audiencia;
+                color: #ffffff;
+                font-size: 12px;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            if root.nuevo.audiencia != "": Text {
+                text: "Se elige en el móvil, en los ajustes de historias.";
+                color: #b8c4d2;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            if root.nuevo.audiencia == "": VerticalLayout {
                 spacing: 2px;
                 Quien {
                     titulo: "Mis contactos";

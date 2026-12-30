@@ -482,6 +482,135 @@ async fn estados() {
     assert_eq!(p.m.lista_estados().await.unwrap().len(), 2);
 }
 
+/// A quién le llegan los estados, según lo que hay en el móvil.
+#[test]
+fn quien_ve_los_estados() {
+    use historias::publico;
+    use presage::manager::StoryRecords;
+    use presage::proto::{AccountRecord, ContactRecord, StoryDistributionListRecord};
+    let contacto = |n: u128| ContactRecord {
+        aci_binary: Uuid::from_u128(n).as_bytes().to_vec(),
+        whitelisted: true,
+        ..Default::default()
+    };
+    let lista = |es_exclusion: bool, quienes: &[u128]| StoryDistributionListRecord {
+        identifier: vec![0; 16],
+        is_block_list: es_exclusion,
+        recipient_service_ids: quienes.iter().map(|n| Uuid::from_u128(*n).to_string()).collect(),
+        ..Default::default()
+    };
+    let registros = |lista: StoryDistributionListRecord| StoryRecords {
+        account: Some(AccountRecord { has_set_my_stories_privacy: true, ..Default::default() }),
+        lists: vec![StoryDistributionListRecord { identifier: vec![9; 16], ..lista.clone() }, lista],
+        contacts: vec![
+            contacto(YO),
+            contacto(ANA),
+            // Guardado en la agenda, con el id como texto.
+            ContactRecord {
+                aci: Uuid::from_u128(MARC).to_string(),
+                system_given_name: "Marc".into(),
+                ..Default::default()
+            },
+            ContactRecord { blocked: true, ..contacto(4) },
+            ContactRecord { hidden: true, ..contacto(5) },
+            ContactRecord { unregistered_at_timestamp: 1, ..contacto(6) },
+            // Solo se conoce de un grupo.
+            ContactRecord { whitelisted: false, ..contacto(7) },
+        ],
+    };
+    let yo = Uuid::from_u128(YO).into();
+    let ven = |r: &StoryRecords| {
+        publico(r, &yo).map(|p| (p.para.iter().map(|a| Uuid::from(*a).as_u128()).collect::<Vec<_>>(), p.texto))
+    };
+    let todos = "Todos tus contactos de Signal (2)";
+    assert_eq!(ven(&registros(lista(true, &[]))), Ok((vec![ANA, MARC], todos.into())));
+    assert_eq!(ven(&registros(lista(true, &[ANA]))), Ok((vec![MARC], "Tus contactos de Signal, menos 1 (1)".into())));
+    // Un bloqueado no lo ve aunque esté elegido.
+    assert_eq!(ven(&registros(lista(false, &[ANA, 4]))), Ok((vec![ANA], "Solo 1 persona".into())));
+    assert_eq!(ven(&registros(lista(false, &[ANA, 7]))), Ok((vec![ANA, 7], "Solo 2 personas".into())));
+
+    // Ante la duda, a nadie.
+    assert!(ven(&registros(lista(false, &[]))).is_err());
+    assert!(ven(&StoryRecords { lists: Vec::new(), ..registros(lista(true, &[])) }).is_err());
+    assert!(ven(&StoryRecords { account: None, ..registros(lista(true, &[])) }).is_err());
+    let rara = StoryDistributionListRecord { recipient_service_ids: vec!["¿?".into()], ..lista(true, &[]) };
+    assert!(ven(&registros(rara)).is_err());
+    for cuenta in [
+        AccountRecord::default(),
+        AccountRecord { has_set_my_stories_privacy: true, stories_disabled: true, ..Default::default() },
+    ] {
+        assert!(ven(&StoryRecords { account: Some(cuenta), ..registros(lista(true, &[])) }).is_err());
+    }
+}
+
+/// Los míos: a quién le han llegado, quién los ha visto y eliminarlos en el móvil.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn mis_estados() {
+    use presage::proto::sync_message::sent::StoryMessageRecipient;
+    use presage::proto::{StoryMessage, TextAttachment, story_message};
+    let p = Prueba::nueva("mis-estados").await;
+    let ts = ahora_ms() - 1000;
+    let para = |quienes: &[u128], listas: &[&str]| -> Vec<StoryMessageRecipient> {
+        let de = |n: &u128| StoryMessageRecipient {
+            destination_service_id: Some(Uuid::from_u128(*n).to_string()),
+            distribution_list_ids: listas.iter().map(|l| l.to_string()).collect(),
+            ..Default::default()
+        };
+        quienes.iter().map(de).collect()
+    };
+    let enviado = async |s: sync_message::Sent| {
+        let s = sync_message::Sent { timestamp: Some(ts), ..s };
+        let content = Some(sync_message::Content::Sent(s));
+        p.entrega(sincronizado(ts, SyncMessage { content, ..Default::default() })).await;
+    };
+    let mi_historia = Uuid::nil().to_string();
+    let texto = TextAttachment { text: Some("hola".into()), ..Default::default() };
+    let estado =
+        StoryMessage { attachment: Some(story_message::Attachment::TextAttachment(texto)), ..Default::default() };
+    enviado(sync_message::Sent {
+        story_message: Some(estado),
+        story_message_recipients: para(&[ANA, MARC], &[&mi_historia]),
+        ..Default::default()
+    })
+    .await;
+    let eventos = p.eventos();
+    let id = eventos[0].1["stories"][0]["id"].as_str().unwrap().to_string();
+    let entero = async || {
+        p.m.estado_entero(zumby_protocol::StoryRef { chat_id: String::new(), story_id: id.clone() }).await.unwrap()
+    };
+    assert_eq!((entero().await.views, entero().await.can_reply), (Some(0), false));
+
+    // Ana lo ve (dos veces) y reacciona. Quien no lo ha recibido no cuenta.
+    let visto = |n| {
+        let r = ReceiptMessage { r#type: Some(receipt_message::Type::Viewed as i32), timestamp: vec![ts] };
+        sobre(n, YO, ts + 5, r)
+    };
+    for n in [ANA, ANA, 8] {
+        p.entrega(visto(n)).await;
+    }
+    let contexto = data_message::StoryContext { sent_timestamp: Some(ts), ..Default::default() };
+    let r = DataMessage { story_context: Some(contexto), ..reaccion(YO, ts, "🔥", false) };
+    p.llega(&Thread::Contact(quien(ANA)), sobre(ANA, YO, ts + 6, r)).await;
+    assert_eq!(entero().await.views, Some(1));
+    let de = zumby_protocol::StoryViewersParams { story_id: id.clone(), offset: String::new() };
+    let vistos = p.m.espectadores(de).await.unwrap();
+    assert_eq!((vistos.total, vistos.viewers[0].name.as_str()), (1, "Ana"));
+    assert_eq!(vistos.viewers[0].reaction.as_deref(), Some("🔥"));
+    p.eventos();
+
+    // En el móvil deja de llegarle a Marc, y después se elimina.
+    let quitar = |story_message_recipients| sync_message::Sent {
+        is_recipient_update: Some(true),
+        story_message_recipients,
+        ..Default::default()
+    };
+    enviado(quitar([para(&[ANA], &[&mi_historia]), para(&[MARC], &[])].concat())).await;
+    assert_eq!(p.m.datos(|d| d.publicados[&ts].para.clone()), [Uuid::from_u128(ANA)]);
+    enviado(quitar(para(&[ANA], &[]))).await;
+    assert!(p.m.datos(|d| d.publicados.is_empty()));
+    assert_eq!(p.eventos()[0].1["stories"], json!([]));
+}
+
 /// Un mensaje mío en el grupo, enviado desde el móvil.
 fn desde_el_grupo(autor: u128, ts: u64) -> Content {
     let enviado = sync_message::Sent { timestamp: Some(ts), message: Some(en_grupo(ts, "mío")), ..Default::default() };

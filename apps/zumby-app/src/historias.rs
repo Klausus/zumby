@@ -722,8 +722,12 @@ impl Visor {
         w.set_puede_responder(h.can_reply);
         self.pintar_reacciones(&h);
         // TODO(i18n): con Fluent (§9).
-        let n = h.views.unwrap_or(0);
-        w.set_visualizaciones(if n == 1 { "1 visualización".into() } else { format!("{n} visualizaciones").into() });
+        w.set_visualizaciones(match h.views {
+            // El servicio no lo dice (en Signal, con las confirmaciones desactivadas).
+            None if !h.can_see_viewers => "Visualizaciones: no se sabe".into(),
+            Some(1) => "1 visualización".into(),
+            n => format!("{} visualizaciones", n.unwrap_or(0)).into(),
+        });
         w.set_puede_ver_quien(h.can_see_viewers);
         match &h.content {
             StoryContent::Text { text, background } => {
@@ -980,6 +984,9 @@ pub fn probar(que: &str) {
             publicar(app);
             con_publicar(|_, p, w| p.preparar(w, ruta.into()));
         });
+    }
+    if let Some(i) = que.strip_prefix("cuenta=").and_then(|i| i.parse().ok()) {
+        return con_publicar(|app, p, w| p.cambiar_cuenta(app, w, i));
     }
     if let Some(texto) = que.strip_prefix("texto=") {
         return con(|app, v| {

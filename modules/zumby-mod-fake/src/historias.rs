@@ -98,8 +98,17 @@ pub fn reaccionar(chat: &str, id: &str, emoji: Option<&str>) {
     }
 }
 
+/// Con `ZUMBY_FAKE_ESTADOS_COMO_SIGNAL=1`, quién los ve lo decide el móvil y los vídeos son cortos.
 pub fn permiso() -> StoryPermission {
-    StoryPermission { allowed: true, reason: None, caption_max: Some(200) }
+    let como_signal = std::env::var_os("ZUMBY_FAKE_ESTADOS_COMO_SIGNAL").is_some();
+    StoryPermission {
+        allowed: true,
+        reason: None,
+        caption_max: Some(200),
+        audience: como_signal.then(|| "Tus contactos de Signal, menos 3 (24)".into()),
+        h264: como_signal,
+        video_max: como_signal.then_some(30),
+    }
 }
 
 pub fn publicar(p: PostStoryParams) {

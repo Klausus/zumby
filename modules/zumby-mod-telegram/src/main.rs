@@ -1439,7 +1439,7 @@ async fn permiso_historia(m: &Arc<Modulo>) -> Result<StoryPermission, RpcError> 
         Ok(enums::OptionValue::Integer(n)) => n.value.try_into().ok(),
         _ => None,
     };
-    Ok(StoryPermission { allowed: reason.is_none(), reason, caption_max })
+    Ok(StoryPermission { allowed: reason.is_none(), reason, caption_max, ..Default::default() })
 }
 
 /// Publica un estado de 24 horas y espera a que Telegram lo tenga.

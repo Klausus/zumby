@@ -60,8 +60,8 @@ use zumby_protocol::{
     GetChatInfoParams, GetHistoryParams, HelloParams, HelloResult, LoggedInEvent, LoginParams, MarkReadParams,
     MediaKind, Message, MessageActions, MessageContent, MessageDeletedEvent, MessageEditedEvent, MessageRef,
     MessageStatus, Notification, PROTOCOL_VERSION, PollAnonymity, PollLimits, QrCodeEvent, ReceiptEvent, Response,
-    RpcError, SendContactParams, SendMediaParams, SendPollParams, SendTextParams, StoryPermission, TypingEvent,
-    VoteParams, events, methods,
+    RpcError, SendContactParams, SendMediaParams, SendPollParams, SendTextParams, TypingEvent, VoteParams, events,
+    methods,
 };
 
 type Cuenta = Manager<SqliteStore, Registered>;
@@ -218,6 +218,12 @@ async fn escuchar(m: Rc<Modulo>) {
     if let Some(a) = almacen {
         let _ = tokio::time::timeout(Duration::from_secs(3), a.close()).await;
     }
+}
+
+/// La marca de tiempo del siguiente envío (`Modulo::envio`).
+fn siguiente(ultima: &mut u64) -> u64 {
+    *ultima = ahora_ms().max(*ultima + 1);
+    *ultima
 }
 
 fn ahora_ms() -> u64 {
@@ -399,13 +405,18 @@ async fn atender(m: &Rc<Modulo>, metodo: &str, params: Value) -> Result<Value, R
             Ok(Value::Null)
         }
         methods::REPLY_STORY => Ok(json!(m.responder_estado(parametros(params)?).await?)),
+        methods::CAN_POST_STORY => Ok(json!(m.permiso_estado().await?)),
+        methods::POST_STORY => {
+            m.publicar_estado(parametros(params)?).await?;
+            Ok(Value::Null)
+        }
+        methods::DELETE_STORY => {
+            m.eliminar_estado(parametros(params)?).await?;
+            Ok(Value::Null)
+        }
+        methods::STORY_VIEWERS => Ok(json!(m.espectadores(parametros(params)?).await?)),
         // TODO(i18n): con Fluent (§9).
-        methods::CAN_POST_STORY => Ok(json!(StoryPermission {
-            reason: Some("Los estados de Signal, de momento, se publican desde el móvil.".into()),
-            ..Default::default()
-        })),
         methods::HIDE_STORIES => Err(error("los estados de alguien se ocultan desde el móvil")),
-        methods::DELETE_STORY => Err(error("tus estados se eliminan desde el móvil")),
         methods::SET_CHAT_OPEN => Ok(Value::Null),
         otro => Err(RpcError::method_not_found(otro)),
     }
@@ -1192,8 +1203,7 @@ impl Modulo {
     ) -> Result<Content, RpcError> {
         let mut cuenta = self.cuenta()?;
         let mut ultima = self.envio.lock().await;
-        let ts = ahora_ms().max(*ultima + 1);
-        *ultima = ts;
+        let ts = siguiente(&mut ultima);
         let cuerpo = cuerpo(ts).into();
         match hilo {
             Thread::Contact(quien) => Box::pin(cuenta.send_message(*quien, cuerpo, ts)).await,
@@ -1695,13 +1705,10 @@ impl Modulo {
             ContentBody::StoryMessage(_) => return self.repasar_estados().await,
             ContentBody::SynchronizeMessage(s) => {
                 self.sincronizacion(s).await?;
-                if let Some(sync_message::Content::Sent(sync_message::Sent {
-                    story_message: Some(estado),
-                    timestamp: Some(ts),
-                    ..
-                })) = &s.content
+                if let Some(sync_message::Content::Sent(enviado)) = &s.content
+                    && (enviado.story_message.is_some() || !enviado.story_message_recipients.is_empty())
                 {
-                    return self.publicado(*ts, estado).await;
+                    return self.publicado_en_otro(enviado).await;
                 }
                 if !s.viewed.is_empty() {
                     return self.repasar_estados().await;
@@ -1781,6 +1788,9 @@ impl Modulo {
         };
         if c.metadata.sender == *yo {
             return Ok(());
+        }
+        if r.r#type() == receipt_message::Type::Viewed {
+            self.estados_vistos(c.metadata.sender.raw_uuid(), &r.timestamp);
         }
         let almacen = self.almacen()?;
         for ts in &r.timestamp {

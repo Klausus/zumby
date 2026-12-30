@@ -1,18 +1,19 @@
 diff --git a/presage/src/manager/mod.rs b/presage/src/manager/mod.rs
-index cad4d4b..29a705d 100644
+index cad4d4b..c9f1449 100644
 --- a/presage/src/manager/mod.rs
 +++ b/presage/src/manager/mod.rs
-@@ -11,7 +11,7 @@ use std::fmt;
+@@ -11,7 +11,8 @@ use std::fmt;
  pub use self::confirmation::Confirmation;
  pub use self::linking::Linking;
  pub use self::registered::{
 -    Registered, RegistrationData, RegistrationType, LONG_TEXT_CONTENT_TYPE,
-+    Registered, RegistrationData, RegistrationType, TransferArchive, LONG_TEXT_CONTENT_TYPE,
++    Registered, RegistrationData, RegistrationType, StoryRecords, StorySent, TransferArchive,
++    LONG_TEXT_CONTENT_TYPE,
  };
  pub use self::registration::{Registration, RegistrationOptions};
  
 diff --git a/presage/src/manager/registered.rs b/presage/src/manager/registered.rs
-index 26c4cc8..7846098 100644
+index 26c4cc8..19fb9b1 100644
 --- a/presage/src/manager/registered.rs
 +++ b/presage/src/manager/registered.rs
 @@ -14,7 +14,7 @@ use libsignal_service::provisioning::ProvisioningSecrets;
@@ -24,7 +25,18 @@ index 26c4cc8..7846098 100644
      content::{Content, ContentBody, Metadata},
      encrypt_device_name,
      groups_v2::{decrypt_group, GroupsManager, InMemoryCredentialsCache},
-@@ -35,7 +35,7 @@ use libsignal_service::{
+@@ -27,15 +27,16 @@ use libsignal_service::{
+         sync_message::{
+             self, sticker_pack_operation, Content as SyncContent, StickerPackOperation,
+         },
+-        AttachmentPointer, CallMessage, ContactRecord, DataMessage, EditMessage, GroupContextV2,
+-        NullMessage, ReceiptMessage, StoryMessage, SyncMessage, Verified,
++        AccountRecord, AttachmentPointer, CallMessage, ContactRecord, DataMessage, EditMessage,
++        GroupContextV2, NullMessage, ReceiptMessage, StoryDistributionListRecord, StoryMessage,
++        SyncMessage, Verified,
+     },
+     protocol::{
+         Aci, DeviceId, IdentityKey, IdentityKeyStore, SenderCertificate, ServiceId, ServiceIdKind,
          Username,
      },
      provisioning::ProvisioningError,
@@ -33,7 +45,7 @@ index 26c4cc8..7846098 100644
      sender::{AttachmentSpec, AttachmentUploadError},
      sticker_cipher::derive_key,
      unidentified_access::UnidentifiedAccess,
-@@ -53,9 +53,7 @@ use libsignal_service::{
+@@ -53,9 +54,7 @@ use libsignal_service::{
      },
      AccountManager, Profile, ServiceIdExt,
  };
@@ -44,7 +56,7 @@ index 26c4cc8..7846098 100644
  use rand::rng;
  use serde::{Deserialize, Serialize};
  use sha2::Digest;
-@@ -100,6 +98,9 @@ pub struct Registered {
+@@ -100,6 +99,9 @@ pub struct Registered {
      pub(crate) settings: Arc<RwLock<Settings>>,
  
      pub(crate) data: Arc<RegistrationData>,
@@ -54,7 +66,7 @@ index 26c4cc8..7846098 100644
  }
  
  impl fmt::Debug for Registered {
-@@ -118,10 +119,19 @@ impl Registered {
+@@ -118,10 +120,19 @@ impl Registered {
              unidentified_sender_certificate: Default::default(),
              link_preview_client: Default::default(),
              settings: Default::default(),
@@ -74,7 +86,7 @@ index 26c4cc8..7846098 100644
      fn servers(&self) -> SignalServers {
          self.data.signal_servers
      }
-@@ -236,6 +246,31 @@ impl<S: Store> Manager<S, Registered> {
+@@ -236,6 +247,31 @@ impl<S: Store> Manager<S, Registered> {
          &self.state.data
      }
  
@@ -106,7 +118,7 @@ index 26c4cc8..7846098 100644
      /// Returns a clone of a cached push service (with credentials).
      ///
      /// If no service is yet cached, it will create and cache one.
-@@ -436,7 +471,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -436,7 +472,7 @@ impl<S: Store> Manager<S, Registered> {
  
      /// Fetches the profile (name, about, status emoji) of the registered user.
      pub async fn retrieve_profile(&mut self) -> Result<Profile, Error<S::Error>> {
@@ -115,7 +127,7 @@ index 26c4cc8..7846098 100644
              .await
      }
  
-@@ -509,7 +544,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -509,7 +545,7 @@ impl<S: Store> Manager<S, Registered> {
          let mut account_manager = AccountManager::new(
              self.identified_push_service(),
              self.identified_websocket(false).await?,
@@ -124,7 +136,7 @@ index 26c4cc8..7846098 100644
          );
  
          account_manager
-@@ -527,7 +562,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -527,7 +563,7 @@ impl<S: Store> Manager<S, Registered> {
          let profile = account_manager.retrieve_profile(aci).await?;
          let _ = self
              .store
@@ -133,7 +145,7 @@ index 26c4cc8..7846098 100644
              .await;
  
          Ok(())
-@@ -683,6 +718,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -683,6 +719,7 @@ impl<S: Store> Manager<S, Registered> {
  
          let store_inner = self.store.clone();
          let registration_data_inner = self.registration_data().clone();
@@ -141,7 +153,7 @@ index 26c4cc8..7846098 100644
  
          // We make a task to update the account attributes and refresh pre keys as needed that will
          // only yield a value if one of the two operations fail (stop signal).
-@@ -690,9 +726,13 @@ impl<S: Store> Manager<S, Registered> {
+@@ -690,9 +727,13 @@ impl<S: Store> Manager<S, Registered> {
          // This is necessary because in this context, we can't do the classic tokio::spawn with a
          // oneshot::channel() or CancellationToken because of !Send constraints in the Store.
          let refresh_registration_task = async move {
@@ -158,7 +170,7 @@ index 26c4cc8..7846098 100644
              {
                  error!(%error, "failed to set account attributes, this is problematic and should never happen!");
              }
-@@ -778,8 +818,13 @@ impl<S: Store> Manager<S, Registered> {
+@@ -778,8 +819,13 @@ impl<S: Store> Manager<S, Registered> {
                                      {
                                          use libsignal_service::content::sync_message::request::Type as RequestType;
  
@@ -174,7 +186,7 @@ index 26c4cc8..7846098 100644
                                                  let contacts = state
                                                      .manager
                                                      .store
-@@ -821,7 +866,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -821,7 +867,7 @@ impl<S: Store> Manager<S, Registered> {
                                                      }
                                                  });
                                              }
@@ -183,7 +195,7 @@ index 26c4cc8..7846098 100644
                                                  let mut message_sender =
                                                      state.message_sender.clone();
                                                  let account_entropy_pool = match state
-@@ -849,7 +894,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -849,7 +895,7 @@ impl<S: Store> Manager<S, Registered> {
                                                      }
                                                  });
                                              }
@@ -192,7 +204,7 @@ index 26c4cc8..7846098 100644
                                                  let blocked = match state
                                                      .manager
                                                      .store
-@@ -881,7 +926,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -881,7 +927,7 @@ impl<S: Store> Manager<S, Registered> {
                                                      }
                                                  });
                                              }
@@ -201,7 +213,7 @@ index 26c4cc8..7846098 100644
                                                  info!(type = ?t, "Got sync request of currently unhandled type")
                                              }
                                          }
-@@ -1284,13 +1329,14 @@ impl<S: Store> Manager<S, Registered> {
+@@ -1284,13 +1330,14 @@ impl<S: Store> Manager<S, Registered> {
          let mut sender = self.new_message_sender().await?;
          let recipient = recipient.into();
  
@@ -217,7 +229,7 @@ index 26c4cc8..7846098 100644
  
          self.restore_thread_timer(&thread, &mut content_body).await;
          self.fetch_link_previews(&mut content_body).await;
-@@ -1301,10 +1347,10 @@ impl<S: Store> Manager<S, Registered> {
+@@ -1301,10 +1348,10 @@ impl<S: Store> Manager<S, Registered> {
              .await?;
  
          // we need to put our profile key in DataMessage
@@ -230,7 +242,7 @@ index 26c4cc8..7846098 100644
              message.required_protocol_version = Some(0);
          }
  
-@@ -1489,7 +1535,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -1489,7 +1536,7 @@ impl<S: Store> Manager<S, Registered> {
              return Err(Error::UnknownGroup);
          };
  
@@ -239,7 +251,7 @@ index 26c4cc8..7846098 100644
              message.group_v2 = Some(GroupContextV2 {
                  master_key: Some(master_key_bytes.to_vec()),
                  revision: Some(group.revision),
-@@ -1515,7 +1561,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -1515,7 +1562,7 @@ impl<S: Store> Manager<S, Registered> {
              ));
          }
  
@@ -248,7 +260,193 @@ index 26c4cc8..7846098 100644
          let results = sender
              .send_message_to_group(recipients, content_body.clone(), timestamp, online_only)
              .await;
-@@ -2053,10 +2099,11 @@ impl<S: Store> Manager<S, Registered> {
+@@ -1914,6 +1961,185 @@ impl<S: Store> Manager<S, Registered> {
+         Ok(true)
+     }
+ 
++    /// What the account says right now about who can see our stories, straight from the storage
++    /// service. Fails if any of it can't be read.
++    pub async fn story_records(&self) -> Result<StoryRecords, Error<S::Error>> {
++        use manifest_record::identifier::Type;
++
++        let master_key = self
++            .store
++            .fetch_master_key()
++            .await?
++            .ok_or(Error::MissingKeyError("master_key".into()))?;
++        let storage_key = StorageServiceKey::from_master_key(&master_key);
++        let storage = StorageService::new(self.identified_push_service(), storage_key).await?;
++        let manifest = storage.manifest().await?;
++        let ids: Vec<Vec<u8>> = manifest
++            .identifiers
++            .iter()
++            .filter(|id| {
++                matches!(
++                    id.r#type(),
++                    Type::Account | Type::Contact | Type::StoryDistributionList
++                )
++            })
++            .map(|id| id.raw.clone())
++            .collect();
++        let mut records = StoryRecords::default();
++        for chunk in ids.chunks(100) {
++            let items = storage
++                .read_items(chunk.to_vec(), Some(&manifest.record_ikm))
++                .await?;
++            for item in items {
++                match item.record {
++                    Some(storage_record::Record::Account(r)) => records.account = Some(r),
++                    Some(storage_record::Record::Contact(r)) => records.contacts.push(r),
++                    Some(storage_record::Record::StoryDistributionList(r)) => records.lists.push(r),
++                    _ => {}
++                }
++            }
++        }
++        Ok(records)
++    }
++
++    /// Sends a story to `recipients`, as part of the distribution list `list`, and tells our other
++    /// devices. Fails only if it reaches nobody.
++    ///
++    /// It isn't saved.
++    pub async fn send_story(
++        &mut self,
++        recipients: &[Aci],
++        list: Uuid,
++        mut story: StoryMessage,
++        timestamp: u64,
++    ) -> Result<StorySent, Error<S::Error>> {
++        story.profile_key = Some(self.state.profile_key().get_bytes().to_vec());
++        let result = self
++            .send_as_story(recipients, story.clone(), timestamp)
++            .await?;
++        let sent = sync_message::Sent {
++            story_message: Some(story.clone()),
++            ..self.story_transcript(&result.reached, Some(list), story.allows_replies(), timestamp)
++        };
++        // It is out: not telling the other devices is no reason to say that it failed.
++        if let Err(error) = self.sync_story(sent).await {
++            error!(%error, "failed to sync a sent story");
++        }
++        Ok(result)
++    }
++
++    /// Deletes for everyone our story sent at `timestamp` to `recipients`. `now` is the timestamp
++    /// of the deletion. While someone can't be told it stays in the store and in our other devices.
++    pub async fn delete_own_story(
++        &mut self,
++        recipients: &[Aci],
++        timestamp: u64,
++        now: u64,
++    ) -> Result<StorySent, Error<S::Error>> {
++        let delete = DataMessage {
++            delete: Some(Delete {
++                target_sent_timestamp: Some(timestamp),
++            }),
++            timestamp: Some(now),
++            required_protocol_version: Some(0),
++            ..Default::default()
++        };
++        let result = self.send_as_story(recipients, delete, now).await?;
++        if !result.failed.is_empty() {
++            return Ok(result);
++        }
++        // In no list any more: our other devices delete it.
++        let sent = sync_message::Sent {
++            is_recipient_update: Some(true),
++            ..self.story_transcript(recipients, None, false, timestamp)
++        };
++        if let Err(error) = self.sync_story(sent).await {
++            error!(%error, "failed to sync the deletion of a story");
++        }
++        let aci = self.state.data.service_ids.aci();
++        self.store.delete_story(&aci, timestamp).await?;
++        Ok(result)
++    }
++
++    async fn send_as_story(
++        &mut self,
++        recipients: &[Aci],
++        content: impl Into<ContentBody>,
++        timestamp: u64,
++    ) -> Result<StorySent, Error<S::Error>> {
++        const ROUNDS: usize = 2;
++
++        let content = content.into();
++        let certificate = self.sender_certificate().await?;
++        let mut sender = self.new_message_sender().await?;
++        let mut result = StorySent {
++            failed: recipients.to_vec(),
++            ..Default::default()
++        };
++        let mut failure = None;
++        for _ in 0..ROUNDS {
++            for recipient in std::mem::take(&mut result.failed) {
++                match sender
++                    .send_story(&recipient, &certificate, content.clone(), timestamp)
++                    .await
++                {
++                    Ok(_) => result.reached.push(recipient),
++                    Err(MessageSenderError::NotFound { .. }) => {
++                        debug!("a recipient of a story no longer exists")
++                    }
++                    Err(error) => {
++                        warn!(%error, "failed to send a story to a recipient");
++                        result.failed.push(recipient);
++                        failure = Some(error);
++                    }
++                }
++            }
++        }
++        match failure {
++            Some(error) if result.reached.is_empty() && !result.failed.is_empty() => {
++                Err(error.into())
++            }
++            _ => Ok(result),
++        }
++    }
++
++    fn story_transcript(
++        &self,
++        recipients: &[Aci],
++        list: Option<Uuid>,
++        allowed_to_reply: bool,
++        timestamp: u64,
++    ) -> sync_message::Sent {
++        let aci = self.state.data.service_ids.aci();
++        sync_message::Sent {
++            destination_service_id: Some(aci.service_id_string()),
++            destination_service_id_binary: Some(aci.service_id_binary()),
++            timestamp: Some(timestamp),
++            story_message_recipients: recipients
++                .iter()
++                .map(|aci| sync_message::sent::StoryMessageRecipient {
++                    destination_service_id: Some(aci.service_id_string()),
++                    destination_service_id_binary: Some(aci.service_id_binary()),
++                    distribution_list_ids: list.iter().map(Uuid::to_string).collect(),
++                    is_allowed_to_reply: Some(allowed_to_reply),
++                })
++                .collect(),
++            ..Default::default()
++        }
++    }
++
++    async fn sync_story(&self, sent: sync_message::Sent) -> Result<(), Error<S::Error>> {
++        let message = SyncMessage {
++            content: Some(SyncContent::Sent(sent)),
++            ..SyncMessage::with_padding(&mut rand::rng())
++        };
++        self.new_message_sender()
++            .await?
++            .send_sync_message(message)
++            .await?;
++        Ok(())
++    }
++
+     /// Records a finished call in the thread with the peer of `event` and tells our other
+     /// devices about it, so their call logs agree. Returns the stored content.
+     pub async fn send_call_event(
+@@ -2053,10 +2279,11 @@ impl<S: Store> Manager<S, Registered> {
  
      /// Returns how this client was registered, either as a primary or secondary device.
      pub fn registration_type(&self) -> RegistrationType {
@@ -263,7 +461,7 @@ index 26c4cc8..7846098 100644
          }
      }
  
-@@ -2071,7 +2118,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -2071,7 +2298,7 @@ impl<S: Store> Manager<S, Registered> {
          let mut account_manager = AccountManager::new(
              self.identified_push_service(),
              self.identified_websocket(false).await?,
@@ -272,7 +470,7 @@ index 26c4cc8..7846098 100644
          );
  
          account_manager
-@@ -2117,7 +2164,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -2117,7 +2344,7 @@ impl<S: Store> Manager<S, Registered> {
          let mut account_manager = AccountManager::new(
              self.identified_push_service(),
              self.identified_websocket(false).await?,
@@ -281,7 +479,7 @@ index 26c4cc8..7846098 100644
          );
  
          Ok(account_manager.linked_devices(&aci_protocol_store).await?)
-@@ -2142,7 +2189,7 @@ impl<S: Store> Manager<S, Registered> {
+@@ -2142,7 +2369,7 @@ impl<S: Store> Manager<S, Registered> {
          let mut account_manager = AccountManager::new(
              self.identified_push_service(),
              self.identified_websocket(false).await?,
@@ -290,7 +488,7 @@ index 26c4cc8..7846098 100644
          );
          account_manager
              .update_device_name(
-@@ -2155,6 +2202,79 @@ impl<S: Store> Manager<S, Registered> {
+@@ -2155,6 +2382,94 @@ impl<S: Store> Manager<S, Registered> {
              .await?;
          Ok(())
      }
@@ -367,10 +565,25 @@ index 26c4cc8..7846098 100644
 +            } => Self::ContinueWithoutUpload,
 +        }
 +    }
++}
++
++/// Who a story, or its deletion, has reached. Those who no longer use Signal are in neither.
++#[derive(Debug, Default, Clone)]
++pub struct StorySent {
++    pub reached: Vec<Aci>,
++    pub failed: Vec<Aci>,
++}
++
++/// See [`Manager::story_records`].
++#[derive(Debug, Default, Clone)]
++pub struct StoryRecords {
++    pub account: Option<AccountRecord>,
++    pub lists: Vec<StoryDistributionListRecord>,
++    pub contacts: Vec<ContactRecord>,
  }
  
  // Signal-Android and Signal-iOS drop messages whose body exceeds this.
-@@ -2715,16 +2835,10 @@ async fn save_message<S: Store>(
+@@ -2715,16 +3030,10 @@ async fn save_message<S: Store>(
                      if deleted_story {
                          debug!(ts, "story deleted");
                          None
@@ -390,7 +603,7 @@ index 26c4cc8..7846098 100644
                      }
                  }
                  DataMessage {
-@@ -2742,44 +2856,8 @@ async fn save_message<S: Store>(
+@@ -2742,44 +3051,8 @@ async fn save_message<S: Store>(
              content: Some(SyncContent::DeleteForMe(ref delete)),
              ..
          }) => {
@@ -437,7 +650,7 @@ index 26c4cc8..7846098 100644
              None
          }
          ContentBody::EditMessage(EditMessage {
-@@ -2966,11 +3044,34 @@ async fn upsert_contact_from_profile<S: Store>(
+@@ -2966,11 +3239,34 @@ async fn upsert_contact_from_profile<S: Store>(
      Ok(())
  }
  
@@ -472,7 +685,7 @@ index 26c4cc8..7846098 100644
      trace!("setting account attributes");
  
      let pni_registration_id = data.pni_registration_id.ok_or(Error::RelinkNecessary)?;
-@@ -2996,14 +3097,7 @@ async fn set_account_attributes<S: Store>(
+@@ -2996,14 +3292,7 @@ async fn set_account_attributes<S: Store>(
              registration_lock: None,
              unidentified_access_key: Some(data.profile_key.derive_access_key().to_vec()),
              unrestricted_unidentified_access: false,
@@ -488,7 +701,7 @@ index 26c4cc8..7846098 100644
              discoverable_by_phone_number: true,
              recovery_password: None,
              video: false,
-@@ -3064,3 +3158,33 @@ async fn register_pre_keys_kind<S: PreKeysStore>(
+@@ -3064,3 +3353,33 @@ async fn register_pre_keys_kind<S: PreKeysStore>(
      trace!("registered pre keys");
      Ok(())
  }
