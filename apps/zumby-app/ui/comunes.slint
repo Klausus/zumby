@@ -27,6 +27,26 @@ export global Estilo {
     out property <brush> degradado-cabecera: @linear-gradient(180deg, #e3eefb 0%, #f7fafe 100%);
 }
 
+// Las fotos de perfil (`fotos.rs`). Se piden al dibujarlas: solo las que se ven.
+export global Fotos {
+    // Cambia cuando llega alguna.
+    in property <int> version;
+    // (clave, lado, radio de las esquinas, versión). Vacía si no hay foto o aún no ha llegado.
+    pure callback imagen(string, float, float, int) -> image;
+}
+
+// La foto de alguien, encima de sus iniciales y del tamaño de lo que la contiene. El recorte de las
+// esquinas va en la propia imagen: el renderizador por software no sabe recortar en redondo.
+export component Foto inherits Image {
+    in property <string> clave;
+    in property <length> radio;
+    out property <bool> hay: self.source.width > 0;
+    width: 100%;
+    height: 100%;
+    image-fit: fill;
+    source: Fotos.imagen(root.clave, self.width / 1px, root.radio / 1px, Fotos.version);
+}
+
 // Logo de Zumby: dos bocadillos (azul y verde).
 export component LogoZumby inherits Rectangle {
     width: 18px;
@@ -244,6 +264,7 @@ export component Avatar inherits Rectangle {
     in property <color> tinta;
     in property <color> estado: #2f9e44;
     in property <length> tamano: 112px;
+    in property <string> foto;
     width: root.tamano;
     height: root.tamano;
     border-radius: root.tamano * 0.11;
@@ -260,6 +281,11 @@ export component Avatar inherits Rectangle {
             color: root.tinta;
             font-size: root.tamano * 0.3;
             font-weight: 600;
+        }
+
+        Foto {
+            clave: root.foto;
+            radio: root.tamano * 0.07;
         }
     }
 }
@@ -303,6 +329,7 @@ export component IconoBot inherits Path {
 // Imagen de un grupo: marco gris y el icono de personas (con `bot`, la de un bot: el robot).
 export component AvatarGrupo inherits Rectangle {
     in property <length> tamano: 88px;
+    in property <string> foto;
     in property <bool> bot;
     width: root.tamano;
     height: root.tamano;
@@ -330,11 +357,16 @@ export component AvatarGrupo inherits Rectangle {
             stroke: #1d4f91;
             stroke-width: 1.6px;
         }
+        Foto {
+            clave: root.foto;
+            radio: root.tamano * 0.1;
+        }
     }
 }
 
 // Participante de un grupo: cuadradito con las iniciales y su nombre.
 export component Participante inherits HorizontalLayout {
+    in property <string> foto;
     in property <string> iniciales;
     in property <string> nombre;
     in property <color> fondo;
@@ -350,6 +382,11 @@ export component Participante inherits HorizontalLayout {
             color: root.tinta;
             font-size: 10px;
             font-weight: 700;
+        }
+
+        Foto {
+            clave: root.foto;
+            radio: 6px;
         }
     }
 

@@ -359,6 +359,7 @@ mod tests {
             read_only: false,
             not_joined: false,
             comments: false,
+            photo: None,
         }
     }
 

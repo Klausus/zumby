@@ -502,6 +502,7 @@ fn resumen(&(id, titulo, tipo, no_leidos, participantes, _): &Chat) -> ChatSumma
         read_only: tipo == ChatKind::Channel || (tipo == ChatKind::Group && !sigue(id)),
         not_joined: false,
         comments: false,
+        photo: crate::fotos::de(id),
     }
 }
 
@@ -558,9 +559,19 @@ pub fn info(chat: &str) -> zumby_protocol::ChatInfo {
     }
     let mut members: Vec<_> = participantes
         .iter()
-        .map(|(id, nombre)| zumby_protocol::ChatMemberInfo { id: (*id).into(), name: (*nombre).into(), is_self: false })
+        .map(|(id, nombre)| zumby_protocol::ChatMemberInfo {
+            id: (*id).into(),
+            name: (*nombre).into(),
+            is_self: false,
+            photo: crate::fotos::de(nombre),
+        })
         .collect();
-    members.push(zumby_protocol::ChatMemberInfo { id: "yo".into(), name: NOMBRE_PROPIO.into(), is_self: true });
+    members.push(zumby_protocol::ChatMemberInfo {
+        id: "yo".into(),
+        name: NOMBRE_PROPIO.into(),
+        is_self: true,
+        photo: None,
+    });
     let total = if chat == "8" { MIEMBROS_SALA } else { members.len() as u32 };
     zumby_protocol::ChatInfo {
         member_count: Some(total),

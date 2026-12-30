@@ -80,6 +80,7 @@ impl Visor {
     fn crear() -> Result<Rc<Self>, slint::PlatformError> {
         let ventana = VentanaVisor::new()?;
         crate::paquetes::vestir(&ventana);
+        crate::fotos::vestir(&ventana);
         let v = Rc::new(Self {
             ventana,
             cuenta: RefCell::default(),

@@ -90,6 +90,7 @@ mod estado_texto;
 mod formato;
 mod formularios;
 mod fotograma;
+mod fotos;
 mod fuente_emojis;
 mod grabar;
 mod historias;
@@ -281,6 +282,8 @@ pub struct App {
     pub miniapps: miniapps::MiniApps,
     /// Nombre propio en cada cuenta (llega al vincular).
     nombres: RefCell<HashMap<String, String>>,
+    /// Tu foto en cada cuenta que la tiene (id de fichero).
+    fotos_propias: RefCell<HashMap<String, String>>,
     prefs: RefCell<lista::Preferencias>,
     vista: RefCell<lista::Vista>,
     filas: Rc<VecModel<FilaLista>>,
@@ -609,6 +612,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let principal = MainWindow::new()?;
     paquetes::vestir(&principal);
+    fotos::vestir(&principal);
     let app = Rc::new(App {
         nucleo,
         principal,
@@ -620,6 +624,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         estados: RefCell::default(),
         historial_movil: RefCell::default(),
         mensaje_pendiente: Cell::new(false),
+        fotos_propias: RefCell::default(),
         sobre_mi_antes: RefCell::default(),
         miniapps: miniapps::MiniApps::default(),
         reloj_historial: Timer::default(),
@@ -1330,7 +1335,9 @@ impl App {
                 }
             }
             Aviso::Descargado { cuenta, fichero, ruta } => {
-                if let Err(e) = &ruta {
+                if !fotos::descargado(&cuenta, &fichero, &ruta)
+                    && let Err(e) = &ruta
+                {
                     eprintln!("[zumby] {cuenta}: no se pudo descargar el fichero {fichero}: {e}");
                 }
                 let abiertas: Vec<_> =
@@ -1495,6 +1502,7 @@ impl App {
                 }
                 self.nombres.borrow_mut().insert(cuenta.to_string(), nombre);
                 self.estados.borrow_mut().insert(cuenta.to_string(), EstadoVisible::Conectada);
+                fotos::reintentar(cuenta);
                 self.refrescar_perfil();
                 self.refrescar_modulos();
                 self.refrescar_chats();
@@ -1640,6 +1648,7 @@ impl App {
                 texto: avisos::texto(&chat, mensaje),
                 grupo: chat.kind == ChatKind::Group,
                 bot: chat.kind == ChatKind::Bot,
+                foto: fotos::clave(cuenta, chat.photo.as_deref()),
             },
         );
     }
@@ -1842,17 +1851,21 @@ impl App {
         }
     }
 
-    /// Nombre, iniciales, estado y mensaje personal.
+    /// Tu foto en una cuenta, si se sabe (`Fotos` en `comunes.slint`).
+    pub fn foto_propia(&self, cuenta: &str) -> slint::SharedString {
+        fotos::clave(cuenta, self.fotos_propias.borrow().get(cuenta).map(String::as_str))
+    }
+
+    /// Nombre, iniciales, foto, estado y mensaje personal.
     fn refrescar_perfil(&self) {
         let nombres = self.nombres.borrow();
         let guardadas = self.guardadas.borrow();
         // El nombre de una cuenta real antes que el de la de pruebas.
-        let nombre = guardadas
-            .iter()
-            .filter(|c| c.servicio != Servicio::Pruebas)
-            .chain(guardadas.iter())
-            .find_map(|c| nombres.get(&c.id))
-            .map_or_else(|| "Yo".to_string(), |n| texto::una_linea(n));
+        let cuentas = || guardadas.iter().filter(|c| c.servicio != Servicio::Pruebas).chain(guardadas.iter());
+        let nombre =
+            cuentas().find_map(|c| nombres.get(&c.id)).map_or_else(|| "Yo".to_string(), |n| texto::una_linea(n));
+        let foto = cuentas().map(|c| self.foto_propia(&c.id)).find(|f| !f.is_empty()).unwrap_or_default();
+        self.principal.set_foto_propia(foto);
         let prefs = self.prefs.borrow();
         self.principal.set_iniciales_propias(conversacion::iniciales(&nombre).into());
         self.principal.set_nombre_propio(nombre.into());
@@ -1863,7 +1876,7 @@ impl App {
         if let Some(l) = self.lite() {
             l.poner_perfil(
                 &self.principal.get_nombre_propio(),
-                &self.principal.get_iniciales_propias(),
+                self.principal.get_foto_propia(),
                 &prefs.estado,
                 &prefs.mensaje_personal,
             );

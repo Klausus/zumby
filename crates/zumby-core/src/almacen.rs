@@ -159,6 +159,10 @@ const MIGRACIONES: &[&str] = &[
     -- De quién es un mensaje reenviado (NULL: no se sabe o no lo es).
     ALTER TABLE mensajes ADD COLUMN reenviado_de TEXT;
 ",
+    r"
+    -- La foto del chat (id de fichero del módulo); NULL si no tiene.
+    ALTER TABLE chats ADD COLUMN foto TEXT;
+",
 ];
 
 /// Un mensaje guardado, con lo que añade el core.
@@ -245,13 +249,13 @@ impl Almacen {
         {
             let mut sentencia = tx.prepare_cached(
                 "INSERT INTO chats (id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad, cifrado, silenciado,
-                     miembros, solo_lectura, sin_seguir, son_comentarios)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                     miembros, solo_lectura, sin_seguir, son_comentarios, foto)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT (id) DO UPDATE SET titulo = ?2, tipo = ?3, no_leidos = ?4,
                      ultimo_mensaje = coalesce(?5, ultimo_mensaje),
                      ultima_actividad = max(coalesce(?6, 0), coalesce(ultima_actividad, 0)),
                      cifrado = coalesce(?7, cifrado), silenciado = ?8, miembros = coalesce(?9, miembros),
-                     solo_lectura = ?10, sin_seguir = ?11, son_comentarios = ?12",
+                     solo_lectura = ?10, sin_seguir = ?11, son_comentarios = ?12, foto = ?13",
             )?;
             for c in chats {
                 sentencia.execute(params![
@@ -266,7 +270,8 @@ impl Almacen {
                     c.members,
                     c.read_only,
                     c.not_joined,
-                    c.comments
+                    c.comments,
+                    c.photo
                 ])?;
             }
         }
@@ -290,7 +295,7 @@ impl Almacen {
     fn todos_los_chats(&self) -> Result<Vec<ChatSummary>, AlmacenError> {
         let mut sentencia = self.db.prepare_cached(
             "SELECT id, titulo, tipo, no_leidos, ultimo_mensaje, ultima_actividad, cifrado, silenciado, miembros,
-                 solo_lectura, sin_seguir, son_comentarios
+                 solo_lectura, sin_seguir, son_comentarios, foto
              FROM chats
              ORDER BY ultima_actividad IS NULL, ultima_actividad DESC, titulo",
         )?;
@@ -308,6 +313,7 @@ impl Almacen {
                 read_only: f.get(9)?,
                 not_joined: f.get(10)?,
                 comments: f.get(11)?,
+                photo: f.get(12)?,
             })
         })?;
         Ok(filas.collect::<Result<_, _>>()?)
@@ -893,6 +899,7 @@ mod tests {
             read_only: false,
             not_joined: false,
             comments: false,
+            photo: None,
         }
     }
 
@@ -918,6 +925,18 @@ mod tests {
         // Vuelven a entrar como nuevos.
         a.guardar_mensajes(&[texto("1", "10", 100, "café")]).unwrap();
         assert_eq!(a.buscar("café", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn la_foto_se_guarda_y_se_puede_quitar() {
+        let mut a = Almacen::en_memoria().unwrap();
+        let mut c = chat("1", "Ana");
+        c.photo = Some("r:abc".into());
+        a.guardar_chats(&[c]).unwrap();
+        assert_eq!(a.chat("1").unwrap().unwrap().photo.as_deref(), Some("r:abc"));
+        // Se ha quitado la foto: vuelven las iniciales.
+        a.guardar_chats(&[chat("1", "Ana")]).unwrap();
+        assert_eq!(a.chat("1").unwrap().unwrap().photo, None);
     }
 
     #[test]

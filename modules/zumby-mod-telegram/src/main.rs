@@ -92,6 +92,8 @@ struct Chat {
     puede_grupo: Option<bool>,
     /// Tus mensajes están leídos hasta este (los ids crecen dentro de cada chat).
     leido_salida: i64,
+    /// Su foto, en pequeño.
+    foto: Option<String>,
 }
 
 /// Los comentarios de una publicación. En Telegram son las respuestas a su copia en el grupo del
@@ -152,6 +154,8 @@ struct Estado {
     /// Silencio por defecto de los chats privados, los grupos y los canales.
     silencio_ambito: [bool; 3],
     usuarios: HashMap<i64, (String, bool)>,
+    /// La foto de cada usuario que tiene.
+    fotos: HashMap<i64, String>,
     /// Bots que buscan (`@bot texto`), por su nombre de usuario en minúsculas. `None`: ese nombre no
     /// es de ninguno (para no preguntarlo otra vez).
     buscadores: HashMap<String, Option<i64>>,
@@ -973,6 +977,7 @@ async fn ver_invitacion(m: &Arc<Modulo>, enlace: &str) -> Result<FoundChat, RpcE
             members: u32::try_from(i.member_count).ok().filter(|n| *n > 0),
             not_joined: true,
             read_only: true,
+            photo: foto_de_chat(i.photo.as_ref()),
             ..ChatSummary::new("", i.title, kind)
         },
         username: None,
@@ -1166,6 +1171,7 @@ fn resumen(id: i64, c: &Chat, ambitos: &[bool; 3]) -> ChatSummary {
         read_only: c.grupo.is_some() && !c.puede_grupo.unwrap_or(c.permiso_basico),
         not_joined: false,
         comments: false,
+        photo: c.foto.clone(),
     }
 }
 
@@ -1670,8 +1676,9 @@ async fn abrir_comentarios(m: &Arc<Modulo>, canal: i64, id: i64) -> Result<ChatS
     m.barrera().await;
     let mut estado = m.estado();
     estado.raices.insert(hilo, t.messages.iter().map(|x| x.id).collect());
-    let titulo = estado.chats.get(&canal).map_or(grupo.title, |c| c.titulo.clone());
+    let (titulo, photo) = estado.chats.get(&canal).map_or((grupo.title, None), |c| (c.titulo.clone(), c.foto.clone()));
     Ok(ChatSummary {
+        photo,
         encryption: Some(Encryption::ClientServer),
         read_only: !puede,
         ..ChatSummary::new(hilo.id(), titulo, ChatKind::Group)
@@ -2012,7 +2019,11 @@ async fn info_chat(m: &Arc<Modulo>, chat: i64) -> Result<ChatInfo, RpcError> {
         .filter_map(|miembro| {
             let (id, nombre) = remitente(&estado, &miembro.member_id);
             let is_self = yo.as_deref() == Some(id.as_str());
-            Some(ChatMemberInfo { id, name: nombre?, is_self })
+            let photo = match &miembro.member_id {
+                enums::MessageSender::User(u) => estado.fotos.get(&u.user_id).cloned(),
+                enums::MessageSender::Chat(c) => estado.chats.get(&c.chat_id).and_then(|c| c.foto.clone()),
+            };
+            Some(ChatMemberInfo { id, name: nombre?, is_self, photo })
         })
         .collect();
     Ok(info)
@@ -2068,10 +2079,15 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
                 estado.usuarios_con_historias.remove(&u.id);
             }
             estado.presencias.insert(u.id, presencia(&u.status));
+            let foto = foto_de_usuario(&u);
+            match &foto {
+                Some(f) => estado.fotos.insert(u.id, f.clone()),
+                None => estado.fotos.remove(&u.id),
+            };
             let soy_yo = estado.yo == Some(u.id);
             drop(estado);
             if soy_yo {
-                cambio_perfil(m, |p| p.photo = foto_de_usuario(&u));
+                cambio_perfil(m, |p| p.photo = foto);
             }
         }
         U::UserFullInfo(u) if m.estado().yo == Some(u.user_id) => {
@@ -2127,9 +2143,11 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
                 ultimo: c.last_message.as_ref().map(ultimo_de),
                 orden: orden_principal(&c.positions).unwrap_or(0),
                 leido_salida: c.last_read_outbox_message_id,
+                foto: foto_de_chat(c.photo.as_ref()),
             };
             estado.chats.insert(c.id, chat);
         }
+        U::ChatPhoto(p) => cambio_chat(m, p.chat_id, |c| c.foto = foto_de_chat(p.photo.as_ref())),
         U::ChatTitle(t) => cambio_chat(m, t.chat_id, |c| c.titulo = t.title),
         U::BasicGroup(g) => {
             let clave = (false, g.basic_group.id);
@@ -2558,6 +2576,10 @@ fn cambio_perfil(m: &Modulo, cambio: impl FnOnce(&mut OwnProfile)) {
         estado.perfil.clone()
     };
     m.salida.evento(events::OWN_PROFILE, perfil);
+}
+
+fn foto_de_chat(f: Option<&types::ChatPhotoInfo>) -> Option<String> {
+    f.map(|f| convertir::id_fichero(&f.small))
 }
 
 /// La foto de un usuario, en pequeño (160 px).

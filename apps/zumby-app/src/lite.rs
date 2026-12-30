@@ -47,6 +47,7 @@ impl Lite {
     pub fn crear(app: &Rc<App>) -> Result<Rc<Self>, slint::PlatformError> {
         let ventana = VentanaConversacion::new()?;
         crate::paquetes::vestir(&ventana);
+        crate::fotos::vestir(&ventana);
         ventana.set_lite(true);
         ventana.set_hay_conversacion(false);
         ventana.set_parpadeo(true);
@@ -451,10 +452,11 @@ impl Lite {
         self.ventana.set_resumen_lite(format!("{ventanas} · {pestanas}").into());
     }
 
-    pub fn poner_perfil(&self, nombre: &str, iniciales: &str, estado: &str, mensaje: &str) {
+    pub fn poner_perfil(&self, nombre: &str, foto: slint::SharedString, estado: &str, mensaje: &str) {
         let v = &self.ventana;
+        v.set_foto_perfil(foto);
         v.set_nombre_perfil(nombre.into());
-        v.set_iniciales_perfil(iniciales.into());
+        v.set_iniciales_perfil(conversacion::iniciales(nombre).into());
         // TODO(i18n): con Fluent (§9).
         let (texto, color) = match estado {
             "ausente" => ("Ausente", Color::from_rgb_u8(0xe0, 0xa1, 0x00)),
@@ -508,6 +510,7 @@ fn filas(
                 etiqueta: etiqueta.into(),
                 color_etiqueta,
                 iniciales: conversacion::iniciales(&c.title).into(),
+                foto: crate::fotos::clave(cuenta, c.photo.as_deref()),
                 fondo,
                 tinta,
                 grupo: c.kind == ChatKind::Group,
@@ -537,6 +540,7 @@ mod tests {
             read_only: false,
             not_joined: false,
             comments: false,
+            photo: None,
         };
         ("fake-1".into(), c)
     }

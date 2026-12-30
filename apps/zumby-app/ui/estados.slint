@@ -1,7 +1,7 @@
 // Estados (historias), como en `docs/mockup/Estados.dc.html`: la lista con sus anillos (en la
 // pestaña de la lista de contactos y en la ventana) y el visor.
 import { ListView, Palette } from "std-widgets.slint";
-import { BarraTitulo, Estilo, Etiqueta, MarcoVentana } from "comunes.slint";
+import { BarraTitulo, Estilo, Etiqueta, Foto, MarcoVentana } from "comunes.slint";
 import { EstadoNuevo, PanelPublicar, Pildora } from "publicar.slint";
 
 export struct FilaEstado {
@@ -16,6 +16,7 @@ export struct FilaEstado {
     // «hace 20 min · 3 estados».
     detalle: string,
     iniciales: string,
+    foto: string,
     fondo: color,
     tinta: color,
     // Los trozos del anillo (uno por estado), en un dibujo de 48 × 48.
@@ -187,6 +188,11 @@ export component ListaEstados inherits Rectangle {
                                         color: f.tinta;
                                         font-weight: 600;
                                     }
+
+                                    Foto {
+                                        clave: f.foto;
+                                        radio: self.width / 2;
+                                    }
                                 }
                             }
                         }
@@ -300,6 +306,7 @@ export component VentanaEstados inherits Window {
     in property <string> titulo;
     in property <string> detalle;
     in property <string> iniciales;
+    in property <string> foto-perfil;
     in property <color> fondo;
     in property <color> tinta;
     // «Estado 2 de 3» y cuánto se lleva de ese (de 0 a 1).
@@ -527,6 +534,11 @@ export component VentanaEstados inherits Window {
                                             color: root.tinta;
                                             font-size: 12px;
                                             font-weight: 700;
+                                        }
+
+                                        Foto {
+                                            clave: root.foto-perfil;
+                                            radio: self.width / 2;
                                         }
                                     }
                                 }

@@ -1,7 +1,7 @@
 // Aviso emergente de mensaje nuevo, en la esquina de la pantalla (`Aviso.dc.html`, §15).
 // Ventana sin marco, siempre encima y que no se lleva el foco.
 
-import { Estilo, LogoZumby, AvatarGrupo } from "comunes.slint";
+import { Estilo, Foto, LogoZumby, AvatarGrupo } from "comunes.slint";
 
 export component VentanaAviso inherits Window {
     in property <string> titulo;
@@ -11,6 +11,7 @@ export component VentanaAviso inherits Window {
     in property <bool> grupo;
     in property <bool> bot;
     in property <string> iniciales;
+    in property <string> foto;
     in property <color> fondo;
     in property <color> tinta;
     // El ratón está encima: el aviso no se cierra solo.
@@ -114,6 +115,7 @@ export component VentanaAviso inherits Window {
                     alignment: start;
                     if root.grupo || root.bot: AvatarGrupo {
                         bot: root.bot;
+                        foto: root.foto;
                         tamano: 44px;
                         drop-shadow-blur: 0;
                     }
@@ -134,6 +136,11 @@ export component VentanaAviso inherits Window {
                                 color: root.tinta;
                                 font-size: 15px;
                                 font-weight: 600;
+                            }
+
+                            Foto {
+                                clave: root.foto;
+                                radio: 6px;
                             }
                         }
                     }

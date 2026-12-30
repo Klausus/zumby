@@ -1,6 +1,6 @@
 // «Descubrir»: buscar canales, grupos, bots y personas en el servicio, verlos sin seguirlos y entrar.
 import { ListView } from "std-widgets.slint";
-import { BarraTitulo, BotonSecundario, Estilo, IconoBot, IconoGrupo, MarcoVentana } from "comunes.slint";
+import { BarraTitulo, BotonSecundario, Estilo, Foto, IconoBot, IconoGrupo, MarcoVentana } from "comunes.slint";
 import { Entrada, FichaFiltro, FiltroCuenta } from "principal.slint";
 
 export struct PublicoEncontrado {
@@ -9,6 +9,7 @@ export struct PublicoEncontrado {
     // «Canal · @rustaldia · 12,4 mil seguidores».
     detalle: string,
     iniciales: string,
+    foto: string,
     fondo: color,
     tinta: color,
     grupo: bool,
@@ -28,6 +29,7 @@ export struct PublicacionEncontrada {
     detalle: string,
     texto: string,
     iniciales: string,
+    foto: string,
     fondo: color,
     tinta: color,
     verificado: bool,
@@ -262,6 +264,11 @@ export component VentanaDescubrir inherits Window {
                                                 color: p.tinta;
                                                 font-weight: 600;
                                             }
+
+                                            Foto {
+                                                clave: p.foto;
+                                                radio: self.width / 2;
+                                            }
                                         }
                                     }
 
@@ -360,6 +367,11 @@ export component VentanaDescubrir inherits Window {
                                             text: c.iniciales;
                                             color: c.tinta;
                                             font-weight: 600;
+                                        }
+
+                                        Foto {
+                                            clave: c.foto;
+                                            radio: self.width / 2;
                                         }
                                     }
                                 }

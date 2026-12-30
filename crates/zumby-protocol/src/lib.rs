@@ -363,6 +363,10 @@ pub struct ChatSummary {
     /// Son los comentarios de una publicación (`open_comments`), no un grupo entero.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub comments: bool,
+    /// Su foto, para `download_file` (si contesta con una ruta vacía, es que no tiene). Cambia de
+    /// id si cambia la foto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<String>,
 }
 
 impl ChatSummary {
@@ -381,6 +385,7 @@ impl ChatSummary {
             read_only: false,
             not_joined: false,
             comments: false,
+            photo: None,
         }
     }
 }
@@ -820,6 +825,9 @@ pub struct ChatMemberInfo {
     /// Eres tú (la columna de imágenes no te repite).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_self: bool,
+    /// Como `ChatSummary::photo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<String>,
 }
 
 /// Parámetros de `download_file`.

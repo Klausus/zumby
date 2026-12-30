@@ -56,6 +56,7 @@ pub struct Contenido {
     pub texto: String,
     pub grupo: bool,
     pub bot: bool,
+    pub foto: slint::SharedString,
 }
 
 /// ¿Hay que avisar de este mensaje? `enfocada`: su conversación está abierta y activa.
@@ -154,6 +155,7 @@ impl Avisos {
         CREANDO.with(|c| c.set(false));
         let ventana = ventana?;
         crate::paquetes::vestir(&ventana);
+        crate::fotos::vestir(&ventana);
         rellenar(&ventana, &contenido);
         let (cuenta, chat) = (contenido.cuenta.clone(), contenido.chat.clone());
         ventana.on_abrir({
@@ -234,6 +236,7 @@ fn rellenar(v: &VentanaAviso, c: &Contenido) {
     v.set_texto(c.texto.as_str().into());
     v.set_grupo(c.grupo);
     v.set_bot(c.bot);
+    v.set_foto(c.foto.clone());
 }
 
 /// Cierra el aviso pasado su tiempo; con el ratón encima, espera un poco más.
@@ -338,6 +341,7 @@ mod tests {
             read_only: false,
             not_joined: false,
             comments: false,
+            photo: None,
         }
     }
 

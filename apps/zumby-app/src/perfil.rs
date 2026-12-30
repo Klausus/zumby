@@ -72,6 +72,14 @@ pub fn mandar_mensaje(app: &App) {
 
 /// Lo que ven de ti los demás en una cuenta.
 pub fn perfil(app: &App, cuenta: &str, perfil: OwnProfile) {
+    match perfil.photo {
+        Some(f) => app.fotos_propias.borrow_mut().insert(cuenta.to_string(), f),
+        None => app.fotos_propias.borrow_mut().remove(cuenta),
+    };
+    let foto = app.foto_propia(cuenta);
+    for c in app.conversaciones.borrow().values().filter(|c| c.cuenta == cuenta) {
+        c.ventana.set_foto_propia(foto.clone());
+    }
     if let Some(nuevo) = perfil.about {
         let anterior = app.prefs.borrow_mut().sobre_mi.insert(cuenta.to_string(), nuevo.clone());
         let adoptar = {
@@ -85,8 +93,8 @@ pub fn perfil(app: &App, cuenta: &str, perfil: OwnProfile) {
             app.prefs.borrow_mut().mensaje_personal = nuevo;
         }
         app.guardar_preferencias();
-        app.refrescar_perfil();
     }
+    app.refrescar_perfil();
 }
 
 /// ¿Pasa a ser el mensaje de Zumby el del servicio? Si ha cambiado allí, o si aquí no había nada. La

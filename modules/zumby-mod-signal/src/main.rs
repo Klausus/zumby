@@ -44,12 +44,13 @@ use presage::manager::Registered;
 use presage::model::identity::OnNewIdentity;
 use presage::model::messages::Received;
 use presage::proto::{
-    AddressableMessage, AttachmentPointer, ConversationIdentifier, addressable_message, conversation_identifier,
-    data_message, receipt_message, sync_message,
+    AddressableMessage, AttachmentPointer, ConversationIdentifier, GroupContextV2, addressable_message,
+    conversation_identifier, data_message, receipt_message, sync_message,
 };
 use presage::store::{ContentsStore, MessageIterationOrder, MessagesQueryParams, StateStore, Store, Thread};
 use presage_store_sqlite::SqliteStore;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::spawn_local;
@@ -59,9 +60,9 @@ use zumby_protocol::{
     ChatStories, ChatSummary, CheckChatsParams, ContactCard, DownloadFileParams, DownloadFileResult, Encryption,
     GetChatInfoParams, GetHistoryParams, HelloParams, HelloResult, LoggedInEvent, LoginParams, MarkReadParams,
     MediaKind, Message, MessageActions, MessageContent, MessageDeletedEvent, MessageEditedEvent, MessageRef,
-    MessageStatus, Notification, PROTOCOL_VERSION, PollAnonymity, PollLimits, QrCodeEvent, ReceiptEvent, Response,
-    RpcError, SendContactParams, SendMediaParams, SendPollParams, SendTextParams, TypingEvent, VoteParams, events,
-    methods,
+    MessageStatus, Notification, OwnProfile, PROTOCOL_VERSION, PollAnonymity, PollLimits, QrCodeEvent, ReceiptEvent,
+    Response, RpcError, SendContactParams, SendMediaParams, SendPollParams, SendTextParams, TypingEvent, VoteParams,
+    events, methods,
 };
 
 type Cuenta = Manager<SqliteStore, Registered>;
@@ -340,6 +341,10 @@ async fn atender(m: &Rc<Modulo>, metodo: &str, params: Value) -> Result<Value, R
         }
         methods::DOWNLOAD_FILE => {
             let p: DownloadFileParams = parametros(params)?;
+            if p.file_id.starts_with(FOTO) || p.file_id.starts_with(FOTO_GRUPO) {
+                let ruta = m.bajar_foto(&p.file_id).await?.unwrap_or_default();
+                return Ok(json!(DownloadFileResult { path: ruta.display().to_string() }));
+            }
             Ok(json!(DownloadFileResult { path: m.descargar(&p.file_id).await?.display().to_string() }))
         }
         methods::VOTE => {
@@ -668,6 +673,45 @@ impl Modulo {
     fn avisar_vinculada(&self) {
         let display_name = self.datos(|d| d.nombre.clone()).unwrap_or_else(|| "Yo".into());
         self.salida.evento(events::LOGGED_IN, LoggedInEvent { display_name });
+        let photo = self.yo().ok().map(|yo| foto_de(yo.into()));
+        self.salida.evento(events::OWN_PROFILE, OwnProfile { about: None, photo });
+    }
+
+    /// La foto de una persona o de un grupo. `None`: no tiene.
+    async fn bajar_foto(&self, id: &str) -> Result<Option<PathBuf>, RpcError> {
+        let no_valido = || RpcError::new(RpcError::INVALID_PARAMS, "foto no válida");
+        let _turno = self.descargas.turno.acquire().await.map_err(error)?;
+        let almacen = self.almacen()?;
+        let mut cuenta = self.cuenta()?;
+        // presage guarda la última de cada uno: si no ha cambiado, no la vuelve a bajar.
+        let bytes = if let Some(resto) = id.strip_prefix(FOTO_GRUPO) {
+            let grupo = resto.split('/').next().unwrap_or_default();
+            let Thread::Group(clave) = self.hilo(grupo).await? else { return Err(no_valido()) };
+            let g = almacen.group(clave).await.map_err(error)?.ok_or_else(no_valido)?;
+            let contexto =
+                GroupContextV2 { master_key: Some(clave.to_vec()), revision: Some(g.revision), ..Default::default() };
+            Box::pin(cuenta.retrieve_group_avatar(contexto)).await.map_err(error_signal)?
+        } else {
+            let quien = id.strip_prefix(FOTO).and_then(|q| Uuid::parse_str(q).ok()).ok_or_else(no_valido)?;
+            let aci = Aci::from(quien);
+            let clave = if aci == self.yo()? {
+                Some(cuenta.profile_key())
+            } else {
+                almacen.profile_key(&aci.into()).await.ok().flatten()
+            };
+            match clave {
+                // Quien ha dejado Signal no tiene perfil.
+                Some(c) => match Box::pin(cuenta.retrieve_profile_avatar_by_uuid(quien, c)).await {
+                    Err(e) if format!("{e:?}").contains("NotFound {") => None,
+                    otro => otro.map_err(error_signal)?,
+                },
+                None => None,
+            }
+        };
+        let Some(bytes) = bytes.filter(|b| !b.is_empty()) else { return Ok(None) };
+        let ruta = self.ficheros().join(format!("foto-{}", hex::encode(&Sha256::digest(id)[..16])));
+        ficheros::guardar(&ruta, &bytes).map_err(error)?;
+        Ok(Some(ruta))
     }
 
     async fn desvinculada(&self) {
@@ -764,6 +808,10 @@ impl Modulo {
                 let titulo = Some(g.title.trim()).filter(|t| !t.is_empty()).unwrap_or("Grupo").to_string();
                 let mut c = ChatSummary::new(id_chat(hilo), titulo, ChatKind::Group);
                 c.members = Some(g.members.len() as u32);
+                if !g.avatar.is_empty() {
+                    let resumen = hex::encode(&Sha256::digest(&g.avatar)[..8]);
+                    c.photo = Some(format!("{FOTO_GRUPO}{}/{resumen}", id_chat(hilo)));
+                }
                 c
             }
             Thread::Contact(quien) if *quien == self.yo()? => {
@@ -791,6 +839,9 @@ impl Modulo {
                 ChatSummary::new(id_chat(hilo), nombre, ChatKind::Direct)
             }
         };
+        if let Thread::Contact(quien) = hilo {
+            c.photo = Some(foto_de(quien.raw_uuid()));
+        }
         c.encryption = Some(Encryption::EndToEnd);
         c.unread = self.sin_leer(hilo).await?.iter().map(|m| m.3 as u32).sum();
         c.last_activity = ultimo.map(|m| m.date);
@@ -918,6 +969,7 @@ impl Modulo {
                     id: quien.to_string(),
                     name: propio.or(nombre).unwrap_or_else(|| "Alguien".into()),
                     is_self,
+                    photo: Some(foto_de(quien)),
                 });
             }
         }
@@ -1880,7 +1932,16 @@ impl Modulo {
 
 /// La fecha y los no leídos no cuentan: los lleva el núcleo con cada mensaje.
 fn misma_ficha(a: &ChatSummary, b: &ChatSummary) -> bool {
-    (&a.title, a.members, a.kind, a.muted) == (&b.title, b.members, b.kind, b.muted)
+    (&a.title, a.members, a.kind, a.muted, &a.photo) == (&b.title, b.members, b.kind, b.muted, &b.photo)
+}
+
+/// Prefijos de los ids de las fotos de perfil: de una persona (y su UUID; hasta pedir su perfil no
+/// se sabe si tiene) y de un grupo (su id y un resumen de dónde está, que cambia con la foto).
+const FOTO: &str = "foto/";
+const FOTO_GRUPO: &str = "foto-grupo/";
+
+fn foto_de(quien: Uuid) -> String {
+    format!("{FOTO}{quien}")
 }
 
 fn conversacion(hilo: &Thread) -> conversation_identifier::Identifier {

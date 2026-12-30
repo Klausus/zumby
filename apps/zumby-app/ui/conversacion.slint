@@ -12,7 +12,7 @@ import { ListaEncontrado, Encontrado, BotonesMensaje, ListaComandos, TecladoBot,
 import { DialogoCompartir, Destino } from "compartir.slint";
 import { FormularioEncuesta, FormularioContacto, FilaAgenda } from "formularios.slint";
 import { SelectorEmojis, FilaEmojis } from "emojis.slint";
-import { BotonVentana, Etiqueta, Avatar, BarraTitulo, MarcoVentana, Estilo, Punto, AvatarGrupo, Participante, BotonPrincipal, BotonBarra, BotonSecundario, Candado, IconoGrupo, IconoBot } from "comunes.slint";
+import { BotonVentana, Etiqueta, Avatar, BarraTitulo, Foto, MarcoVentana, Estilo, Punto, AvatarGrupo, Participante, BotonPrincipal, BotonBarra, BotonSecundario, Candado, IconoGrupo, IconoBot } from "comunes.slint";
 import { PanelLite, BarraPestanas, BarraCuentas, FilaLite, PestanaLite } from "lite.slint";
 import { EstadoModulo } from "principal.slint";
 export { FilaLite, PestanaLite }
@@ -134,6 +134,7 @@ export struct Mensaje {
 // Participante de un grupo (columna derecha y lista completa).
 export struct InfoParticipante {
     iniciales: string,
+    foto: string,
     nombre: string,
     fondo: color,
     tinta: color,
@@ -1543,12 +1544,14 @@ component ColumnaImagenes inherits Rectangle {
     in property <int> estados;
     callback ver-estados();
     in property <string> iniciales-contacto;
+    in property <string> foto-contacto;
     in property <color> fondo-contacto;
     in property <color> tinta-contacto;
     in property <[InfoParticipante]> en-columna;
     in property <string> total-participantes;
     in property <string> mas-participantes;
     in property <string> iniciales-propias;
+    in property <string> foto-propia;
         width: 132px;
         background: @linear-gradient(180deg, #f3f8fe 0%, #e6eef8 100%);
         VerticalLayout {
@@ -1563,6 +1566,7 @@ component ColumnaImagenes inherits Rectangle {
                     Avatar {
                         tamano: 100px;
                         iniciales: root.iniciales-contacto;
+                        foto: root.foto-contacto;
                         fondo: root.fondo-contacto;
                         tinta: root.tinta-contacto;
                         // Presencia (§5): verde en línea; gris desconectado o desconocida.
@@ -1582,6 +1586,7 @@ component ColumnaImagenes inherits Rectangle {
                     alignment: center;
                     AvatarGrupo {
                         bot: root.bot;
+                        foto: root.foto-contacto;
                     }
                 }
                 if root.grupo: VerticalLayout {
@@ -1590,6 +1595,7 @@ component ColumnaImagenes inherits Rectangle {
                     spacing: 6px;
                     for p in root.en-columna: Participante {
                         iniciales: p.iniciales;
+                        foto: p.foto;
                         nombre: p.nombre;
                         fondo: p.fondo;
                         tinta: p.tinta;
@@ -1617,6 +1623,7 @@ component ColumnaImagenes inherits Rectangle {
                 Avatar {
                     tamano: 72px;
                     iniciales: root.iniciales-propias;
+                    foto: root.foto-propia;
                     fondo: #f2c48f;
                     tinta: #6b3d10;
                     estado: Estilo.disponible;
@@ -1646,6 +1653,7 @@ export component VentanaConversacion inherits Window {
     in property <bool> parpadeo;
     in property <string> nombre-perfil;
     in property <string> iniciales-perfil;
+    in property <string> foto-perfil;
     in property <string> estado-perfil;
     in property <color> color-perfil: #2f9e44;
     in property <string> mensaje-perfil;
@@ -1693,9 +1701,11 @@ export component VentanaConversacion inherits Window {
     in property <string> enviando-como;
     // Columna de imágenes (contacto arriba, la propia abajo).
     in property <string> iniciales-contacto;
+    in property <string> foto-contacto;
     in property <color> fondo-contacto;
     in property <color> tinta-contacto;
     in property <string> iniciales-propias;
+    in property <string> foto-propia;
     // La columna a la izquierda (si no, a la derecha; §5).
     in property <bool> imagenes-izquierda;
 
@@ -2006,6 +2016,7 @@ export component VentanaConversacion inherits Window {
             if root.lite: PanelLite {
                 nombre: root.nombre-perfil;
                 iniciales: root.iniciales-perfil;
+                foto: root.foto-perfil;
                 estado-texto: root.estado-perfil;
                 estado-color: root.color-perfil;
                 mensaje-personal: root.mensaje-perfil;
@@ -2082,6 +2093,11 @@ export component VentanaConversacion inherits Window {
                                 color: root.tinta-contacto;
                                 font-size: 13px;
                                 font-weight: 600;
+                            }
+
+                            Foto {
+                                clave: root.foto-contacto;
+                                radio: self.width / 2;
                             }
                         }
                     }
@@ -2255,12 +2271,14 @@ export component VentanaConversacion inherits Window {
                 if root.con-columna && root.imagenes-izquierda: ColumnaImagenes {
                     grupo: root.grupo;
                     iniciales-contacto: root.iniciales-contacto;
+                    foto-contacto: root.foto-contacto;
                     fondo-contacto: root.fondo-contacto;
                     tinta-contacto: root.tinta-contacto;
                     en-columna: root.en-columna;
                     total-participantes: root.total-participantes;
                     mas-participantes: root.mas-participantes;
                     iniciales-propias: root.iniciales-propias;
+                    foto-propia: root.foto-propia;
                     en-linea: root.en-linea;
                     bot: root.bot;
                     estados: root.con-estados;
@@ -3093,12 +3111,14 @@ export component VentanaConversacion inherits Window {
                 if root.con-columna && !root.imagenes-izquierda: ColumnaImagenes {
                     grupo: root.grupo;
                     iniciales-contacto: root.iniciales-contacto;
+                    foto-contacto: root.foto-contacto;
                     fondo-contacto: root.fondo-contacto;
                     tinta-contacto: root.tinta-contacto;
                     en-columna: root.en-columna;
                     total-participantes: root.total-participantes;
                     mas-participantes: root.mas-participantes;
                     iniciales-propias: root.iniciales-propias;
+                    foto-propia: root.foto-propia;
                     en-linea: root.en-linea;
                     bot: root.bot;
                     estados: root.con-estados;
@@ -3598,6 +3618,7 @@ export component VentanaConversacion inherits Window {
                         padding-bottom: 3px;
                         Participante {
                             iniciales: p.iniciales;
+                            foto: p.foto;
                             nombre: p.nombre;
                             fondo: p.fondo;
                             tinta: p.tinta;

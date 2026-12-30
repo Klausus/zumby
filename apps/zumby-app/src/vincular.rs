@@ -23,6 +23,7 @@ impl Vinculacion {
     pub fn abrir(app: &Rc<App>, cuenta: &str, nueva: bool) -> Result<Rc<Self>, slint::PlatformError> {
         let ventana = VentanaVincular::new()?;
         crate::paquetes::vestir(&ventana);
+        crate::fotos::vestir(&ventana);
         let v = Rc::new(Self { ventana, nueva, cuenta: RefCell::new(String::new()) });
         v.ventana.set_nueva(nueva);
         v.ventana.set_pestanas(ModelRc::new(VecModel::from(pestanas(app.desarrollo))));

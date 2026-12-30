@@ -43,6 +43,7 @@ fn main() {
             read_only: false,
             not_joined: false,
             comments: false,
+            photo: None,
         })
         .collect();
     a.guardar_chats(&lista).unwrap();

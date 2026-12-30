@@ -3,7 +3,7 @@
 // el buscador y los chats de todas las cuentas; arriba las pestañas; abajo las cuentas.
 
 import { ListView, LineEdit } from "std-widgets.slint";
-import { Avatar, Estilo, Etiqueta, IconoGrupo, IconoBot, Punto } from "comunes.slint";
+import { Avatar, Estilo, Etiqueta, Foto, IconoGrupo, IconoBot, Punto } from "comunes.slint";
 import { EstadoModulo, BotonDescubrir } from "principal.slint";
 
 export struct FilaLite {
@@ -16,6 +16,7 @@ export struct FilaLite {
     etiqueta: string,
     color-etiqueta: color,
     iniciales: string,
+    foto: string,
     fondo: color,
     tinta: color,
     grupo: bool,
@@ -66,6 +67,7 @@ component BotonIconoLite inherits Rectangle {
 export component PanelLite inherits Rectangle {
     in property <string> nombre;
     in property <string> iniciales;
+    in property <string> foto;
     in property <string> estado-texto;
     in property <color> estado-color;
     in property <string> mensaje-personal;
@@ -91,6 +93,7 @@ export component PanelLite inherits Rectangle {
                 Avatar {
                     tamano: 40px;
                     iniciales: root.iniciales;
+                    foto: root.foto;
                     fondo: #f2c48f;
                     tinta: #6b3d10;
                     estado: root.estado-color;
@@ -224,6 +227,11 @@ export component PanelLite inherits Rectangle {
                                 color: c.tinta;
                                 font-size: 13px;
                                 font-weight: 600;
+                            }
+
+                            Foto {
+                                clave: c.foto;
+                                radio: self.width / 2;
                             }
                             if c.presencia: Punto {
                                 x: parent.width - self.width + 1px;

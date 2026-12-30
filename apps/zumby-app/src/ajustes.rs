@@ -30,6 +30,7 @@ impl Ajustes {
     pub fn abrir(app: &Rc<App>) -> Result<Rc<Self>, slint::PlatformError> {
         let ventana = VentanaAjustes::new()?;
         crate::paquetes::vestir(&ventana);
+        crate::fotos::vestir(&ventana);
         let a = Rc::new(Self {
             ventana,
             reloj: Timer::default(),

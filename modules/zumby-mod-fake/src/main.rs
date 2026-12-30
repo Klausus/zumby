@@ -25,6 +25,7 @@
 mod bot;
 mod comentarios;
 mod datos;
+mod fotos;
 mod historias;
 
 use std::collections::HashMap;
@@ -255,6 +256,10 @@ fn historial_del_movil(salida: &Salida, falla: bool) {
     di(if falla { H::Failed { reason: "la descarga se ha cortado".into() } } else { H::Done { messages: 2318 } });
 }
 
+fn perfil(about: Option<String>) -> (&'static str, Value) {
+    (events::OWN_PROFILE, json!(zumby_protocol::OwnProfile { about, photo: fotos::de("yo") }))
+}
+
 fn vinculada() -> (&'static str, Value) {
     let mut l = login();
     l.fase = Fase::Vinculada;
@@ -281,11 +286,15 @@ fn atender_login(metodo: &str, params: Value, despues: &mut Vec<(&'static str, V
             let fase = l.fase.clone();
             drop(l);
             despues.push(if fase == Fase::Vinculada { vinculada() } else { (events::LOGGED_OUT, json!({})) });
+            if fase == Fase::Vinculada {
+                despues.push(perfil(None));
+            }
         }
         methods::LOGIN => {
             let p: LoginParams = if params.is_null() { LoginParams::default() } else { parametros(params)? };
             if login().fase == Fase::Vinculada {
                 despues.push(vinculada());
+                despues.push(perfil(None));
             } else if p.method.as_deref() == Some("phone") {
                 let numero: String =
                     p.phone_number.unwrap_or_default().chars().filter(|c| !c.is_whitespace()).collect();
@@ -315,6 +324,7 @@ fn atender_login(metodo: &str, params: Value, despues: &mut Vec<(&'static str, V
                 despues.push((events::PASSWORD_NEEDED, json!({ "hint": "la de siempre", "retry": false })));
             } else {
                 despues.push(vinculada());
+                despues.push(perfil(None));
             }
         }
         methods::CHECK_PASSWORD => {
@@ -327,6 +337,7 @@ fn atender_login(metodo: &str, params: Value, despues: &mut Vec<(&'static str, V
                 return Err(error_login("PASSWORD_HASH_INVALID"));
             }
             despues.push(vinculada());
+            despues.push(perfil(None));
         }
         _ => {}
     }
@@ -697,8 +708,7 @@ fn atender(
                 return Err(RpcError::new(1000, "Pruebas solo admite 70 letras"));
             }
             eprintln!("[mod-fake] mensaje personal: {}", p.about);
-            let perfil = zumby_protocol::OwnProfile { about: Some(p.about), ..Default::default() };
-            despues.push((events::OWN_PROFILE, json!(perfil)));
+            despues.push(perfil(Some(p.about)));
             Ok(Value::Null)
         }
         methods::SET_TYPING => {
@@ -759,6 +769,10 @@ fn atender(
             let p: DownloadFileParams = parametros(params)?;
             // Lo que se ha publicado en esta sesión.
             if let Some(path) = historias::publicado(&p.file_id) {
+                return Ok(json!(DownloadFileResult { path }));
+            }
+            if let Some(foto) = CARPETA.get().and_then(|c| fotos::descargar(&p.file_id, c)) {
+                let path = foto.map_err(|e| RpcError::new(1000, e.to_string()))?;
                 return Ok(json!(DownloadFileResult { path }));
             }
             let carpeta = datos::MEDIOS.get().ok_or_else(|| RpcError::new(1000, "sin multimedia de prueba"))?;

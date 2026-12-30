@@ -93,6 +93,7 @@ impl Descubrir {
     fn crear() -> Result<Rc<Self>, slint::PlatformError> {
         let ventana = VentanaDescubrir::new()?;
         crate::paquetes::vestir(&ventana);
+        crate::fotos::vestir(&ventana);
         let d = Rc::new(Self {
             ventana,
             cuenta: RefCell::default(),
@@ -310,6 +311,7 @@ impl Descubrir {
         self.ventana.set_limites(self.limites.get().map(|l| limites(&l)).unwrap_or_default().into());
         self.ventana.set_hay_mas(self.siguiente.borrow().is_some());
         let publicaciones = self.publicaciones.borrow();
+        let cuenta = self.cuenta.borrow();
         let filas: Vec<crate::PublicacionEncontrada> = publicaciones
             .iter()
             .map(|p| {
@@ -325,6 +327,7 @@ impl Descubrir {
                     detalle: partes.into_iter().flatten().collect::<Vec<_>>().join(" · ").into(),
                     texto: crate::texto::vista_previa(&conversacion::descripcion(&p.message.content)).into(),
                     iniciales: conversacion::iniciales(&p.chat.chat.title).into(),
+                    foto: crate::fotos::clave(&cuenta, p.chat.chat.photo.as_deref()),
                     fondo,
                     tinta,
                     verificado: p.chat.verified,
@@ -403,6 +406,7 @@ impl Descubrir {
         }
         self.ventana.set_publicaciones(ModelRc::default());
         let entra = |c: &ChatSummary| tipo.is_empty() || tipo == clave_tipo(c.kind);
+        let cuenta = self.cuenta.borrow().clone();
         let fila = |c: &ChatSummary, detalle: String, dentro: bool| {
             let (fondo, tinta) = conversacion::colores_avatar(&c.title);
             crate::PublicoEncontrado {
@@ -410,6 +414,7 @@ impl Descubrir {
                 titulo: crate::texto::una_linea(&c.title).into(),
                 detalle: detalle.into(),
                 iniciales: conversacion::iniciales(&c.title).into(),
+                foto: crate::fotos::clave(&cuenta, c.photo.as_deref()),
                 fondo,
                 tinta,
                 grupo: c.kind == ChatKind::Group,

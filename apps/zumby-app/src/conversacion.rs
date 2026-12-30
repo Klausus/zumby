@@ -268,6 +268,7 @@ impl Conversacion {
     ) -> Result<Rc<Self>, slint::PlatformError> {
         let ventana = VentanaConversacion::new()?;
         crate::paquetes::vestir(&ventana);
+        crate::fotos::vestir(&ventana);
         ventana.set_imagenes_izquierda(app.prefs().imagenes == "izquierda");
         let desplazamiento = 30.0 * (posicion % 8) as f32;
         ventana.window().set_position(slint::LogicalPosition::new(420.0 + desplazamiento, 80.0 + desplazamiento));
@@ -329,6 +330,8 @@ impl Conversacion {
         ventana.set_fondo_contacto(fondo);
         ventana.set_tinta_contacto(tinta);
         ventana.set_iniciales_propias(iniciales(&nombre_propio).into());
+        ventana.set_foto_contacto(crate::fotos::clave(cuenta, chat.photo.as_deref()));
+        ventana.set_foto_propia(app.foto_propia(cuenta));
         if let Ok(Some(borrador)) = app.nucleo.borrador(cuenta, &chat.id) {
             ventana.set_borrador(borrador.into());
         }
@@ -1282,6 +1285,7 @@ impl Conversacion {
         v.set_solo_lectura(chat.read_only);
         v.set_silenciado(chat.muted);
         v.set_sin_seguir(chat.not_joined);
+        v.set_foto_contacto(crate::fotos::clave(&self.cuenta, chat.photo.as_deref()));
     }
 
     /// Cambia la presencia del contacto (por `Aviso::Presencia`).
@@ -1342,12 +1346,15 @@ impl Conversacion {
         let otros: Vec<&str> = info.members.iter().filter(|m| !m.is_self).map(|m| m.name.as_str()).collect();
         let (subtitulo, mas) = resumen_participantes(&otros);
         self.ventana.set_subtitulo(subtitulo.into());
-        let filas: Vec<InfoParticipante> = otros
+        let filas: Vec<InfoParticipante> = info
+            .members
             .iter()
-            .map(|nombre| {
-                let nombre = crate::texto::una_linea(nombre);
+            .filter(|m| !m.is_self)
+            .map(|m| {
+                let nombre = crate::texto::una_linea(&m.name);
+                let foto = crate::fotos::clave(&self.cuenta, m.photo.as_deref());
                 let (fondo, tinta) = colores_avatar(&nombre);
-                InfoParticipante { iniciales: iniciales(&nombre).into(), nombre: nombre.into(), fondo, tinta }
+                InfoParticipante { iniciales: iniciales(&nombre).into(), nombre: nombre.into(), foto, fondo, tinta }
             })
             .collect();
         let columna: Vec<InfoParticipante> = filas.iter().take(EN_COLUMNA).cloned().collect();

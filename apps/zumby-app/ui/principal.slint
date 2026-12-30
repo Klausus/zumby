@@ -256,6 +256,7 @@ export component MainWindow inherits Window {
     // Perfil.
     in property <string> nombre-propio;
     in property <string> iniciales-propias;
+    in property <string> foto-propia;
     in property <string> estado-propio: "disponible";
     in-out property <string> mensaje-personal;
     // "2 cuentas conectadas · Telegram: reconectando…".
@@ -416,6 +417,7 @@ export component MainWindow inherits Window {
                         Avatar {
                             tamano: 64px;
                             iniciales: root.iniciales-propias;
+                            foto: root.foto-propia;
                             fondo: #f2c48f;
                             tinta: #6b3d10;
                             estado: root.color-estado(root.estado-propio);

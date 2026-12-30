@@ -200,6 +200,22 @@ fn filas(todas: &[(String, ChatStories)], activa: Option<(&str, &str)>, ocultos:
     filas
 }
 
+/// La foto de quien tiene estados: la de su chat o la tuya.
+fn foto_de(app: &App, cuenta: &str, chat: &str, propio: bool) -> SharedString {
+    if propio {
+        return app.foto_propia(cuenta);
+    }
+    let chat = app.nucleo.chat(cuenta, chat).ok().flatten();
+    crate::fotos::clave(cuenta, chat.as_ref().and_then(|c| c.photo.as_deref()))
+}
+
+fn con_fotos(app: &App, mut filas: Vec<FilaEstado>) -> Vec<FilaEstado> {
+    for f in filas.iter_mut().filter(|f| !f.id.is_empty()) {
+        f.foto = foto_de(app, &f.cuenta, &f.id, f.propio);
+    }
+    filas
+}
+
 /// Para la conversación con alguien: 0 no tiene estados, 1 vistos, 2 alguno nuevo.
 fn marca(todas: &[(String, ChatStories)], cuenta: &str, chat: &str) -> i32 {
     let suyos = todas.iter().find(|(c, h)| c == cuenta && h.chat_id == chat && !h.is_self && !h.stories.is_empty());
@@ -233,7 +249,7 @@ pub fn pintar(app: &App) {
         v.ventana.set_puede_publicar(publica);
         let actual = v.actual.borrow();
         let activa = actual.as_ref().map(|a| (a.cuenta.as_str(), a.de.chat_id.as_str()));
-        v.ventana.set_filas(ModelRc::new(VecModel::from(filas(&todas, activa, ocultos, ahora))));
+        v.ventana.set_filas(ModelRc::new(VecModel::from(con_fotos(app, filas(&todas, activa, ocultos, ahora)))));
     }
     let (filtro, busqueda) = app.filtro_y_busqueda();
     let habia = !todas.is_empty();
@@ -248,7 +264,7 @@ pub fn pintar(app: &App) {
     } else {
         "No hay estados recientes."
     };
-    app.principal.set_estados(ModelRc::new(VecModel::from(filas(&todas, None, ocultos, ahora))));
+    app.principal.set_estados(ModelRc::new(VecModel::from(con_fotos(app, filas(&todas, None, ocultos, ahora)))));
     app.principal.set_estados_vacio(vacio.into());
 }
 
@@ -455,6 +471,7 @@ impl Visor {
     fn crear() -> Result<Rc<Self>, slint::PlatformError> {
         let ventana = VentanaEstados::new()?;
         crate::paquetes::vestir(&ventana);
+        crate::fotos::vestir(&ventana);
         let v = Rc::new(Self {
             ventana,
             actual: RefCell::default(),
@@ -584,6 +601,7 @@ impl Visor {
         let (fondo, tinta) = conversacion::colores_avatar(&de.title);
         let nombre = crate::texto::una_linea(&de.title);
         w.set_iniciales(conversacion::iniciales(&de.title).into());
+        w.set_foto_perfil(foto_de(app, cuenta, &de.chat_id, de.is_self));
         w.set_fondo(fondo);
         w.set_tinta(tinta);
         w.set_nombre_corto(nombre.split(' ').next().unwrap_or_default().into());

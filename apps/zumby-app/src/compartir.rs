@@ -112,6 +112,7 @@ impl Conversacion {
                     id: c.id.as_str().into(),
                     titulo: crate::texto::una_linea(&c.title).into(),
                     iniciales: conversacion::iniciales(&c.title).into(),
+                    foto: crate::fotos::clave(&self.cuenta, c.photo.as_deref()),
                     fondo,
                     tinta,
                     grupo: c.kind == ChatKind::Group,
