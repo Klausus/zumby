@@ -1119,3 +1119,31 @@ async fn copia_de_verdad() {
     println!("{n} mensajes");
     assert!(n > 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chats_silenciados() {
+    let p = Prueba::nueva("silenciados").await;
+    p.m.repasar_chats().await.unwrap();
+    p.eventos();
+    let mut almacen = p.m.almacen().unwrap();
+    let mut ajustes = p.m.cuenta().unwrap().settings();
+    let ana = quien(ANA).service_id_string();
+    ajustes.muted.insert(ana.clone(), ahora_ms() + 300);
+    ajustes.muted.insert(hex::encode(GRUPO), i64::MAX as u64);
+    ajustes.muted.insert(quien(MARC).service_id_string(), 5);
+    almacen.save_settings(&ajustes).await.unwrap();
+    *p.m.cuenta.borrow_mut() = Some(Manager::load_registered(almacen).await.unwrap());
+    let silencios = |eventos: Vec<(String, Value)>| -> Vec<(String, bool)> {
+        let chats = eventos.into_iter().filter(|(n, _)| n == events::CHAT_UPDATED);
+        let mut v: Vec<_> =
+            chats.map(|(_, c)| (c["title"].as_str().unwrap().into(), c["muted"] == Value::Bool(true))).collect();
+        v.sort();
+        v
+    };
+    // El de Marc ya ha pasado; el de Ana se acaba solo.
+    p.m.repasar_chats().await.unwrap();
+    assert_eq!(silencios(p.eventos()), [("Ana".into(), true), ("Grupo de pruebas".into(), true)]);
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    p.m.repasar_chats().await.unwrap();
+    assert_eq!(silencios(p.eventos()), [("Ana".into(), false)]);
+}

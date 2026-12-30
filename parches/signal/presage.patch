@@ -13,7 +13,7 @@ index cad4d4b..c9f1449 100644
  pub use self::registration::{Registration, RegistrationOptions};
  
 diff --git a/presage/src/manager/registered.rs b/presage/src/manager/registered.rs
-index 26c4cc8..19fb9b1 100644
+index 26c4cc8..9f5ea4e 100644
 --- a/presage/src/manager/registered.rs
 +++ b/presage/src/manager/registered.rs
 @@ -14,7 +14,7 @@ use libsignal_service::provisioning::ProvisioningSecrets;
@@ -583,7 +583,53 @@ index 26c4cc8..19fb9b1 100644
  }
  
  // Signal-Android and Signal-iOS drop messages whose body exceeds this.
-@@ -2715,16 +3030,10 @@ async fn save_message<S: Store>(
+@@ -2218,6 +2533,7 @@ async fn sync_from_storage_service<S: Store>(
+     debug!(count = ids.len(), "records listed in the storage service");
+ 
+     let (mut contacts, mut groups) = (0, 0);
++    let mut muted = Vec::new();
+     for chunk in ids.chunks(READ_CHUNK) {
+         let records = match storage
+             .read_items(chunk.to_vec(), Some(&manifest.record_ikm))
+@@ -2242,6 +2558,10 @@ async fn sync_from_storage_service<S: Store>(
+                     }
+                 }
+                 Some(storage_record::Record::Contact(record)) => {
++                    if let Some(aci) = crate::model::contacts::contact_record_aci(&record) {
++                        let aci = Aci::from(aci).service_id_string();
++                        muted.push((aci, record.muted_until_timestamp));
++                    }
+                     match save_contact_record(store, &record).await {
+                         Ok(true) => contacts += 1,
+                         Ok(false) => {}
+@@ -2249,6 +2569,8 @@ async fn sync_from_storage_service<S: Store>(
+                     }
+                 }
+                 Some(storage_record::Record::GroupV2(record)) => {
++                    let key = hex::encode(&record.master_key);
++                    muted.push((key, record.muted_until_timestamp));
+                     if let Ok(master_key) = GroupMasterKeyBytes::try_from(record.master_key.as_slice()) {
+                         if let Err(error) = store
+                             .set_blocked(&Thread::Group(master_key), record.blocked)
+@@ -2274,6 +2596,17 @@ async fn sync_from_storage_service<S: Store>(
+             }
+         }
+     }
++    // Those in the records that couldn't be read stay as they were.
++    super::settings::update_settings(store, settings, |s| {
++        for (chat, until) in muted {
++            if until == 0 {
++                s.muted.remove(&chat);
++            } else {
++                s.muted.insert(chat, until);
++            }
++        }
++    })
++    .await?;
+     debug!(contacts, groups, "synced from the storage service");
+     Ok(())
+ }
+@@ -2715,16 +3048,10 @@ async fn save_message<S: Store>(
                      if deleted_story {
                          debug!(ts, "story deleted");
                          None
@@ -603,7 +649,7 @@ index 26c4cc8..19fb9b1 100644
                      }
                  }
                  DataMessage {
-@@ -2742,44 +3051,8 @@ async fn save_message<S: Store>(
+@@ -2742,44 +3069,8 @@ async fn save_message<S: Store>(
              content: Some(SyncContent::DeleteForMe(ref delete)),
              ..
          }) => {
@@ -650,7 +696,7 @@ index 26c4cc8..19fb9b1 100644
              None
          }
          ContentBody::EditMessage(EditMessage {
-@@ -2966,11 +3239,34 @@ async fn upsert_contact_from_profile<S: Store>(
+@@ -2966,11 +3257,34 @@ async fn upsert_contact_from_profile<S: Store>(
      Ok(())
  }
  
@@ -685,7 +731,7 @@ index 26c4cc8..19fb9b1 100644
      trace!("setting account attributes");
  
      let pni_registration_id = data.pni_registration_id.ok_or(Error::RelinkNecessary)?;
-@@ -2996,14 +3292,7 @@ async fn set_account_attributes<S: Store>(
+@@ -2996,14 +3310,7 @@ async fn set_account_attributes<S: Store>(
              registration_lock: None,
              unidentified_access_key: Some(data.profile_key.derive_access_key().to_vec()),
              unrestricted_unidentified_access: false,
@@ -701,7 +747,7 @@ index 26c4cc8..19fb9b1 100644
              discoverable_by_phone_number: true,
              recovery_password: None,
              video: false,
-@@ -3064,3 +3353,33 @@ async fn register_pre_keys_kind<S: PreKeysStore>(
+@@ -3064,3 +3371,33 @@ async fn register_pre_keys_kind<S: PreKeysStore>(
      trace!("registered pre keys");
      Ok(())
  }
@@ -781,3 +827,49 @@ index 329f850..a055371 100644
          assert!(contact.phone_number.is_some());
      }
  
+diff --git a/presage/src/model/settings.rs b/presage/src/model/settings.rs
+index 4c82519..8ba4fa1 100644
+--- a/presage/src/model/settings.rs
++++ b/presage/src/model/settings.rs
+@@ -1,6 +1,10 @@
++use std::collections::BTreeMap;
++
+ use libsignal_service::proto::{sync_message::Configuration, AccountRecord, OptionalBool};
+ use serde::{Deserialize, Serialize};
+ 
++use crate::store::Thread;
++
+ /// Account-wide preferences, kept in sync with the other devices of the account.
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(default)]
+@@ -11,6 +15,8 @@ pub struct Settings {
+     pub unidentified_delivery_indicators: bool,
+     pub stories: bool,
+     pub story_view_receipts: Option<bool>,
++    /// Until when each chat is muted (milliseconds), by ACI or by group master key in hex.
++    pub muted: BTreeMap<String, u64>,
+ }
+ 
+ impl Default for Settings {
+@@ -22,11 +28,21 @@ impl Default for Settings {
+             unidentified_delivery_indicators: false,
+             stories: true,
+             story_view_receipts: None,
++            muted: BTreeMap::new(),
+         }
+     }
+ }
+ 
+ impl Settings {
++    /// Until when a chat is muted (milliseconds); 0 if it isn't.
++    pub fn muted_until(&self, thread: &Thread) -> u64 {
++        let key = match thread {
++            Thread::Contact(id) => id.service_id_string(),
++            Thread::Group(master_key) => hex::encode(master_key),
++        };
++        self.muted.get(&key).copied().unwrap_or_default()
++    }
++
+     /// Applies the fields present in a configuration sync message.
+     pub fn apply(&mut self, configuration: &Configuration) {
+         let Configuration {

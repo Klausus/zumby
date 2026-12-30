@@ -77,8 +77,9 @@ const MAX_PARTICIPANTES: usize = 50;
 /// Mensajes recientes en los que se busca el último que se ve.
 const RECIENTES: u64 = 40;
 /// Las marcas que deja `parches/signal/presage.patch` en los contactos: 1, en la lista del móvil;
-/// 2, oculto; 0, el resto. Al cambiar su significado, subirla: se vuelven a leer.
-const MARCAS_CONTACTOS: u32 = 2;
+/// 2, oculto; 0, el resto. Con ellas se leen los chats silenciados. Al cambiar lo que se saca,
+/// subirla: se vuelven a leer.
+const MARCAS_CONTACTOS: u32 = 3;
 /// Los que se leen cada vez para llenar una página.
 const BLOQUE: u64 = 100;
 /// Descargas a la vez.
@@ -587,8 +588,10 @@ fn sin_permiso(e: &Fallo) -> bool {
     texto.contains("Unauthorized") || texto.contains("UnexpectedStatusCode(403)") || texto.contains("StatusCode(401)")
 }
 
-/// Quita los mensajes temporales cuando les llega la hora.
+/// Quita los mensajes temporales cuando les llega la hora y avisa de los chats que dejan de estar
+/// silenciados.
 async fn caducar(m: Rc<Modulo>) {
+    let mut antes = ahora_ms();
     loop {
         let ahora = ahora_ms();
         let (vencidos, siguiente) = m.cambiar(|d| {
@@ -604,6 +607,14 @@ async fn caducar(m: Rc<Modulo>) {
         for (chat, marcas) in por_chat {
             m.olvidar(&chat, &marcas).await;
         }
+        let silencios = m.cuenta().map(|c| c.settings().muted).unwrap_or_default();
+        if silencios.values().any(|s| (antes..=ahora).contains(s))
+            && let Err(e) = m.repasar_chats().await
+        {
+            eprintln!("[mod-signal] al repasar los chats: {}", e.message);
+        }
+        antes = ahora;
+        let siguiente = siguiente.into_iter().chain(silencios.into_values().filter(|s| *s > ahora)).min();
         let hasta = siguiente.map_or(Duration::from_secs(3600), |s| Duration::from_millis(s.saturating_sub(ahora)));
         // Como mucho una hora: si el ordenador duerme, el reloj de tokio no cuenta.
         let _ = tokio::time::timeout(hasta.min(Duration::from_secs(3600)), m.caducidad.notified()).await;
@@ -783,6 +794,7 @@ impl Modulo {
         c.encryption = Some(Encryption::EndToEnd);
         c.unread = self.sin_leer(hilo).await?.iter().map(|m| m.3 as u32).sum();
         c.last_activity = ultimo.map(|m| m.date);
+        c.muted = self.cuenta()?.settings().muted_until(hilo) > ahora_ms();
         Ok(Some(c))
     }
 
@@ -847,12 +859,7 @@ impl Modulo {
             return Ok(());
         };
         nuevo.unread = nuevo.unread.saturating_sub(sumara);
-        // La fecha y los no leídos los lleva el núcleo con cada mensaje.
-        let igual = self
-            .dichos
-            .borrow()
-            .get(&id)
-            .is_some_and(|v| (&v.title, v.members, v.kind) == (&nuevo.title, nuevo.members, nuevo.kind));
+        let igual = self.dichos.borrow().get(&id).is_some_and(|v| misma_ficha(v, &nuevo));
         if !igual {
             self.salida.evento(events::CHAT_UPDATED, &nuevo);
             self.dichos.borrow_mut().insert(id, nuevo);
@@ -870,7 +877,7 @@ impl Modulo {
             self.salida.evento(events::CHAT_REMOVED, ChatRemovedEvent { chat_id: id });
         }
         for c in chats {
-            let igual = self.dichos.borrow().get(&c.id).is_some_and(|v| (&v.title, v.members) == (&c.title, c.members));
+            let igual = self.dichos.borrow().get(&c.id).is_some_and(|v| misma_ficha(v, &c));
             if !igual {
                 self.salida.evento(events::CHAT_UPDATED, &c);
                 self.dichos.borrow_mut().insert(c.id.clone(), c);
@@ -1860,11 +1867,20 @@ impl Modulo {
                 }
             }
             Some(Sinc::AttachmentBackfillResponse(r)) => self.resubidos(r),
-            Some(Sinc::Contacts(_) | Sinc::Blocked(_) | Sinc::FetchLatest(_)) => self.repasar_chats().await?,
+            Some(Sinc::Contacts(_) | Sinc::Blocked(_) | Sinc::FetchLatest(_)) => {
+                self.repasar_chats().await?;
+                // Puede haber chats recién silenciados.
+                self.caducidad.notify_one();
+            }
             _ => {}
         }
         Ok(())
     }
+}
+
+/// La fecha y los no leídos no cuentan: los lleva el núcleo con cada mensaje.
+fn misma_ficha(a: &ChatSummary, b: &ChatSummary) -> bool {
+    (&a.title, a.members, a.kind, a.muted) == (&b.title, b.members, b.kind, b.muted)
 }
 
 fn conversacion(hilo: &Thread) -> conversation_identifier::Identifier {
