@@ -58,6 +58,8 @@ pub struct Preferencias {
     /// Tu estado y tu mensaje personal, también en los servicios que los admiten (`perfil.rs`).
     pub compartir_estado: bool,
     pub compartir_mensaje: bool,
+    /// Lista del modo clásico: imágenes en lugar de iconos.
+    pub imagenes_lista: bool,
     /// Lo último que se sabe del mensaje personal en el servicio, por cuenta.
     pub sobre_mi: BTreeMap<String, String>,
     /// Emoticonos de texto (`emoticonos.rs`): ver `:)` como 🙂, también los de letras (`(L)`), y
@@ -109,6 +111,7 @@ impl Default for Preferencias {
             avisar_escribiendo: true,
             compartir_estado: true,
             compartir_mensaje: true,
+            imagenes_lista: false,
             sobre_mi: BTreeMap::new(),
             emoticonos: true,
             emoticonos_letras: false,
@@ -292,6 +295,7 @@ pub fn filas(
         for (cuenta, c) in chats {
             let (etiqueta, color_etiqueta) = cuentas::etiqueta(cuenta);
             let (punto, anillo) = presencia::colores(estado(cuenta, c), ahora);
+            let (fondo, tinta) = crate::conversacion::colores_avatar(&c.title);
             filas.push(FilaLista {
                 cabecera: false,
                 seccion: clave.as_str().into(),
@@ -309,6 +313,12 @@ pub fn filas(
                 favorito: prefs.es_favorito(cuenta, &c.id),
                 seleccionada: vista.seleccion.as_ref().is_some_and(|(a, b)| a == cuenta && b == &c.id),
                 cifrado: c.encryption == Some(Encryption::EndToEnd),
+                silenciado: c.muted,
+                presencia: c.kind == ChatKind::Direct,
+                foto: crate::fotos::clave(cuenta, c.photo.as_deref()),
+                iniciales: crate::conversacion::iniciales(&c.title).into(),
+                fondo,
+                tinta,
                 ..Default::default()
             });
         }

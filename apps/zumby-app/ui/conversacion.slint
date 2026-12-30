@@ -1764,6 +1764,8 @@ export component VentanaConversacion inherits Window {
     property <bool> con-columna: !root.lite && !root.canal && !root.comentarios;
     callback publicacion-vista(string);
     callback silenciar(bool);
+    // Modo lite: desde la lista, un chat cualquiera.
+    callback silenciar-chat(string, string, bool);
     callback compartir-canal();
     // El grupo lo creaste tú.
     in property <bool> es-tuyo;
@@ -2027,6 +2029,9 @@ export component VentanaConversacion inherits Window {
                 }
                 elegir(cuenta, chat) => {
                     root.elegir-chat(cuenta, chat);
+                }
+                silenciar(cuenta, chat, si) => {
+                    root.silenciar-chat(cuenta, chat, si);
                 }
                 modo-clasico => {
                     root.modo-clasico();

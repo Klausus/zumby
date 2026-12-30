@@ -3,7 +3,7 @@
 // el buscador y los chats de todas las cuentas; arriba las pestañas; abajo las cuentas.
 
 import { ListView, LineEdit } from "std-widgets.slint";
-import { Avatar, Estilo, Etiqueta, Foto, IconoGrupo, IconoBot, Punto } from "comunes.slint";
+import { Avatar, Estilo, Etiqueta, Foto, IconoGrupo, IconoBot, IconoSilencio, Punto } from "comunes.slint";
 import { EstadoModulo, BotonDescubrir } from "principal.slint";
 
 export struct FilaLite {
@@ -21,6 +21,7 @@ export struct FilaLite {
     tinta: color,
     grupo: bool,
     bot: bool,
+    silenciado: bool,
     // Chat individual: lleva el punto de presencia en la esquina del avatar (§5).
     presencia: bool,
     punto: color,
@@ -75,6 +76,7 @@ export component PanelLite inherits Rectangle {
     in-out property <string> busqueda;
     callback buscar(string);
     callback elegir(string, string);
+    callback silenciar(string, string, bool);
     callback modo-clasico();
     callback ajustes();
     callback descubrir(string);
@@ -249,11 +251,20 @@ export component PanelLite inherits Rectangle {
                         HorizontalLayout {
                             spacing: 6px;
                             Text {
-                                horizontal-stretch: 1;
+                                horizontal-stretch: c.silenciado ? 0 : 1;
+                                max-width: c.silenciado ? self.preferred-width : 10000px;
                                 text: c.titulo;
                                 font-weight: c.unread > 0 || c.abierta ? 600 : 400;
                                 color: Estilo.texto;
                                 overflow: elide;
+                            }
+
+                            if c.silenciado: HorizontalLayout {
+                                horizontal-stretch: 1;
+                                alignment: start;
+                                IconoSilencio {
+                                    y: (parent.height - self.height) / 2;
+                                }
                             }
 
                             Text {
@@ -300,6 +311,24 @@ export component PanelLite inherits Rectangle {
                     mouse-cursor: pointer;
                     clicked => {
                         root.elegir(c.cuenta, c.id);
+                    }
+                }
+
+                ContextMenuArea {
+                    Menu {
+                        MenuItem {
+                            title: "Abrir conversación";
+                            activated => {
+                                root.elegir(c.cuenta, c.id);
+                            }
+                        }
+
+                        MenuItem {
+                            title: c.silenciado ? "Quitar el silencio" : "Silenciar";
+                            activated => {
+                                root.silenciar(c.cuenta, c.id, !c.silenciado);
+                            }
+                        }
                     }
                 }
             }

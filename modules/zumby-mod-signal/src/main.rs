@@ -61,8 +61,8 @@ use zumby_protocol::{
     GetChatInfoParams, GetHistoryParams, HelloParams, HelloResult, LoggedInEvent, LoginParams, MarkReadParams,
     MediaKind, Message, MessageActions, MessageContent, MessageDeletedEvent, MessageEditedEvent, MessageRef,
     MessageStatus, Notification, OwnProfile, PROTOCOL_VERSION, PollAnonymity, PollLimits, QrCodeEvent, ReceiptEvent,
-    Response, RpcError, SendContactParams, SendMediaParams, SendPollParams, SendTextParams, TypingEvent, VoteParams,
-    events, methods,
+    Response, RpcError, SendContactParams, SendMediaParams, SendPollParams, SendTextParams, SetMutedParams,
+    TypingEvent, VoteParams, events, methods,
 };
 
 type Cuenta = Manager<SqliteStore, Registered>;
@@ -147,6 +147,8 @@ struct Modulo {
     envio: tokio::sync::Mutex<u64>,
     /// Hay un mensaje temporal nuevo contando.
     caducidad: Notify,
+    /// Turno para silenciar (`silenciar`).
+    silencios: futures::lock::Mutex<()>,
     descargas: Descargas,
     /// Los estados de cada chat, como los sabe el núcleo.
     estados_dichos: RefCell<BTreeMap<String, ChatStories>>,
@@ -424,6 +426,11 @@ async fn atender(m: &Rc<Modulo>, metodo: &str, params: Value) -> Result<Value, R
         // TODO(i18n): con Fluent (§9).
         methods::HIDE_STORIES => Err(error("los estados de alguien se ocultan desde el móvil")),
         methods::SET_CHAT_OPEN => Ok(Value::Null),
+        methods::SET_MUTED => {
+            let p: SetMutedParams = parametros(params)?;
+            m.silenciar(&p.chat_id, p.muted).await?;
+            Ok(Value::Null)
+        }
         otro => Err(RpcError::method_not_found(otro)),
     }
 }
@@ -934,6 +941,30 @@ impl Modulo {
                 self.dichos.borrow_mut().insert(c.id.clone(), c);
             }
         }
+        Ok(())
+    }
+
+    /// Silencia un chat para siempre, o deja de silenciarlo, en todos tus dispositivos.
+    async fn silenciar(&self, chat: &str, silenciado: bool) -> Result<(), RpcError> {
+        // TODO(i18n): con Fluent (§9).
+        let hilo = self.hilo(chat).await?;
+        // De uno en uno: cada cambio parte de lo que dejó el anterior.
+        let _turno = self.silencios.lock().await;
+        // Lo mismo que ponen sus apps.
+        let hasta = if silenciado { i64::MAX as u64 } else { 0 };
+        let mut cuenta = self.cuenta()?;
+        if !Box::pin(cuenta.set_muted_until(&hilo, hasta)).await.map_err(error_signal)? {
+            return Err(error("este chat solo se puede silenciar desde el móvil"));
+        }
+        // Ya está cambiado: si no se puede avisar ahora a los demás dispositivos, lo verán luego.
+        let tipo = sync_message::fetch_latest::Type::StorageManifest as i32;
+        let content = Some(sync_message::Content::FetchLatest(sync_message::FetchLatest { r#type: Some(tipo) }));
+        let aviso = SyncMessage { content, ..SyncMessage::with_padding(&mut rand::rng()) };
+        if let Err(e) = self.enviar(&Thread::Contact(self.yo()?.into()), |_| aviso).await {
+            eprintln!("[mod-signal] no se pudo avisar al móvil de un silencio: {}", e.message);
+        }
+        self.repasar_chats().await?;
+        self.caducidad.notify_one();
         Ok(())
     }
 

@@ -6,7 +6,7 @@
 
 import { FilaEstado, ListaEstados } from "estados.slint";
 import { ListView, Palette } from "std-widgets.slint";
-import { Avatar, Etiqueta, BarraTitulo, MarcoVentana, Estilo, Punto, IconoGrupo, IconoBot, Candado } from "comunes.slint";
+import { Avatar, Etiqueta, BarraTitulo, Foto, MarcoVentana, Estilo, Punto, IconoGrupo, IconoBot, IconoSilencio, Candado } from "comunes.slint";
 
 // Una fila de la lista: cabecera de sección o chat.
 export struct FilaLista {
@@ -33,6 +33,15 @@ export struct FilaLista {
     seleccionada: bool,
     // Cifrado de extremo a extremo: candadito tras el nombre.
     cifrado: bool,
+    // Silenciado en el servicio: campana tachada tras el nombre.
+    silenciado: bool,
+    // Chat individual: su punto de presencia dice algo.
+    presencia: bool,
+    // Con imágenes (`imagenes-lista`): la foto o, si no tiene, las iniciales o el icono.
+    foto: string,
+    iniciales: string,
+    fondo: color,
+    tinta: color,
 }
 
 export struct FiltroCuenta {
@@ -274,6 +283,8 @@ export component MainWindow inherits Window {
     in property <int> canales-sin-leer;
     in property <[FiltroCuenta]> filtros;
     in property <[FilaLista]> filas;
+    // Imágenes en lugar de iconos (Ajustes › Apariencia).
+    in property <bool> imagenes-lista;
     // Lo que se ve cuando no hay filas (sin resultados, "Próximamente"…).
     in property <string> vacio;
     in property <[EstadoModulo]> modulos;
@@ -293,6 +304,7 @@ export component MainWindow inherits Window {
     // Doble clic (o "Abrir conversación" en el menú): abrir la conversación.
     callback abrir(string, string);
     callback favorito(string, string);
+    callback silenciar(string, string, bool);
     callback anadir-cuenta();
     callback ajustes();
     callback modo-lite();
@@ -667,7 +679,7 @@ export component MainWindow inherits Window {
 
                 ListView {
                     for fila in root.filas: Rectangle {
-                        height: fila.cabecera ? (fila.seccion == root.filas[0].seccion ? 26px : 30px) : 38px;
+                        height: fila.cabecera ? (fila.seccion == root.filas[0].seccion ? 26px : 30px) : (root.imagenes-lista ? 46px : 38px);
                         clip: true;
                         background: fila.cabecera ? transparent : (fila.seleccionada ? #dbe9fb : (zona.has-hover ? #eef5fd : transparent));
 
@@ -707,21 +719,57 @@ export component MainWindow inherits Window {
                         }
 
                         if !fila.cabecera: HorizontalLayout {
-                            padding-left: fila.grupo ? 24px : 26px;
+                            padding-left: root.imagenes-lista ? 18px : (fila.grupo ? 24px : 26px);
                             padding-right: 12px;
                             spacing: 9px;
-                            if fila.grupo: VerticalLayout {
+                            if root.imagenes-lista: VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 34px;
+                                    height: 34px;
+                                    border-radius: 6px;
+                                    background: fila.fondo;
+                                    if fila.grupo: IconoGrupo {
+                                        width: 18px;
+                                        height: 18px;
+                                        stroke: fila.tinta;
+                                    }
+                                    if fila.bot: IconoBot {
+                                        width: 20px;
+                                        height: 20px;
+                                        stroke: fila.tinta;
+                                    }
+                                    if !fila.grupo && !fila.bot: Text {
+                                        text: fila.iniciales;
+                                        color: fila.tinta;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                    }
+
+                                    Foto {
+                                        clave: fila.foto;
+                                        radio: 6px;
+                                    }
+                                    if fila.presencia: Punto {
+                                        x: parent.width - self.width + 2px;
+                                        y: parent.height - self.height + 2px;
+                                        relleno: fila.punto;
+                                        anillo: fila.anillo;
+                                    }
+                                }
+                            }
+                            if fila.grupo && !root.imagenes-lista: VerticalLayout {
                                 alignment: center;
                                 IconoGrupo { }
                             }
-                            if !fila.grupo && !fila.bot: VerticalLayout {
+                            if !fila.grupo && !fila.bot && !root.imagenes-lista: VerticalLayout {
                                 alignment: center;
                                 Punto {
                                     relleno: fila.punto;
                                     anillo: fila.anillo;
                                 }
                             }
-                            if fila.bot: VerticalLayout {
+                            if fila.bot && !root.imagenes-lista: VerticalLayout {
                                 alignment: center;
                                 IconoBot { }
                             }
@@ -746,6 +794,14 @@ export component MainWindow inherits Window {
                                         width: 11px;
                                         height: 11px;
                                         color: #2a7a37;
+                                    }
+                                }
+
+                                if fila.silenciado: HorizontalLayout {
+                                    padding-left: 5px;
+                                    horizontal-stretch: 0;
+                                    IconoSilencio {
+                                        y: (parent.height - self.height) / 2;
                                     }
                                 }
 
@@ -806,6 +862,13 @@ export component MainWindow inherits Window {
                                     title: fila.favorito ? "Quitar de favoritos" : "Añadir a favoritos";
                                     activated => {
                                         root.favorito(fila.cuenta, fila.id);
+                                    }
+                                }
+
+                                MenuItem {
+                                    title: fila.silenciado ? "Quitar el silencio" : "Silenciar";
+                                    activated => {
+                                        root.silenciar(fila.cuenta, fila.id, !fila.silenciado);
                                     }
                                 }
                             }

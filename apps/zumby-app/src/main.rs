@@ -37,6 +37,7 @@
 //!                         sigue (`descubrir:ver-y-seguir`, las dos cosas); con `descubrir:publicaciones`,
 //!                         busca en las publicaciones (`descubrir:ver-publicacion`, y abre la primera); con --captura, la guarda (y la del canal, `RUTA-canal.png`)
 //!   --accion perfil:TEXTO cambia el mensaje personal, también en los servicios
+//!   --accion lista:QUE    «imagenes» (en lugar de iconos) o «silenciar=CUENTA/CHAT», separados por «+»; con --captura-lista
 //!   --accion formulario:QUE  (con --abrir) «encuesta», «contacto» o, para enviarlos, «encuesta-ya» y «contacto-ya»
 //!   --accion ID:QUE       (con --abrir) «editar», «eliminar» o «citado» (ir al mensaje al que
 //!                         responde) en el mensaje ID (o «ultimo»); con --enviar, guarda
@@ -470,6 +471,10 @@ fn conectar_principal(app: &Rc<App>) {
             })
         }
     });
+    p.on_silenciar({
+        let con = con.clone();
+        move |cuenta, chat, si| con(&|app| app.nucleo.silenciar(&cuenta, &chat, si))
+    });
     p.on_cambiar_estado({
         let con = con.clone();
         move |estado| {
@@ -663,6 +668,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     app.vigilar_presencia();
+    app.principal.set_imagenes_lista(app.prefs().imagenes_lista);
+    for que in op.accion.iter().filter_map(|a| a.strip_prefix("lista:")).flat_map(|a| a.split('+')) {
+        if que == "imagenes" {
+            app.principal.set_imagenes_lista(true);
+        } else if let Some((cuenta, chat)) = que.strip_prefix("silenciar=").and_then(|c| c.split_once('/')) {
+            let (p, cuenta, chat) = (app.principal.as_weak(), cuenta.to_string(), chat.to_string());
+            Timer::single_shot(Duration::from_secs(4), move || {
+                if let Some(p) = p.upgrade() {
+                    p.invoke_silenciar(cuenta.into(), chat.into(), true);
+                }
+            });
+        }
+    }
     if let Some(texto) = op.accion.as_deref().and_then(|a| a.strip_prefix("perfil:")).map(str::to_string) {
         let app = app.clone();
         Timer::single_shot(Duration::from_secs(3), move || {
@@ -1173,11 +1191,12 @@ impl App {
                 }
             }
             Aviso::Fallo { cuenta, chat, error } => {
-                let abierta = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
+                let abierta = self.conversaciones.borrow().get(&(cuenta.clone(), chat)).cloned();
                 match abierta {
                     Some(c) => c.envio.avisar(&c, error, true),
                     None => {
                         eprintln!("[zumby] {error}");
+                        self.contar(&cuenta, &error, Some(8));
                         if let Some(d) = self.descubrir.borrow().as_ref() {
                             d.fallo(&error);
                         }
@@ -2100,6 +2119,7 @@ impl App {
                 "avisar_escribiendo" => &mut p.avisar_escribiendo,
                 "compartir_estado" => &mut p.compartir_estado,
                 "compartir_mensaje" => &mut p.compartir_mensaje,
+                "imagenes_lista" => &mut p.imagenes_lista,
                 "emoticonos" => &mut p.emoticonos,
                 "emoticonos_letras" => &mut p.emoticonos_letras,
                 "emoticonos_enviar" => &mut p.emoticonos_enviar,
@@ -2119,6 +2139,9 @@ impl App {
             self.refrescar_chats();
         } else if clave == "emoticonos_enviar" {
             emoticonos::ajustar(&self.prefs());
+        }
+        if clave == "imagenes_lista" {
+            self.principal.set_imagenes_lista(marcada);
         }
         if clave == "compartir_estado" {
             perfil::poner_en_linea(self);

@@ -705,6 +705,7 @@ export component VentanaAjustes inherits Window {
     in property <bool> video-integrado-disponible: true;
     // Apariencia.
     in property <string> imagenes;
+    in property <bool> imagenes-lista;
     in-out property <string> modo: "clasico";
     in property <string> zumbidos-de;
     in property <bool> zumbido-abrir;
@@ -943,6 +944,43 @@ export component VentanaAjustes inherits Window {
                                             clicked => {
                                                 root.modo = "lite";
                                                 root.elegir("modo", "lite");
+                                            }
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        alignment: start;
+                                        Subtitulo {
+                                            text: "Lista de chats del modo clásico";
+                                        }
+
+                                        Text {
+                                            text: "· en el modo lite siempre se ven las imágenes";
+                                            font-size: 12px;
+                                            color: Estilo.secundario-2;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 18px;
+                                        alignment: start;
+                                        Opcion {
+                                            texto: "Solo iconos";
+                                            marcada: !root.imagenes-lista;
+                                            clicked => {
+                                                root.marcar("imagenes_lista", false);
+                                            }
+                                        }
+
+                                        Opcion {
+                                            texto: "Con imágenes";
+                                            marcada: root.imagenes-lista;
+                                            clicked => {
+                                                root.marcar("imagenes_lista", true);
                                             }
                                         }
                                     }

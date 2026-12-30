@@ -167,6 +167,451 @@ index 11e590d..3e9bbac 100644
                  process_prekey_bundle(
                      &pre_key_address,
                      &self
+diff --git a/src/storage_service.rs b/src/storage_service.rs
+index bd9df33..affe3fc 100644
+--- a/src/storage_service.rs
++++ b/src/storage_service.rs
+@@ -41,8 +41,8 @@ use sha2::Sha256;
+ use crate::configuration::Endpoint;
+ use crate::master_key::StorageServiceKey;
+ use crate::proto::{
+-    ManifestRecord, ReadOperation, StorageItem, StorageItems, StorageManifest,
+-    StorageRecord,
++    storage_record, ManifestRecord, ReadOperation, StorageItem, StorageItems,
++    StorageManifest, StorageRecord, WriteOperation,
+ };
+ use crate::push_service::protobuf::ProtobufResponseExt;
+ use crate::push_service::SignalServiceResponse;
+@@ -61,6 +61,9 @@ pub enum StorageServiceError {
+     /// because there's nothing the caller can do differently.
+     #[error("invalid storage service blob")]
+     Invalid,
++    /// Other devices kept writing at the same time.
++    #[error("the storage service kept changing")]
++    Conflict,
+     #[error("network / service error: {0}")]
+     Service(#[from] ServiceError),
+ }
+@@ -213,6 +216,153 @@ impl StorageService {
+             .collect()
+     }
+ 
++    /// Mutes the chat whose record `is_it` recognises until `until`
++    /// (milliseconds; 0 unmutes it), as `device`.
++    ///
++    /// Only that field of that record changes. Everything else is written
++    /// back byte by byte, so what other devices keep there and we don't know
++    /// (newer fields) isn't lost. `Ok(false)`: there is no such record.
++    pub async fn set_muted_until(
++        &self,
++        is_it: impl Fn(&StorageRecord) -> bool,
++        until: u64,
++        device: u32,
++    ) -> Result<bool, StorageServiceError> {
++        use crate::proto::manifest_record::identifier::Type;
++        const ATTEMPTS: usize = 4;
++        const READ_CHUNK: usize = 100;
++
++        for _ in 0..ATTEMPTS {
++            let current: StorageManifest = self
++                .service
++                .request(
++                    Method::GET,
++                    Endpoint::storage("/v1/storage/manifest"),
++                    HttpAuthOverride::Identified(self.credentials.clone()),
++                )?
++                .send()
++                .await?
++                .service_error_for_status()
++                .await?
++                .protobuf()
++                .await?;
++            let key = Self::manifest_key(&self.storage_key, current.version);
++            let manifest_bytes = decrypt(&key, &current.value)?;
++            let manifest = ManifestRecord::decode(&*manifest_bytes)?;
++            if manifest.version != current.version {
++                return Err(StorageServiceError::Invalid);
++            }
++
++            let ids: Vec<Vec<u8>> = manifest
++                .identifiers
++                .iter()
++                .filter(|id| {
++                    matches!(id.r#type(), Type::Contact | Type::Groupv2)
++                })
++                .map(|id| id.raw.clone())
++                .collect();
++            let mut found = None;
++            for chunk in ids.chunks(READ_CHUNK) {
++                let items = self.read_raw_items(chunk.to_vec()).await?;
++                for item in items {
++                    let key = Self::item_key(
++                        &self.storage_key,
++                        &item.key,
++                        Some(&manifest.record_ikm),
++                    );
++                    // One that can't be read isn't ours to change.
++                    let Ok(bytes) = decrypt(&key, &item.value) else {
++                        continue;
++                    };
++                    if StorageRecord::decode(&*bytes).is_ok_and(|r| is_it(&r)) {
++                        found = Some((item.key, bytes));
++                        break;
++                    }
++                }
++                if found.is_some() {
++                    break;
++                }
++            }
++            let Some((old_id, bytes)) = found else {
++                return Ok(false);
++            };
++
++            let mut new_id = vec![0u8; old_id.len().max(16)];
++            rand::rngs::OsRng
++                .try_fill_bytes(&mut new_id)
++                .expect("OS RNG available");
++            let Some(record) = with_muted_until(&bytes, until) else {
++                // It was already so.
++                return Ok(true);
++            };
++            let record = record?;
++            let new_manifest =
++                with_item_replaced(&manifest_bytes, &old_id, &new_id, device)?;
++
++            let version = current.version + 1;
++            let item_key = Self::item_key(
++                &self.storage_key,
++                &new_id,
++                Some(&manifest.record_ikm),
++            );
++            let operation = WriteOperation {
++                manifest: Some(StorageManifest {
++                    version,
++                    value: encrypt(
++                        &Self::manifest_key(&self.storage_key, version),
++                        &new_manifest,
++                    ),
++                }),
++                insert_item: vec![StorageItem {
++                    key: new_id,
++                    value: encrypt(&item_key, &record),
++                }],
++                delete_key: vec![old_id],
++                clear_all: false,
++            };
++            let response = self
++                .service
++                .request(
++                    Method::PUT,
++                    Endpoint::storage("/v1/storage"),
++                    HttpAuthOverride::Identified(self.credentials.clone()),
++                )?
++                .header("Content-Type", "application/x-protobuf")
++                .body(operation.encode_to_vec())
++                .send()
++                .await?;
++            // Another device wrote since we read: nothing was changed.
++            if response.status().as_u16() == 409 {
++                continue;
++            }
++            response.service_error_for_status().await?;
++            return Ok(true);
++        }
++        Err(StorageServiceError::Conflict)
++    }
++
++    async fn read_raw_items(
++        &self,
++        keys: Vec<Vec<u8>>,
++    ) -> Result<Vec<StorageItem>, StorageServiceError> {
++        let items: StorageItems = self
++            .service
++            .request(
++                Method::PUT,
++                Endpoint::storage("/v1/storage/read"),
++                HttpAuthOverride::Identified(self.credentials.clone()),
++            )?
++            .header("Content-Type", "application/x-protobuf")
++            .body(ReadOperation { read_key: keys }.encode_to_vec())
++            .send()
++            .await?
++            .service_error_for_status()
++            .await?
++            .protobuf()
++            .await?;
++        Ok(items.items)
++    }
++
+     // -- crypto ------------------------------------------------------------
+ 
+     /// Decrypt a [`StorageManifest`] into a [`ManifestRecord`].
+@@ -303,6 +453,153 @@ impl StorageService {
+     }
+ }
+ 
++/// A field of an encoded protobuf message.
++struct Field<'a> {
++    number: u32,
++    /// All of it, tag included.
++    whole: &'a [u8],
++    /// The contents, if it is length-delimited.
++    inner: Option<&'a [u8]>,
++}
++
++/// Splits an encoded message into its fields, known or not.
++fn fields(mut bytes: &[u8]) -> Result<Vec<Field<'_>>, StorageServiceError> {
++    use prost::encoding::{decode_varint, WireType};
++    let mut fields = Vec::new();
++    while !bytes.is_empty() {
++        let start = bytes;
++        let tag = decode_varint(&mut bytes)?;
++        let wire_type = WireType::try_from(tag & 7)?;
++        let number = u32::try_from(tag >> 3)
++            .map_err(|_| StorageServiceError::Invalid)?;
++        let mut inner = None;
++        let length = match wire_type {
++            WireType::Varint => {
++                decode_varint(&mut bytes)?;
++                0
++            },
++            WireType::SixtyFourBit => 8,
++            WireType::ThirtyTwoBit => 4,
++            WireType::LengthDelimited => {
++                let length = usize::try_from(decode_varint(&mut bytes)?)
++                    .map_err(|_| StorageServiceError::Invalid)?;
++                inner = Some(
++                    bytes.get(..length).ok_or(StorageServiceError::Invalid)?,
++                );
++                length
++            },
++            // Groups, which proto3 doesn't have.
++            _ => return Err(StorageServiceError::Invalid),
++        };
++        bytes = bytes.get(length..).ok_or(StorageServiceError::Invalid)?;
++        fields.push(Field {
++            number,
++            whole: &start[..start.len() - bytes.len()],
++            inner,
++        });
++    }
++    Ok(fields)
++}
++
++/// An encoded [`StorageRecord`] with another mute, and the rest as it was.
++/// `None` if it already had that one.
++fn with_muted_until(
++    record: &[u8],
++    until: u64,
++) -> Option<Result<Vec<u8>, StorageServiceError>> {
++    use prost::encoding::{bytes as bytes_field, uint64};
++    use storage_record::Record;
++
++    let change = || {
++        let mut expected = StorageRecord::decode(record)?;
++        // The field of the record in `StorageRecord`, and that of the mute in it.
++        let (kind, muted) = match &mut expected.record {
++            Some(Record::Contact(r)) if r.muted_until_timestamp != until => {
++                r.muted_until_timestamp = until;
++                (1, 13)
++            },
++            Some(Record::GroupV2(r)) if r.muted_until_timestamp != until => {
++                r.muted_until_timestamp = until;
++                (3, 6)
++            },
++            Some(Record::Contact(_) | Record::GroupV2(_)) => return Ok(None),
++            _ => return Err(StorageServiceError::Invalid),
++        };
++        let mut out = Vec::with_capacity(record.len() + 16);
++        for field in fields(record)? {
++            let Some(inner) = field.inner.filter(|_| field.number == kind)
++            else {
++                out.extend_from_slice(field.whole);
++                continue;
++            };
++            let mut changed = Vec::with_capacity(inner.len() + 12);
++            for f in fields(inner)? {
++                if f.number != muted {
++                    changed.extend_from_slice(f.whole);
++                }
++            }
++            if until != 0 {
++                uint64::encode(muted, &until, &mut changed);
++            }
++            bytes_field::encode(kind, &changed, &mut out);
++        }
++        // Whatever happens, never write anything but that change.
++        if StorageRecord::decode(&*out)? != expected {
++            return Err(StorageServiceError::Invalid);
++        }
++        Ok(Some(out))
++    };
++    change().transpose()
++}
++
++/// The next version of an encoded [`ManifestRecord`]: an item has another id,
++/// and the rest is as it was.
++fn with_item_replaced(
++    manifest: &[u8],
++    old_id: &[u8],
++    new_id: &[u8],
++    device: u32,
++) -> Result<Vec<u8>, StorageServiceError> {
++    use prost::encoding::{bytes as bytes_field, uint32, uint64};
++
++    let mut expected = ManifestRecord::decode(manifest)?;
++    expected.version += 1;
++    expected.source_device = device;
++    let mut same = expected.identifiers.iter_mut().filter(|i| i.raw == old_id);
++    match (same.next(), same.next()) {
++        (Some(id), None) => id.raw = new_id.to_vec(),
++        _ => return Err(StorageServiceError::Invalid),
++    }
++
++    let mut out = Vec::with_capacity(manifest.len() + 16);
++    uint64::encode(1, &expected.version, &mut out);
++    uint32::encode(3, &device, &mut out);
++    for field in fields(manifest)? {
++        match (field.number, field.inner) {
++            (1 | 3, _) => {},
++            (2, Some(inner)) => {
++                let id = fields(inner)?;
++                if !id.iter().any(|f| f.number == 1 && f.inner == Some(old_id))
++                {
++                    out.extend_from_slice(field.whole);
++                    continue;
++                }
++                let mut changed = Vec::new();
++                bytes_field::encode(1, &new_id.to_vec(), &mut changed);
++                for f in id.iter().filter(|f| f.number != 1) {
++                    changed.extend_from_slice(f.whole);
++                }
++                bytes_field::encode(2, &changed, &mut out);
++            },
++            _ => out.extend_from_slice(field.whole),
++        }
++    }
++    if ManifestRecord::decode(&*out)? != expected {
++        return Err(StorageServiceError::Invalid);
++    }
++    Ok(out)
++}
++
+ /// AES-256-GCM decrypt of `iv(12) || ciphertext+tag`.
+ fn decrypt(
+     key: &[u8; 32],
+@@ -414,6 +711,111 @@ mod tests {
+         );
+     }
+ 
++    /// A field that this version of the protocol doesn't know.
++    const UNKNOWN: &[u8] = &[0xfa, 0x3f, 0x03, b'n', b'e', b'w'];
++
++    fn contains(bytes: &[u8], what: &[u8]) -> bool {
++        bytes.windows(what.len()).any(|w| w == what)
++    }
++
++    #[test]
++    fn muting_changes_nothing_else() {
++        use crate::proto::{ContactRecord, GroupV2Record};
++        use storage_record::Record;
++
++        let contact = |muted_until_timestamp| ContactRecord {
++            aci: "aci".into(),
++            given_name: "Ana".into(),
++            blocked: true,
++            hidden: true,
++            note: "a note".into(),
++            muted_until_timestamp,
++            ..Default::default()
++        };
++        // As a newer app would write it.
++        let mut inner = contact(5).encode_to_vec();
++        inner.extend_from_slice(UNKNOWN);
++        let mut record = Vec::new();
++        prost::encoding::bytes::encode(1, &inner, &mut record);
++        record.extend_from_slice(UNKNOWN);
++
++        for until in [0, 7, i64::MAX as u64] {
++            let new = with_muted_until(&record, until).unwrap().unwrap();
++            let expected = StorageRecord {
++                record: Some(Record::Contact(contact(until))),
++            };
++            assert_eq!(StorageRecord::decode(&*new).unwrap(), expected);
++            let outer = fields(&new).unwrap();
++            assert_eq!(outer.len(), 2);
++            assert!(contains(outer[0].inner.unwrap(), UNKNOWN));
++            assert_eq!(outer[1].whole, UNKNOWN);
++        }
++        // Nothing to write.
++        assert!(with_muted_until(&record, 5).is_none());
++
++        let group = StorageRecord {
++            record: Some(Record::GroupV2(GroupV2Record {
++                master_key: vec![7; 32],
++                hide_story: true,
++                ..Default::default()
++            })),
++        };
++        let new = with_muted_until(&group.encode_to_vec(), 9)
++            .unwrap()
++            .unwrap();
++        let Some(Record::GroupV2(g)) =
++            StorageRecord::decode(&*new).unwrap().record
++        else {
++            panic!("not a group")
++        };
++        assert_eq!(
++            (g.muted_until_timestamp, g.hide_story, g.master_key),
++            (9, true, vec![7; 32])
++        );
++
++        // Neither a contact nor a group, or broken.
++        let empty = StorageRecord { record: None }.encode_to_vec();
++        assert!(with_muted_until(&empty, 9).unwrap().is_err());
++        assert!(with_muted_until(&record[..9], 9).unwrap().is_err());
++    }
++
++    #[test]
++    fn the_manifest_keeps_the_other_items() {
++        use crate::proto::manifest_record::{identifier::Type, Identifier};
++        let id = |n: u8, t: i32| Identifier {
++            raw: vec![n; 16],
++            r#type: t,
++        };
++        let manifest = ManifestRecord {
++            version: 41,
++            source_device: 1,
++            // 200: a type that we don't know.
++            identifiers: vec![
++                id(1, Type::Account as i32),
++                id(2, Type::Contact as i32),
++                id(3, 200),
++            ],
++            record_ikm: vec![8; 32],
++        };
++        let mut bytes = manifest.encode_to_vec();
++        bytes.extend_from_slice(UNKNOWN);
++
++        let new = with_item_replaced(&bytes, &[2; 16], &[9; 16], 3).unwrap();
++        let mut expected = manifest.clone();
++        expected.version = 42;
++        expected.source_device = 3;
++        expected.identifiers[1].raw = vec![9; 16];
++        assert_eq!(ManifestRecord::decode(&*new).unwrap(), expected);
++        assert!(contains(&new, UNKNOWN));
++
++        // It isn't there, or it is twice.
++        assert!(with_item_replaced(&bytes, &[5; 16], &[9; 16], 3).is_err());
++        let mut twice = manifest;
++        twice.identifiers.push(id(2, Type::Contact as i32));
++        let twice = twice.encode_to_vec();
++        assert!(with_item_replaced(&twice, &[2; 16], &[9; 16], 3).is_err());
++    }
++
+     #[test]
+     fn wrong_key_fails_to_decrypt() {
+         let a = StorageServiceKey { inner: [1u8; 32] };
 diff --git a/src/websocket/sender.rs b/src/websocket/sender.rs
 index b7fe082..e1a5934 100644
 --- a/src/websocket/sender.rs

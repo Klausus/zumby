@@ -93,6 +93,10 @@ impl Lite {
                 })
             }
         });
+        v.on_silenciar_chat({
+            let con = con.clone();
+            move |cuenta, chat, si| con(&|_, app| app.nucleo.silenciar(&cuenta, &chat, si))
+        });
         v.on_elegir_pestana({
             let con = con.clone();
             move |i| con(&|l, app| l.activar(app, i as usize))
@@ -515,6 +519,7 @@ fn filas(
                 tinta,
                 grupo: c.kind == ChatKind::Group,
                 bot: c.kind == ChatKind::Bot,
+                silenciado: c.muted,
                 abierta,
                 activa,
             }
