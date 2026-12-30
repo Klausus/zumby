@@ -23,6 +23,7 @@ publish = false
 # lo que cambia (ver parches/softbuffer/LEEME-ZUMBY.md).
 [patch.crates-io]
 softbuffer = { path = "parches/softbuffer" }
+parley = { path = "parches/parley" }
 
 [profile.release]
 lto = "thin"

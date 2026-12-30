@@ -250,7 +250,11 @@ fn opciones() -> Opciones {
             "--estados" => o.estados = args.next(),
             "--descubrir" => o.descubrir = args.next(),
             "--salir-tras" => o.salir_tras = args.next().and_then(|s| s.parse().ok()),
-            otro => eprintln!("[zumby] opción desconocida: {otro}"),
+            // Sin arrancar: con una opción mal escrita se abriría con los datos de siempre.
+            otro => {
+                eprintln!("[zumby] opción desconocida: {otro}");
+                std::process::exit(2);
+            }
         }
     }
     o
@@ -516,6 +520,18 @@ fn conectar_principal(app: &Rc<App>) {
     });
 }
 
+/// Una sola copia de la app por carpeta de datos: dos a la vez usarían la misma sesión de cada
+/// servicio y se quitarían la conexión la una a la otra. El bloqueo dura lo que el fichero abierto
+/// (también se suelta si la app se cae). Si no se puede crear el fichero, se sigue sin él.
+fn reservar(datos: &Path) -> Option<Option<std::fs::File>> {
+    let _ = std::fs::create_dir_all(datos);
+    let Ok(f) = std::fs::File::create(datos.join("abierta.lock")) else { return Some(None) };
+    match f.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => None,
+        _ => Some(Some(f)),
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let op = opciones();
     let (datos, desarrollo) = match &op.datos {
@@ -523,6 +539,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         None => carpeta_datos(),
     };
     eprintln!("[zumby] datos en {}", datos.display());
+    let Some(_unica) = reservar(&datos) else {
+        eprintln!("[zumby] ya hay otra copia de Zumby abierta con esos datos");
+        std::process::exit(1);
+    };
     let prefs = lista::Preferencias::cargar(&datos);
     emoticonos::ajustar(&prefs);
 
