@@ -686,6 +686,21 @@ fn atender(
             datos::dejar(p.chat_id);
             Ok(Value::Null)
         }
+        methods::SET_ONLINE => {
+            let p: zumby_protocol::SetOnlineParams = parametros(params)?;
+            eprintln!("[mod-fake] {}", if p.online { "en línea" } else { "sin conexión" });
+            Ok(Value::Null)
+        }
+        methods::SET_ABOUT => {
+            let p: zumby_protocol::SetAboutParams = parametros(params)?;
+            if p.about.chars().count() > 70 {
+                return Err(RpcError::new(1000, "Pruebas solo admite 70 letras"));
+            }
+            eprintln!("[mod-fake] mensaje personal: {}", p.about);
+            let perfil = zumby_protocol::OwnProfile { about: Some(p.about), ..Default::default() };
+            despues.push((events::OWN_PROFILE, json!(perfil)));
+            Ok(Value::Null)
+        }
         methods::SET_TYPING => {
             let p: zumby_protocol::SetTypingParams = parametros(params)?;
             eprintln!("[mod-fake] en el chat {} {}", p.chat_id, if p.typing { "escribes" } else { "ya no escribes" });
@@ -772,6 +787,8 @@ fn capacidades() -> Capabilities {
         edit: true,
         delete: true,
         presence: true,
+        own_presence: true,
+        own_about: true,
         typing: true,
         receipts: true,
         bots: true,

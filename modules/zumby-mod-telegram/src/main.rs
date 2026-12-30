@@ -35,9 +35,9 @@ use zumby_protocol::{
 };
 use zumby_protocol::{
     ChatRemovedEvent, CheckChatsParams, ForwardParams, FoundChat, FoundPost, FoundPosts, HideStoriesParams,
-    JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, PostSearchLimits,
-    PostStoryParams, SearchPostsParams, SearchPublicParams, SetChatOpenParams, SetMutedParams, StoryAudience,
-    StoryPermission, StoryViewer, StoryViewers, StoryViewersParams, ViewMessagesParams,
+    JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, OwnProfile, PostSearchLimits,
+    PostStoryParams, SearchPostsParams, SearchPublicParams, SetAboutParams, SetChatOpenParams, SetMutedParams,
+    SetOnlineParams, StoryAudience, StoryPermission, StoryViewer, StoryViewers, StoryViewersParams, ViewMessagesParams,
 };
 use zumby_protocol::{CloseWebAppParams, OpenWebAppParams, SendWebAppDataParams, WebAppRequestParams};
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
@@ -148,6 +148,7 @@ struct Estado {
     /// el cliente y, en el nuevo, se manda este número. Por el canal va la respuesta a `login`.
     telefono_pendiente: Option<(String, oneshot::Sender<Result<(), RpcError>>)>,
     yo: Option<i64>,
+    perfil: OwnProfile,
     /// Silencio por defecto de los chats privados, los grupos y los canales.
     silencio_ambito: [bool; 3],
     usuarios: HashMap<i64, (String, bool)>,
@@ -593,6 +594,28 @@ async fn atender_chat(m: &Arc<Modulo>, metodo: &str, params: Value, hilo: Option
             }
             Ok(Value::Null)
         }
+        methods::SET_ONLINE => {
+            let p: SetOnlineParams = parametros(params)?;
+            let valor = enums::OptionValue::Boolean(types::OptionValueBoolean { value: p.online });
+            functions::set_option("online".into(), Some(valor), m.cliente()).await.map_err(error_td)?;
+            Ok(Value::Null)
+        }
+        methods::SET_ABOUT => {
+            let p: SetAboutParams = parametros(params)?;
+            let bio = p.about.split_whitespace().collect::<Vec<_>>().join(" ");
+            // TDLib la cortaría sin decir nada.
+            let maximo = match functions::get_option("bio_length_max".into(), m.cliente()).await {
+                Ok(enums::OptionValue::Integer(n)) => n.value as usize,
+                _ => 70,
+            };
+            if bio.chars().count() > maximo {
+                // TODO(i18n): con Fluent (§9).
+                return Err(RpcError::new(1000, format!("Telegram solo admite {maximo} letras")));
+            }
+            functions::set_bio(bio.clone(), m.cliente()).await.map_err(error_td)?;
+            cambio_perfil(m, |p| p.about = Some(bio));
+            Ok(Value::Null)
+        }
         methods::SET_TYPING => {
             let p: SetTypingParams = parametros(params)?;
             let accion = if p.typing { enums::ChatAction::Typing } else { enums::ChatAction::Cancel };
@@ -747,6 +770,8 @@ fn capacidades() -> Capabilities {
         phone_login: true,
         typing: true,
         presence: true,
+        own_presence: true,
+        own_about: true,
         edit: true,
         delete: true,
         receipts: true,
@@ -2043,6 +2068,14 @@ fn atender_update(m: &Arc<Modulo>, update: enums::Update) {
                 estado.usuarios_con_historias.remove(&u.id);
             }
             estado.presencias.insert(u.id, presencia(&u.status));
+            let soy_yo = estado.yo == Some(u.id);
+            drop(estado);
+            if soy_yo {
+                cambio_perfil(m, |p| p.photo = foto_de_usuario(&u));
+            }
+        }
+        U::UserFullInfo(u) if m.estado().yo == Some(u.user_id) => {
+            cambio_perfil(m, |p| p.about = Some(u.user_full_info.bio.map(|b| b.text).unwrap_or_default()));
         }
         U::ChatActiveStories(u) => cambio_historias(m, u.active_stories),
         U::StoryPostSucceeded(u) => confirmar_historia(m, u.old_story_id, Ok(())),
@@ -2503,9 +2536,33 @@ async fn avisar_vinculada(m: Arc<Modulo>) {
             m.estado().yo = Some(yo.id);
             let nombre = format!("{} {}", yo.first_name, yo.last_name).trim().to_string();
             m.salida.evento(events::LOGGED_IN, LoggedInEvent { display_name: nombre });
+            let about = match functions::get_user_full_info(yo.id, m.cliente()).await {
+                Ok(enums::UserFullInfo::UserFullInfo(i)) => Some(i.bio.map(|b| b.text).unwrap_or_default()),
+                Err(_) => None,
+            };
+            cambio_perfil(&m, |p| *p = OwnProfile { about, photo: foto_de_usuario(&yo) });
         }
         Err(e) => eprintln!("[mod-telegram] getMe: {}", e.message),
     }
+}
+
+/// Lo que ven de ti los demás: se avisa solo si cambia.
+fn cambio_perfil(m: &Modulo, cambio: impl FnOnce(&mut OwnProfile)) {
+    let perfil = {
+        let mut estado = m.estado();
+        let antes = estado.perfil.clone();
+        cambio(&mut estado.perfil);
+        if estado.perfil == antes {
+            return;
+        }
+        estado.perfil.clone()
+    };
+    m.salida.evento(events::OWN_PROFILE, perfil);
+}
+
+/// La foto de un usuario, en pequeño (160 px).
+fn foto_de_usuario(u: &types::User) -> Option<String> {
+    u.profile_photo.as_ref().map(|f| convertir::id_fichero(&f.small))
 }
 
 async fn poner_parametros(m: &Modulo) -> Result<(), String> {

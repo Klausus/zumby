@@ -283,6 +283,7 @@ export component MainWindow inherits Window {
     callback cerrar();
     callback cambiar-estado(string);
     callback mensaje-personal-editado(string);
+    callback mensaje-personal-escrito();
     callback cambiar-pestana(int);
     callback buscar(string);
     callback filtrar(string);
@@ -486,6 +487,11 @@ export component MainWindow inherits Window {
                                 texto <=> root.mensaje-personal;
                                 editado(t) => {
                                     root.mensaje-personal-editado(t);
+                                }
+                                changed enfocada => {
+                                    if (!self.enfocada) {
+                                        root.mensaje-personal-escrito();
+                                    }
                                 }
                             }
                         }

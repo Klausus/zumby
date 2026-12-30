@@ -798,6 +798,9 @@ impl Conversacion {
                         }
                     });
                 }
+                if crate::perfil::anotar(evento) {
+                    con(&|_, app| crate::perfil::poner_en_linea(app));
+                }
                 // Arrastrar ficheros a la ventana los adjunta.
                 match evento {
                     winit::event::WindowEvent::HoveredFile(_) => con(&|c, _| c.ventana.set_arrastrando(true)),

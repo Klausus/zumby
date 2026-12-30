@@ -744,6 +744,8 @@ export component VentanaAjustes inherits Window {
     in property <string> carpeta-datos;
     in property <string> donde-clave;
     in property <bool> avisar-escribiendo;
+    in property <bool> compartir-estado;
+    in property <bool> compartir-mensaje;
 
     callback arrastrar();
     callback cerrar();
@@ -1489,6 +1491,36 @@ export component VentanaAjustes inherits Window {
 
                                     Nota {
                                         text: "En Signal manda también su propio ajuste, que se cambia en el móvil.";
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        Casilla {
+                                            texto: "Aparecer en línea en Telegram mientras uso Zumby";
+                                            marcada: root.compartir-estado;
+                                            cambiada(m) => {
+                                                root.marcar("compartir_estado", m);
+                                            }
+                                        }
+                                    }
+
+                                    Nota {
+                                        text: "Solo con el estado «Disponible». Mientras estás en línea, el móvil puede tardar más en avisarte.";
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        Casilla {
+                                            texto: "Usar mi mensaje personal como biografía de Telegram";
+                                            marcada: root.compartir-mensaje;
+                                            cambiada(m) => {
+                                                root.marcar("compartir_mensaje", m);
+                                            }
+                                        }
+                                    }
+
+                                    Nota {
+                                        text: "Se cambia al escribir uno nuevo, en todas tus cuentas de Telegram.";
                                     }
                                 }
 

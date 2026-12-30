@@ -2,7 +2,7 @@
 //! ventana principal, y guarda las preferencias de la lista (estado, mensaje personal,
 //! favoritos y secciones plegadas) en `<datos>/preferencias.json`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -55,6 +55,11 @@ pub struct Preferencias {
     pub barra_formato: bool,
     /// Los demás ven que estás escribiendo.
     pub avisar_escribiendo: bool,
+    /// Tu estado y tu mensaje personal, también en los servicios que los admiten (`perfil.rs`).
+    pub compartir_estado: bool,
+    pub compartir_mensaje: bool,
+    /// Lo último que se sabe del mensaje personal en el servicio, por cuenta.
+    pub sobre_mi: BTreeMap<String, String>,
     /// Emoticonos de texto (`emoticonos.rs`): ver `:)` como 🙂, también los de letras (`(L)`), y
     /// enviarlos ya como emoji.
     pub emoticonos: bool,
@@ -102,6 +107,9 @@ impl Default for Preferencias {
             stickers_siempre: false,
             barra_formato: false,
             avisar_escribiendo: true,
+            compartir_estado: true,
+            compartir_mensaje: true,
+            sobre_mi: BTreeMap::new(),
             emoticonos: true,
             emoticonos_letras: false,
             emoticonos_enviar: false,

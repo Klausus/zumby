@@ -988,3 +988,22 @@ fn comentarios_de_un_canal() {
     drop(nucleo);
     let _ = std::fs::remove_dir_all(datos);
 }
+
+#[test]
+fn mensaje_personal_y_en_linea() {
+    let datos = carpeta("perfil");
+    let (tx, rx) = mpsc::channel();
+    let nucleo = Nucleo::arrancar(&datos, &Clave::generar().unwrap(), vec![cuenta(&[])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+    nucleo.poner_en_linea(true);
+    esperar(&rx, |a| matches!(a, Aviso::Chats { .. }));
+    nucleo.poner_mensaje_personal("De viaje");
+    esperar(&rx, |a| matches!(a, Aviso::Perfil { perfil, .. } if perfil.about.as_deref() == Some("De viaje")));
+    nucleo.poner_mensaje_personal(&"a".repeat(71));
+    let largo = |a: &Aviso| matches!(a, Aviso::MensajePersonal { error: Some(e), .. } if e.contains("70 letras"));
+    esperar(&rx, largo);
+    drop(nucleo);
+    let _ = std::fs::remove_dir_all(&datos);
+}

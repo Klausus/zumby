@@ -31,9 +31,9 @@ use zumby_protocol::{
 };
 use zumby_protocol::{
     ChatRemovedEvent, CheckChatsParams, ForwardParams, FoundChat, FoundPosts, HideStoriesParams, JoinChatParams,
-    JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, PostStoryParams, SearchPostsParams,
-    SearchPublicParams, SetChatOpenParams, SetMutedParams, StoryPermission, StoryViewers, StoryViewersParams,
-    ViewMessagesParams,
+    JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, OwnProfile, PostStoryParams, SearchPostsParams,
+    SearchPublicParams, SetAboutParams, SetChatOpenParams, SetMutedParams, SetOnlineParams, StoryPermission,
+    StoryViewers, StoryViewersParams, ViewMessagesParams,
 };
 use zumby_protocol::{
     CloseWebAppParams, OpenWebAppParams, SendWebAppDataParams, WebApp, WebAppRequestParams, WebAppSource,
@@ -280,6 +280,16 @@ pub enum Aviso {
         cuenta: String,
         evento: PresenceEvent,
     },
+    /// Lo que ven de ti los demás en esa cuenta.
+    Perfil {
+        cuenta: String,
+        perfil: OwnProfile,
+    },
+    /// Lo que ha pasado con [`Nucleo::poner_mensaje_personal`] en una cuenta que lo admite.
+    MensajePersonal {
+        cuenta: String,
+        error: Option<String>,
+    },
     /// Por dónde va el historial que manda el móvil al vincular.
     HistorialDelMovil {
         cuenta: String,
@@ -412,6 +422,8 @@ struct Interno {
     /// Chats abiertos (cuenta, chat) y en cuántas ventanas: al pasar de pestaña a ventana hay un
     /// momento con dos.
     abiertos: Mutex<HashMap<(String, String), u32>>,
+    /// Lo último que ha dicho [`Nucleo::poner_en_linea`].
+    en_linea: AtomicBool,
 }
 
 impl Interno {
@@ -489,6 +501,7 @@ impl Nucleo {
         let (tx, rx) = mpsc::unbounded_channel();
         let interno = Arc::new(Interno {
             abiertos: Mutex::default(),
+            en_linea: AtomicBool::new(false),
             cuentas: RwLock::new(HashMap::new()),
             avisar: Arc::new(avisar),
             carpeta: carpeta.to_path_buf(),
@@ -1378,6 +1391,33 @@ impl Nucleo {
         });
     }
 
+    /// Los demás te ven en línea, o no, en los servicios que lo admiten.
+    pub fn poner_en_linea(&self, en_linea: bool) {
+        let Some(runtime) = &self.runtime else { return };
+        if self.interno.en_linea.swap(en_linea, Ordering::SeqCst) == en_linea {
+            return;
+        }
+        for (cuenta, _) in self.interno.todas() {
+            runtime.spawn(decir_en_linea(self.interno.clone(), cuenta));
+        }
+    }
+
+    /// Cambia tu mensaje personal en los servicios que lo admiten (`Aviso::MensajePersonal`).
+    pub fn poner_mensaje_personal(&self, texto: &str) {
+        let Some(runtime) = &self.runtime else { return };
+        for (cuenta, viva) in self.interno.todas() {
+            let avisar = self.interno.avisar.clone();
+            let params = SetAboutParams { about: texto.to_string() };
+            runtime.spawn(async move {
+                if !capacidades(&viva).await.is_ok_and(|c| c.own_about) {
+                    return;
+                }
+                let error = viva.cuenta.llamar(methods::SET_ABOUT, json!(params)).await.err();
+                avisar(Aviso::MensajePersonal { cuenta, error: error.map(|e| e.to_string()) });
+            });
+        }
+    }
+
     /// Avisa de que estás escribiendo, o de que lo has dejado. Si falla, no importa.
     pub fn escribiendo(&self, cuenta: &str, chat: &str, escribe: bool) {
         let Some(runtime) = &self.runtime else { return };
@@ -1581,6 +1621,20 @@ impl Drop for Nucleo {
     }
 }
 
+async fn capacidades(viva: &CuentaViva) -> Result<Capabilities, NucleoError> {
+    let valor = viva.cuenta.llamar(methods::GET_CAPABILITIES, Value::Null).await?;
+    Ok(serde_json::from_value(valor).map_err(ModuloError::from)?)
+}
+
+/// Si falla, no importa: lo peor es no salir en línea.
+async fn decir_en_linea(interno: Arc<Interno>, cuenta: String) {
+    let Ok(viva) = interno.cuenta(&cuenta) else { return };
+    if capacidades(&viva).await.is_ok_and(|c| c.own_presence) {
+        let online = interno.en_linea.load(Ordering::SeqCst);
+        let _ = viva.cuenta.llamar(methods::SET_ONLINE, json!(SetOnlineParams { online })).await;
+    }
+}
+
 /// Atiende lo que llega del supervisor (estados y eventos de los módulos de todas las cuentas).
 async fn atender_eventos(interno: Arc<Interno>, mut rx: mpsc::UnboundedReceiver<Evento>) {
     while let Some(Evento { cuenta, evento }) = rx.recv().await {
@@ -1601,6 +1655,10 @@ async fn atender_eventos(interno: Arc<Interno>, mut rx: mpsc::UnboundedReceiver<
             EventoCuenta::Modulo(n) if n.method == events::LOGGED_IN => {
                 if let Err(e) = atender_evento_modulo(&interno, &cuenta, n) {
                     eprintln!("[nucleo] {cuenta}: {e}");
+                }
+                // Al arrancar, el módulo no está en línea.
+                if interno.en_linea.load(Ordering::SeqCst) {
+                    tokio::spawn(decir_en_linea(interno.clone(), cuenta.clone()));
                 }
                 tokio::spawn(sincronizar(interno.clone(), cuenta.clone()));
             }
@@ -1699,6 +1757,10 @@ fn atender_evento_modulo(interno: &Interno, cuenta: &str, n: Notification) -> Re
         events::HISTORY_SYNC => {
             let estado: HistorySyncEvent = serde_json::from_value(params).map_err(json)?;
             (interno.avisar)(Aviso::HistorialDelMovil { cuenta: cuenta.into(), estado });
+        }
+        events::OWN_PROFILE => {
+            let perfil: OwnProfile = serde_json::from_value(params).map_err(json)?;
+            (interno.avisar)(Aviso::Perfil { cuenta: cuenta.into(), perfil });
         }
         events::PRESENCE => {
             let evento: PresenceEvent = serde_json::from_value(params).map_err(json)?;

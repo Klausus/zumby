@@ -27,6 +27,12 @@ pub mod methods {
     pub const MARK_READ: &str = "mark_read";
     /// Que estás escribiendo o que lo has dejado (`SetTypingParams`).
     pub const SET_TYPING: &str = "set_typing";
+    /// Los demás te ven en línea o no (`SetOnlineParams`; capacidad `own_presence`). Al arrancar,
+    /// el módulo no lo está.
+    pub const SET_ONLINE: &str = "set_online";
+    /// Cambia tu mensaje personal en el servicio (`SetAboutParams`; capacidad `own_about`). Si es
+    /// más largo de lo que admite, falla y no cambia nada.
+    pub const SET_ABOUT: &str = "set_about";
     /// El usuario tiene abierto (o ha cerrado) el chat (`SetChatOpenParams`). Algunos servicios
     /// solo mandan todas las novedades de los chats abiertos (Telegram, en canales y grupos grandes).
     pub const SET_CHAT_OPEN: &str = "set_chat_open";
@@ -146,6 +152,8 @@ pub mod events {
     /// Se ha mandado un código al vincular con el número: hay que llamar a `check_code`.
     pub const CODE_NEEDED: &str = "code_needed";
     pub const LOGGED_IN: &str = "logged_in";
+    /// `OwnProfile`.
+    pub const OWN_PROFILE: &str = "own_profile";
     pub const MESSAGE: &str = "message";
     pub const MESSAGE_EDITED: &str = "message_edited";
     pub const MESSAGE_DELETED: &str = "message_deleted";
@@ -302,6 +310,8 @@ pub struct Capabilities {
     pub statuses: bool,
     pub channels: bool,
     pub bots: bool,
+    pub own_presence: bool,
+    pub own_about: bool,
     /// Los `MediaFile.id` siguen valiendo tras reiniciar el módulo (se pueden guardar). Si un
     /// módulo empieza a declararlo, el core vuelve a pedir los mensajes guardados con ids viejos.
     pub stable_file_ids: bool,
@@ -985,6 +995,18 @@ pub struct SendContactParams {
     pub chat_id: String,
     pub contact: ContactCard,
     pub reply_to: Option<String>,
+}
+
+/// Parámetros de `set_online`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetOnlineParams {
+    pub online: bool,
+}
+
+/// Parámetros de `set_about`. Vacío: se quita.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetAboutParams {
+    pub about: String,
 }
 
 /// Parámetros de `set_typing`.
@@ -1672,6 +1694,16 @@ pub struct CheckPasswordParams {
 pub struct LoggedInEvent {
     /// Nombre de la cuenta propia (el que sale en "Joan dice:").
     pub display_name: String,
+}
+
+/// Evento `own_profile`: lo que ven de ti los demás en el servicio. Al vincularse y si cambia.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OwnProfile {
+    /// Tu mensaje personal (la bio de Telegram). `None`: aún no se sabe.
+    pub about: Option<String>,
+    /// Tu foto, para `download_file`.
+    pub photo: Option<String>,
 }
 
 // ───────────────────────────── Texto con entidades ─────────────────────────────

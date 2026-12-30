@@ -36,6 +36,7 @@
 //!                         `--accion descubrir:ver` abre el primero, y con `descubrir:seguir` lo
 //!                         sigue (`descubrir:ver-y-seguir`, las dos cosas); con `descubrir:publicaciones`,
 //!                         busca en las publicaciones (`descubrir:ver-publicacion`, y abre la primera); con --captura, la guarda (y la del canal, `RUTA-canal.png`)
+//!   --accion perfil:TEXTO cambia el mensaje personal, también en los servicios
 //!   --accion formulario:QUE  (con --abrir) «encuesta», «contacto» o, para enviarlos, «encuesta-ya» y «contacto-ya»
 //!   --accion ID:QUE       (con --abrir) «editar», «eliminar» o «citado» (ir al mensaje al que
 //!                         responde) en el mensaje ID (o «ultimo»); con --enviar, guarda
@@ -100,6 +101,7 @@ mod markdown;
 mod medios;
 mod miniapps;
 mod paquetes;
+mod perfil;
 mod presencia;
 mod procesos;
 mod publicar;
@@ -112,7 +114,7 @@ mod visor;
 mod webm;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -284,6 +286,10 @@ pub struct App {
     filas: Rc<VecModel<FilaLista>>,
     /// Espera para guardar el mensaje personal mientras se escribe.
     guardar_prefs: Timer,
+    /// Se ha tocado y aún no se ha mandado a los servicios (`perfil.rs`).
+    mensaje_pendiente: Cell<bool>,
+    /// El de cada cuenta antes de cambiarlo.
+    sobre_mi_antes: RefCell<BTreeMap<String, String>>,
     datos: PathBuf,
     mensajes_cada: u64,
     guardadas: RefCell<Vec<CuentaGuardada>>,
@@ -461,8 +467,6 @@ fn conectar_principal(app: &Rc<App>) {
             })
         }
     });
-    // TODO: el estado se enviará a los módulos con cuidado (§5: en WhatsApp, "disponible" solo
-    // con actividad real). De momento solo se ve en Zumby.
     p.on_cambiar_estado({
         let con = con.clone();
         move |estado| {
@@ -470,6 +474,7 @@ fn conectar_principal(app: &Rc<App>) {
                 app.prefs.borrow_mut().estado = estado.to_string();
                 app.guardar_preferencias();
                 app.refrescar_perfil();
+                perfil::poner_en_linea(app);
             })
         }
     });
@@ -478,12 +483,26 @@ fn conectar_principal(app: &Rc<App>) {
         move |texto| {
             con(&|app| {
                 app.prefs.borrow_mut().mensaje_personal = texto.to_string();
+                app.mensaje_pendiente.set(true);
                 app.guardar_prefs.start(TimerMode::SingleShot, Duration::from_millis(800), || {
                     if let Some(app) = APP.with(|a| a.borrow().clone()) {
                         app.guardar_preferencias();
                     }
                 });
             })
+        }
+    });
+    p.on_mensaje_personal_escrito({
+        let con = con.clone();
+        move || con(&|app| perfil::mensaje_escrito(app))
+    });
+    p.window().on_winit_window_event({
+        let con = con.clone();
+        move |_, evento| {
+            if perfil::anotar(evento) {
+                con(&|app| perfil::poner_en_linea(app));
+            }
+            slint::winit_030::EventResult::Propagate
         }
     });
     p.on_anadir_cuenta({
@@ -600,6 +619,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         temblor_contenido: es_wayland(),
         estados: RefCell::default(),
         historial_movil: RefCell::default(),
+        mensaje_pendiente: Cell::new(false),
+        sobre_mi_antes: RefCell::default(),
         miniapps: miniapps::MiniApps::default(),
         reloj_historial: Timer::default(),
         nombres: RefCell::default(),
@@ -637,6 +658,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     app.vigilar_presencia();
+    if let Some(texto) = op.accion.as_deref().and_then(|a| a.strip_prefix("perfil:")).map(str::to_string) {
+        let app = app.clone();
+        Timer::single_shot(Duration::from_secs(3), move || {
+            app.prefs.borrow_mut().mensaje_personal = texto;
+            app.refrescar_perfil();
+            perfil::mandar_mensaje(&app);
+        });
+    }
     if let Some(ruta) = op.importar_paquete.clone() {
         app.importar_paquete(ruta);
     }
@@ -1194,6 +1223,8 @@ impl App {
                     c.confirmados(&ids, estado);
                 }
             }
+            Aviso::Perfil { cuenta, perfil } => perfil::perfil(self, &cuenta, perfil),
+            Aviso::MensajePersonal { cuenta, error } => perfil::mensaje_cambiado(self, &cuenta, error),
             Aviso::HistorialDelMovil { cuenta, estado } => self.historial_del_movil(&cuenta, &estado),
             Aviso::Presencia { cuenta, evento } => {
                 let clave = (cuenta, evento.chat_id);
@@ -1680,6 +1711,7 @@ impl App {
             for c in abiertas {
                 c.refrescar_presencia();
             }
+            perfil::poner_en_linea(&app);
             let ahora = ahora();
             let cambia = app
                 .presencias
@@ -1895,16 +1927,23 @@ impl App {
         self.principal.set_modulos(ModelRc::new(VecModel::from(modulos)));
     }
 
-    /// En lugar del resumen, mientras llega; el resultado se queda un rato.
+    /// Mientras llega; el resultado se queda un rato.
     fn historial_del_movil(self: &Rc<Self>, cuenta: &str, estado: &HistorySyncEvent) {
-        let texto = format!("{}: {}", nombre_cuenta(cuenta), texto_historial(estado));
+        let queda = match estado {
+            HistorySyncEvent::Done { .. } | HistorySyncEvent::Declined => Some(10),
+            HistorySyncEvent::Failed { .. } => Some(60),
+            _ => None,
+        };
+        self.contar(cuenta, &texto_historial(estado), queda);
+    }
+
+    /// Lo que pasa en una cuenta, en lugar del resumen: durante `queda` segundos, o hasta que haya
+    /// otra cosa que contar.
+    fn contar(self: &Rc<Self>, cuenta: &str, texto: &str, queda: Option<u64>) {
+        let texto = format!("{}: {texto}", nombre_cuenta(cuenta));
         *self.historial_movil.borrow_mut() = Some((cuenta.to_string(), texto));
         self.refrescar_modulos();
-        let queda = match estado {
-            HistorySyncEvent::Done { .. } | HistorySyncEvent::Declined => 10,
-            HistorySyncEvent::Failed { .. } => 60,
-            _ => return self.reloj_historial.stop(),
-        };
+        let Some(queda) = queda else { return self.reloj_historial.stop() };
         let app = Rc::downgrade(self);
         self.reloj_historial.start(slint::TimerMode::SingleShot, Duration::from_secs(queda), move || {
             if let Some(app) = app.upgrade() {
@@ -2046,6 +2085,8 @@ impl App {
                 "stickers_siempre" => &mut p.stickers_siempre,
                 "barra_formato" => &mut p.barra_formato,
                 "avisar_escribiendo" => &mut p.avisar_escribiendo,
+                "compartir_estado" => &mut p.compartir_estado,
+                "compartir_mensaje" => &mut p.compartir_mensaje,
                 "emoticonos" => &mut p.emoticonos,
                 "emoticonos_letras" => &mut p.emoticonos_letras,
                 "emoticonos_enviar" => &mut p.emoticonos_enviar,
@@ -2065,6 +2106,9 @@ impl App {
             self.refrescar_chats();
         } else if clave == "emoticonos_enviar" {
             emoticonos::ajustar(&self.prefs());
+        }
+        if clave == "compartir_estado" {
+            perfil::poner_en_linea(self);
         }
         if clave == "barra_formato" {
             for c in self.conversaciones.borrow().values() {
@@ -2117,6 +2161,8 @@ impl App {
 
     /// Cierra la sesión de la cuenta en su servicio y la quita de Zumby con sus datos.
     pub fn quitar_cuenta(&self, cuenta: &str) {
+        self.prefs.borrow_mut().sobre_mi.remove(cuenta);
+        self.guardar_preferencias();
         self.guardadas.borrow_mut().retain(|c| c.id != cuenta);
         cuentas::guardar(&self.datos, &self.guardadas.borrow());
         let abiertas: Vec<String> =

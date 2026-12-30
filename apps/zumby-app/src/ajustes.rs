@@ -210,6 +210,8 @@ impl Ajustes {
             v.set_zumbido_abrir(p.zumbido_abrir);
             v.set_zumbido_grupos(p.zumbido_grupos);
             v.set_avisar_escribiendo(p.avisar_escribiendo);
+            v.set_compartir_estado(p.compartir_estado);
+            v.set_compartir_mensaje(p.compartir_mensaje);
             v.set_avisos(p.avisos.as_str().into());
             v.set_render(p.render.as_str().into());
             v.set_stickers_siempre(p.stickers_siempre);
