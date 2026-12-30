@@ -792,7 +792,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
        - En `estado.bin`, a quién ha llegado cada uno y quién lo ha visto, 24 horas. **Eliminar** lo quita para todos y en el móvil; los de un grupo, solo desde el móvil. Lo que se publica o se elimina en el móvil también se ve en Zumby.
        - Quién lo ha visto, si tienes activadas las confirmaciones de los estados. Hay que publicarlo o recibirlo con esta versión.
        - En los parches: `Manager::story_records`, `send_story` y `delete_own_story` (presage) y el envío `SendStory` del servidor (libsignal-service), que no pide clave de acceso. Sin la marca de estado, Signal Desktop los descarta.
-       - Pruebas: `ZUMBY_FAKE_ESTADOS_COMO_SIGNAL=1` (el panel como con Signal) y `--accion estados:cuenta=N`. **Sin probar** publicar uno de verdad: les llega a los contactos; lo prueba el propietario.
+       - Pruebas: `ZUMBY_FAKE_ESTADOS_COMO_SIGNAL=1` (el panel como con Signal) y `--accion estados:cuenta=N`. Probado por el propietario con su cuenta real (30/12/2026).
    - **Con esto, el paso 2 está hecho.** Falta probar con la cuenta real lo que envía.
 9. **Futuro:** módulos en Go basados en mautrix (Instagram, X; Discord con su riesgo de baneo). Ver la nota de §4. Juegos web en `zumby-web`.
 
