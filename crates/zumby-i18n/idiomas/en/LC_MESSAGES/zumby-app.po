@@ -571,9 +571,6 @@ msgstr "Choose a conversation from the list"
 msgid "Elige una foto o un vídeo"
 msgstr "Choose a photo or video"
 
-msgid "Elige una foto o un vídeo, o escribe un texto"
-msgstr "Choose a photo or video, or write some text"
-
 msgid "Eliminar"
 msgstr "Delete"
 
@@ -795,9 +792,6 @@ msgstr "Photo"
 
 msgid "Foto o vídeo"
 msgstr "Photo or video"
-
-msgid "Foto o vídeo…"
-msgstr "Photo or video…"
 
 msgid "Fotos y ficheros…"
 msgstr "Photos and files…"
@@ -1558,9 +1552,6 @@ msgstr "For me only"
 msgid "Solo se ha reenviado a {}: {e}"
 msgstr "Only forwarded to {}: {e}"
 
-msgid "Solo texto"
-msgstr "Text only"
-
 msgid "Sonido"
 msgstr "Sound"
 
@@ -2301,6 +2292,15 @@ msgstr "No longer in your contacts"
 
 msgid "No se pueden ver tus contactos: {e}"
 msgstr "Can't show your contacts: {e}"
+
+msgid "Plataforma"
+msgstr "Platform"
+
+msgid "Texto"
+msgstr "Text"
+
+msgid "Tipo"
+msgstr "Type"
 
 # Lo que escriben el núcleo y los módulos, que se traduce al mostrarlo.
 

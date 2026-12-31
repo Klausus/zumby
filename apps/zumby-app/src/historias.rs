@@ -1031,6 +1031,7 @@ pub fn probar(que: &str) {
             }
         }
         "responder" => v.responder(app, "¡Qué envidia!"),
+        "nuevo" => publicar(app),
         "excluir" => v.ventana.invoke_elegir_personas(1),
         "solo" => v.ventana.invoke_elegir_quien(3),
         "marcar" => {

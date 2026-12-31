@@ -19,7 +19,9 @@ use zumby_core::protocolo::{
 
 use crate::conversacion::{colores_avatar, iniciales};
 use crate::lista::{self, QuienVe};
-use crate::{App, Destino, EstadoNuevo, VentanaEstados, cuentas, estado_texto, fotograma, historias, visor, webm};
+use crate::{
+    App, CuentaEstado, Destino, EstadoNuevo, VentanaEstados, cuentas, estado_texto, fotograma, historias, visor, webm,
+};
 use zumby_i18n::t;
 
 const FOTO: (u32, u32) = (1080, 1920);
@@ -97,7 +99,10 @@ impl Publicar {
     pub fn empezar(&self, app: &App, w: &VentanaEstados) {
         if !self.publicando.get() {
             self.olvidar();
-            *self.cuentas.borrow_mut() = app.nucleo.cuentas_con_historias();
+            // En el mismo orden que en el resto de la app.
+            let mut cuentas = app.nucleo.cuentas_con_historias();
+            cuentas.sort_by_key(|c| app.guardadas.borrow().iter().position(|g| g.id == *c));
+            *self.cuentas.borrow_mut() = cuentas;
             self.cuenta.set(0);
             self.pedir_permiso(app);
             w.invoke_poner_pie(SharedString::new());
@@ -478,8 +483,11 @@ impl Publicar {
     }
 
     fn pintar(&self, w: &VentanaEstados) {
-        let nombres: Vec<SharedString> =
-            self.cuentas.borrow().iter().map(|c| SharedString::from(cuentas::nombre(c).to_string())).collect();
+        let cuenta = |c: &String| {
+            let (etiqueta, color) = cuentas::etiqueta(c);
+            CuentaEstado { nombre: cuentas::nombre(c).into(), etiqueta: etiqueta.into(), color }
+        };
+        let cuentas: Vec<_> = self.cuentas.borrow().iter().map(cuenta).collect();
         let fichero = self.fichero.borrow();
         let (aviso, error) = self.aviso.borrow().clone();
         let texto = self.texto.borrow();
@@ -506,7 +514,7 @@ impl Publicar {
             error,
             ocupado: self.preparando.get() || self.publicando.get(),
             listo: self.se_puede(),
-            cuentas: ModelRc::new(VecModel::from(nombres)),
+            cuentas: ModelRc::new(VecModel::from(cuentas)),
             cuenta: self.cuenta.get() as i32,
             maximo: maximo as i32,
             quien: quien.quien.into(),

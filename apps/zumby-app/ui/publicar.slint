@@ -1,6 +1,15 @@
 // Publicar un estado: la foto o el vídeo ya preparado, el pie y quién lo puede ver. Va en el hueco
 // del visor de la ventana de estados.
 
+import { ScrollView } from "std-widgets.slint";
+import { Etiqueta } from "comunes.slint";
+
+export struct CuentaEstado {
+    // «Telegram · Trabajo» y su etiqueta (TG·T).
+    nombre: string,
+    etiqueta: string,
+    color: color,
+}
 
 export struct EstadoNuevo {
     // Cómo quedará (el fotograma, si es un vídeo).
@@ -13,8 +22,8 @@ export struct EstadoNuevo {
     ocupado: bool,
     // Se puede publicar ya.
     listo: bool,
-    // Las cuentas en las que se puede, si hay más de una.
-    cuentas: [string],
+    // Las cuentas en las que se puede.
+    cuentas: [CuentaEstado],
     cuenta: int,
     // Solo texto: lo que se escribe va en la imagen y no hay pie.
     solo-texto: bool,
@@ -38,11 +47,13 @@ export component Pildora inherits Rectangle {
     in property <bool> peligro;
     in property <bool> elegida;
     in property <bool> activa: true;
+    // Para encima de una foto.
+    in property <bool> oscura;
     callback clicked();
     height: 32px;
     width: letras.preferred-width + 28px;
     border-radius: 16px;
-    background: root.elegida ? #1f6fd1 : root.peligro ? (zona.has-hover ? #c9473f : #c9473f99) : zona.has-hover && root.activa ? #ffffff40 : #ffffff1f;
+    background: root.oscura ? (zona.has-hover ? #000000d0 : #00000099) : root.elegida ? #1f6fd1 : root.peligro ? (zona.has-hover ? #c9473f : #c9473f99) : zona.has-hover && root.activa ? #ffffff40 : #ffffff1f;
     opacity: root.activa ? 1 : 0.5;
     accessible-role: button;
     accessible-label: root.texto;
@@ -149,6 +160,92 @@ component Quien inherits Rectangle {
     }
 }
 
+component Titulillo inherits Text {
+    color: #b8c4d2;
+    font-size: 11px;
+}
+
+// Media barra de «Foto o vídeo | Texto».
+component Tipo inherits Rectangle {
+    in property <string> texto;
+    in property <bool> elegido;
+    in property <bool> activo;
+    callback clicked();
+    // Las dos igual de anchas (la columna mide 230 px).
+    width: 112px;
+    border-radius: 5px;
+    background: root.elegido ? #1f6fd1 : zona.has-hover && root.activo ? #ffffff1f : transparent;
+    accessible-role: radio-button;
+    accessible-label: root.texto;
+    accessible-checked: root.elegido;
+    Text {
+        text: root.texto;
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 600;
+    }
+
+    zona := TouchArea {
+        enabled: root.activo && !root.elegido;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component Plataforma inherits Rectangle {
+    in property <CuentaEstado> cuenta;
+    in property <bool> elegida;
+    in property <bool> activa;
+    callback clicked();
+    height: 32px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.elegida ? #ffffff : #ffffff33;
+    background: root.elegida ? #ffffff26 : zona.has-hover && root.activa ? #ffffff14 : transparent;
+    accessible-role: radio-button;
+    accessible-label: root.cuenta.nombre;
+    accessible-checked: root.elegida;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Etiqueta {
+                texto: root.cuenta.etiqueta;
+                fondo: root.cuenta.color;
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.cuenta.nombre;
+            color: #ffffff;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.elegida: Text {
+            text: "✓";
+            color: #ffffff;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+
+    zona := TouchArea {
+        enabled: root.activa && !root.elegida;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 export component PanelPublicar inherits Rectangle {
     in property <EstadoNuevo> nuevo;
     property <bool> cabe: root.nuevo.maximo == 0 || pie.text.character-count <= root.nuevo.maximo;
@@ -187,12 +284,59 @@ export component PanelPublicar inherits Rectangle {
                     source: root.nuevo.vista;
                     image-fit: cover;
                 }
-                if !root.nuevo.hay-vista: Text {
-                    width: parent.width - 24px;
-                    text: root.nuevo.ocupado ? @tr("Preparando…") : @tr("Elige una foto o un vídeo, o escribe un texto");
-                    color: #b8c4d2;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
+                // Todo el hueco es el botón de elegir la foto (o, con texto, lleva a escribirlo).
+                zona-elegir := TouchArea {
+                    enabled: !root.nuevo.ocupado;
+                    mouse-cursor: !self.enabled ? default : root.nuevo.solo-texto ? text : pointer;
+                    accessible-role: button;
+                    accessible-label: root.nuevo.solo-texto ? @tr("Escribe tu estado") : @tr("Elige una foto o un vídeo");
+                    clicked => {
+                        if (root.nuevo.solo-texto) {
+                            pie.focus();
+                        } else {
+                            root.elegir-fichero();
+                        }
+                    }
+                }
+
+                if !root.nuevo.hay-vista: Rectangle {
+                    border-radius: 10px;
+                    border-width: 1.5px;
+                    border-color: zona-elegir.has-hover ? #ffffff : #ffffff40;
+                    background: zona-elegir.has-hover ? #ffffff14 : transparent;
+                    VerticalLayout {
+                        alignment: center;
+                        padding: 12px;
+                        spacing: 12px;
+                        if !root.nuevo.solo-texto && !root.nuevo.ocupado: HorizontalLayout {
+                            alignment: center;
+                            Path {
+                                width: 40px;
+                                height: 40px;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                stroke: #ffffff;
+                                stroke-width: 1.5px;
+                                commands: "M 20 11 L 20 18 A 2 2 0 0 1 18 20 L 5 20 A 2 2 0 0 1 3 18 L 3 7 A 2 2 0 0 1 5 5 L 13 5 M 4 17 L 9 12 L 16 19 M 14 16 L 16 14 L 20 18 M 19 2 L 19 8 M 16 5 L 22 5";
+                            }
+                        }
+                        Text {
+                            text: root.nuevo.ocupado ? @tr("Preparando…") : root.nuevo.solo-texto ? @tr("Escribe tu estado") : @tr("Elige una foto o un vídeo");
+                            color: zona-elegir.has-hover ? #ffffff : #b8c4d2;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                if root.nuevo.hay-vista && !root.nuevo.solo-texto: Pildora {
+                    x: parent.width - self.width - 10px;
+                    y: 10px;
+                    texto: @tr("Cambiar…");
+                    oscura: true;
+                    activa: !root.nuevo.ocupado;
+                    clicked => {
+                        root.elegir-fichero();
+                    }
                 }
                 if root.nuevo.hay-vista && root.nuevo.video: Rectangle {
                     x: 10px;
@@ -236,165 +380,194 @@ export component PanelPublicar inherits Rectangle {
                 font-weight: 600;
             }
 
-            HorizontalLayout {
-                alignment: start;
-                spacing: 6px;
-                Pildora {
-                    texto: root.nuevo.hay-vista && !root.nuevo.solo-texto ? @tr("Cambiar…") : @tr("Foto o vídeo…");
-                    activa: !root.nuevo.ocupado;
-                    clicked => {
-                        root.elegir-fichero();
-                    }
-                }
+            // Con la ventana baja no cabe todo: se desplaza, y los botones se quedan a la vista.
+            ScrollView {
+                vertical-stretch: 1000;
+                min-height: 80px;
+                max-height: opciones.preferred-height;
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                content-height: opciones.preferred-height;
+                opciones := VerticalLayout {
+                    x: 0;
+                    y: 0;
+                    width: 230px;
+                    height: self.preferred-height;
+                    spacing: 10px;
+                    if root.nuevo.cuentas.length > 0: VerticalLayout {
+                        spacing: 5px;
+                        Titulillo {
+                            text: @tr("Plataforma");
+                        }
 
-                Pildora {
-                    texto: @tr("Solo texto");
-                    elegida: root.nuevo.solo-texto;
-                    activa: !root.nuevo.ocupado;
-                    clicked => {
-                        root.solo-texto(!root.nuevo.solo-texto);
-                        pie.focus();
-                    }
-                }
-            }
-
-            if root.nuevo.solo-texto: HorizontalLayout {
-                alignment: space-between;
-                for f[i] in root.nuevo.fondos: Rectangle {
-                    width: 24px;
-                    height: 24px;
-                    border-radius: 12px;
-                    background: f;
-                    border-width: i == root.nuevo.fondo ? 2px : 0px;
-                    border-color: #ffffff;
-                    accessible-role: radio-button;
-                    accessible-label: @tr("Fondo {}", i + 1);
-                    accessible-checked: i == root.nuevo.fondo;
-                    TouchArea {
-                        enabled: !root.nuevo.ocupado;
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.fondo-nuevo(i);
+                        for c[i] in root.nuevo.cuentas: Plataforma {
+                            cuenta: c;
+                            elegida: i == root.nuevo.cuenta;
+                            // Con una sola no hay nada que elegir.
+                            activa: !root.nuevo.ocupado && root.nuevo.cuentas.length > 1;
+                            clicked => {
+                                root.cambiar-cuenta(i);
+                            }
                         }
                     }
-                }
-            }
 
-            if root.nuevo.cuentas.length > 1: VerticalLayout {
-                spacing: 4px;
-                for c[i] in root.nuevo.cuentas: HorizontalLayout {
-                    alignment: start;
-                    Pildora {
-                        texto: c;
-                        elegida: i == root.nuevo.cuenta;
-                        activa: !root.nuevo.ocupado;
-                        clicked => {
-                            root.cambiar-cuenta(i);
+                    VerticalLayout {
+                        spacing: 5px;
+                        Titulillo {
+                            text: @tr("Tipo");
+                        }
+
+                        Rectangle {
+                            height: 32px;
+                            border-radius: 6px;
+                            background: #ffffff1f;
+                            HorizontalLayout {
+                                padding: 2px;
+                                spacing: 2px;
+                                Tipo {
+                                    texto: @tr("Foto o vídeo");
+                                    elegido: !root.nuevo.solo-texto;
+                                    activo: !root.nuevo.ocupado;
+                                    clicked => {
+                                        root.solo-texto(false);
+                                    }
+                                }
+
+                                Tipo {
+                                    texto: @tr("Texto");
+                                    elegido: root.nuevo.solo-texto;
+                                    activo: !root.nuevo.ocupado;
+                                    clicked => {
+                                        root.solo-texto(true);
+                                        pie.focus();
+                                    }
+                                }
+                            }
                         }
                     }
-                }
-            }
 
-            Rectangle {
-                height: root.nuevo.solo-texto ? 112px : 76px;
-                border-radius: 6px;
-                border-width: 1px;
-                border-color: !root.cabe ? #ff8f87 : pie.has-focus ? #ffffff : #ffffff59;
-                clip: true;
-                pie := TextInput {
-                    x: 10px;
-                    y: 8px;
-                    width: parent.width - 20px;
-                    height: parent.height - 16px;
-                    color: #ffffff;
-                    text-cursor-width: 1px;
-                    single-line: false;
-                    wrap: word-wrap;
-                    read-only: root.nuevo.solo-texto && root.nuevo.ocupado;
-                    edited => {
-                        root.texto-nuevo(self.text);
+                    if root.nuevo.solo-texto: HorizontalLayout {
+                        alignment: space-between;
+                        for f[i] in root.nuevo.fondos: Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: 12px;
+                            background: f;
+                            border-width: i == root.nuevo.fondo ? 2px : 0px;
+                            border-color: #ffffff;
+                            accessible-role: radio-button;
+                            accessible-label: @tr("Fondo {}", i + 1);
+                            accessible-checked: i == root.nuevo.fondo;
+                            TouchArea {
+                                enabled: !root.nuevo.ocupado;
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.fondo-nuevo(i);
+                                }
+                            }
+                        }
                     }
-                }
 
-                if pie.text == "": Text {
-                    x: 10px;
-                    y: 8px;
-                    text: root.nuevo.solo-texto ? @tr("Escribe tu estado") : @tr("Pie (opcional)");
-                    color: #ffffff99;
-                }
-            }
+                    Rectangle {
+                        height: root.nuevo.solo-texto ? 112px : 76px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: !root.cabe ? #ff8f87 : pie.has-focus ? #ffffff : #ffffff59;
+                        clip: true;
+                        pie := TextInput {
+                            x: 10px;
+                            y: 8px;
+                            width: parent.width - 20px;
+                            height: parent.height - 16px;
+                            color: #ffffff;
+                            text-cursor-width: 1px;
+                            single-line: false;
+                            wrap: word-wrap;
+                            read-only: root.nuevo.solo-texto && root.nuevo.ocupado;
+                            edited => {
+                                root.texto-nuevo(self.text);
+                            }
+                        }
 
-            if !root.cabe: Text {
-                text: @tr("Sobran {} letras.", pie.text.character-count - root.nuevo.maximo);
-                color: #ffb3ad;
-                font-size: 11px;
-            }
-            Text {
-                text: @tr("Quién lo puede ver");
-                color: #b8c4d2;
-                font-size: 11px;
-            }
+                        if pie.text == "": Text {
+                            x: 10px;
+                            y: 8px;
+                            text: root.nuevo.solo-texto ? @tr("Escribe tu estado") : @tr("Pie (opcional)");
+                            color: #ffffff99;
+                        }
+                    }
 
-            if root.nuevo.audiencia != "": Text {
-                text: root.nuevo.audiencia;
-                color: #ffffff;
-                font-size: 12px;
-                font-weight: 600;
-                wrap: word-wrap;
-            }
-            if root.nuevo.audiencia != "": Text {
-                text: @tr("Se elige en el móvil, en los ajustes de historias.");
-                color: #b8c4d2;
-                font-size: 11px;
-                wrap: word-wrap;
-            }
-            if root.nuevo.audiencia == "": VerticalLayout {
-                spacing: 2px;
-                Quien {
-                    titulo: @tr("Mis contactos");
-                    detalle: root.nuevo.detalle-contactos;
-                    boton: @tr("Excluir…");
-                    pulsar-boton => {
-                        root.elegir-personas(1);
+                    if !root.cabe: Text {
+                        text: @tr("Sobran {} letras.", pie.text.character-count - root.nuevo.maximo);
+                        color: #ffb3ad;
+                        font-size: 11px;
                     }
-                    elegido: root.nuevo.quien == 1;
-                    clicked => {
-                        root.elegir-quien(1);
+                    Titulillo {
+                        text: @tr("Quién lo puede ver");
                     }
-                }
 
-                Quien {
-                    titulo: @tr("Amigos íntimos");
-                    detalle: @tr("La lista que tienes en el móvil");
-                    elegido: root.nuevo.quien == 2;
-                    clicked => {
-                        root.elegir-quien(2);
+                    if root.nuevo.audiencia != "": Text {
+                        text: root.nuevo.audiencia;
+                        color: #ffffff;
+                        font-size: 12px;
+                        font-weight: 600;
+                        wrap: word-wrap;
                     }
-                }
+                    if root.nuevo.audiencia != "": Text {
+                        text: @tr("Se elige en el móvil, en los ajustes de historias.");
+                        color: #b8c4d2;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                    if root.nuevo.audiencia == "": VerticalLayout {
+                        spacing: 2px;
+                        Quien {
+                            titulo: @tr("Mis contactos");
+                            detalle: root.nuevo.detalle-contactos;
+                            boton: @tr("Excluir…");
+                            pulsar-boton => {
+                                root.elegir-personas(1);
+                            }
+                            elegido: root.nuevo.quien == 1;
+                            clicked => {
+                                root.elegir-quien(1);
+                            }
+                        }
 
-                Quien {
-                    titulo: @tr("Todo el mundo");
-                    detalle: root.nuevo.detalle-todos;
-                    boton: @tr("Excluir…");
-                    pulsar-boton => {
-                        root.elegir-personas(0);
-                    }
-                    elegido: root.nuevo.quien == 0;
-                    clicked => {
-                        root.elegir-quien(0);
-                    }
-                }
+                        Quien {
+                            titulo: @tr("Amigos íntimos");
+                            detalle: @tr("La lista que tienes en el móvil");
+                            elegido: root.nuevo.quien == 2;
+                            clicked => {
+                                root.elegir-quien(2);
+                            }
+                        }
 
-                Quien {
-                    titulo: @tr("Solo algunas personas");
-                    detalle: root.nuevo.detalle-solo;
-                    boton: @tr("Elegir…");
-                    elegido: root.nuevo.quien == 3;
-                    pulsar-boton => {
-                        root.elegir-personas(3);
-                    }
-                    clicked => {
-                        root.elegir-quien(3);
+                        Quien {
+                            titulo: @tr("Todo el mundo");
+                            detalle: root.nuevo.detalle-todos;
+                            boton: @tr("Excluir…");
+                            pulsar-boton => {
+                                root.elegir-personas(0);
+                            }
+                            elegido: root.nuevo.quien == 0;
+                            clicked => {
+                                root.elegir-quien(0);
+                            }
+                        }
+
+                        Quien {
+                            titulo: @tr("Solo algunas personas");
+                            detalle: root.nuevo.detalle-solo;
+                            boton: @tr("Elegir…");
+                            elegido: root.nuevo.quien == 3;
+                            pulsar-boton => {
+                                root.elegir-personas(3);
+                            }
+                            clicked => {
+                                root.elegir-quien(3);
+                            }
+                        }
                     }
                 }
             }
