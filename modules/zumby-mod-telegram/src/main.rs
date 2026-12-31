@@ -2787,8 +2787,8 @@ mod tests {
 
     #[test]
     fn segunda_busqueda_de_bots() {
-        assert_eq!(super::con_bot("spotify").as_deref(), Some("spotify bot"));
-        for t in ["@spotify", "https://t.me/spotify", "spotify_down", "Spotify Bot"] {
+        assert_eq!(super::con_bot("recetas").as_deref(), Some("recetas bot"));
+        for t in ["@recetas", "https://t.me/recetas", "recetas_down", "Recetas Bot"] {
             assert_eq!(super::con_bot(t), None, "{t}");
         }
     }

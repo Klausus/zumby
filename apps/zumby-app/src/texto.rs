@@ -1,6 +1,6 @@
 //! Arreglos de texto para mostrarlo (no cambian lo que se guarda ni lo que se envía).
 //!
-//! - Las «letras matemáticas» (𝙇𝙉𝙍, 𝐇𝐨𝐥𝐚…, U+1D400–U+1D7FF) se usan como letras decorativas en
+//! - Las «letras matemáticas» (𝙍𝙀𝙏, 𝐇𝐨𝐥𝐚…, U+1D400–U+1D7FF) se usan como letras decorativas en
 //!   nombres de grupos, pero ninguna fuente de la app las tiene y salían en blanco: se muestran
 //!   como la letra normal equivalente (su forma NFKC).
 //! - Los emojis que por defecto se presentan como texto (🕹, 🖥…) sin U+FE0F salían en blanco:
@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn letras_matematicas_y_emojis_de_texto() {
-        assert_eq!(para_mostrar("🕹 LaNaveRETRO [𝙇𝙉𝙍]"), "🕹\u{FE0F} LaNaveRETRO [LNR]");
+        assert_eq!(para_mostrar("🕹 Consolas [𝙍𝙀𝙏]"), "🕹\u{FE0F} Consolas [RET]");
         assert_eq!(para_mostrar("🕹\u{FE0F} ya"), "🕹\u{FE0F} ya");
         // Los emojis normales, los tonos de piel y las secuencias no se tocan.
         assert_eq!(para_mostrar("😀 👍🏽 👨‍👩‍👧"), "😀 👍🏽 👨‍👩‍👧");
