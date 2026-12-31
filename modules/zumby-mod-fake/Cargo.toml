@@ -3,6 +3,7 @@ name = "zumby-mod-fake"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 serde = "1.0.230"

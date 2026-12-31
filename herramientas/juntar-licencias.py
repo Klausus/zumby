@@ -18,7 +18,10 @@ GRUPOS = [
     (REPO / "modules/zumby-mod-signal/Cargo.toml", {"zumby-mod-signal"}),
 ]
 ES_LICENCIA = re.compile(r"^(un)?(licen[sc]e|copying|notice|copyright|ofl)", re.I)
-CABECERA = """Zumby incluye software libre de otras personas. Estas son sus licencias.
+CABECERA = """Zumby es software libre: puedes redistribuirla y modificarla según la licencia AGPL 3.0 o cualquier
+versión posterior. Se distribuye sin ninguna garantía. El texto completo va justo debajo.
+
+Zumby incluye software libre de otras personas. Estas son sus licencias.
 
 El módulo de Signal (zumby-mod-signal) usa presage, libsignal-service-rs y libsignal, con licencia
 AGPL-3.0. ffmpeg va como un programa aparte (zumby-ffmpeg), con licencia LGPL-2.1, sin sus partes GPL;
@@ -76,7 +79,8 @@ def incluidas_en(p):
 
 
 def main():
-    partes, por_texto, sin_texto = [CABECERA], {}, []
+    propia = (REPO / "LICENSE").read_text().strip()
+    partes, por_texto, sin_texto = [CABECERA, propia], {}, []
     for p in paquetes():
         nombre = f"{p['name']} {p['version']} ({p['license'] or 'ver el texto'})"
         textos = textos_de(p)

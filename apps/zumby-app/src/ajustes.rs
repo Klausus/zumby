@@ -123,6 +123,7 @@ impl Ajustes {
                 eprintln!("[zumby] no se pudieron abrir las licencias: {e}");
             }
         });
+        v.on_permitir_notificaciones(crate::sistema::abrir_ajustes_de_notificaciones);
         v.on_abrir_carpeta({
             let con = con.clone();
             move || {
@@ -195,12 +196,21 @@ impl Ajustes {
             let (Some(app), Some(a)) = (debil_app.upgrade(), debil.upgrade()) else { return };
             match a.ventana.get_seccion() {
                 2 => a.refrescar_modulos(&app),
+                3 => a.mirar_permiso(),
                 4 => a.refrescar_consumo(&app),
                 _ => {}
             }
         });
         crate::mostrar(&a.ventana)?;
         Ok(a)
+    }
+
+    /// El permiso para notificar se cambia en Ajustes del Sistema: se mira mientras se ve.
+    fn mirar_permiso(&self) {
+        let debil = self.ventana.as_weak();
+        crate::sistema::mirar_permiso(move |_| {
+            let _ = debil.upgrade_in_event_loop(|v| v.set_sistema_denegado(crate::sistema::notificaciones_denegadas()));
+        });
     }
 
     /// Todo lo que sale de las preferencias y de las cuentas.
@@ -221,6 +231,7 @@ impl Ajustes {
             v.set_puede_al_iniciar(al_iniciar.is_some());
             v.set_al_iniciar(al_iniciar == Some(true));
             v.set_sistema_denegado(crate::sistema::notificaciones_denegadas());
+            self.mirar_permiso();
             v.set_video(p.video.as_str().into());
             v.set_imagenes(p.imagenes.as_str().into());
             v.set_imagenes_lista(p.imagenes_lista);

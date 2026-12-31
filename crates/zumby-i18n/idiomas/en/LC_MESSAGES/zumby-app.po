@@ -2383,8 +2383,14 @@ msgstr "View the licenses"
 msgid "Zumby es un proyecto personal. No tiene relación con Telegram, Signal ni WhatsApp."
 msgstr "Zumby is a personal project. It is not related to Telegram, Signal or WhatsApp."
 
-msgid "macOS no lo permite: actívalo en Ajustes del Sistema › Notificaciones › Zumby."
-msgstr "macOS doesn't allow it: turn it on in System Settings › Notifications › Zumby."
+msgid "Es software libre, con licencia AGPL 3.0 o posterior y sin garantía: puedes usarla, cambiarla y compartirla."
+msgstr "It is free software, licensed under the AGPL 3.0 or later, with no warranty: you can use it, change it and share it."
+
+msgid "macOS no lo permite, así que sale el aviso de Zumby. Actívalo en Ajustes del Sistema › Notificaciones › Zumby."
+msgstr "macOS doesn't allow it, so Zumby's own notice is shown. Turn it on in System Settings › Notifications › Zumby."
+
+msgid "Abrir Ajustes del Sistema"
+msgstr "Open System Settings"
 
 # Lo que escriben el núcleo y los módulos, que se traduce al mostrarlo.
 

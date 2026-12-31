@@ -3,6 +3,7 @@ name = "zumby-mod-telegram"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 # TDLib 1.8.61 compilada en .tdlib/1.8.61 (herramientas/compilar-tdlib.sh); la ruta está en
 # .cargo/config.toml (LOCAL_TDLIB_PATH).

@@ -39,6 +39,7 @@ pub fn registrar_en_fichero() {}
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use std::ptr::NonNull;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use block2::{DynBlock, RcBlock};
@@ -48,8 +49,9 @@ mod mac {
     use objc2_foundation::{NSArray, NSError, NSString};
     use objc2_service_management::{SMAppService, SMAppServiceStatus};
     use objc2_user_notifications::{
-        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions,
-        UNNotificationRequest, UNNotificationResponse, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+        UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
+        UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse, UNNotificationSettings,
+        UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
 
     /// El usuario no deja que Zumby notifique (Ajustes del Sistema › Notificaciones).
@@ -126,6 +128,29 @@ mod mac {
         DENEGADAS.load(Ordering::Relaxed)
     }
 
+    /// Mira si macOS deja notificar ahora mismo, sin preguntar nada: se puede cambiar en Ajustes del
+    /// Sistema con Zumby abierto. `listo` lo recibe en otro hilo.
+    pub fn mirar_permiso(listo: impl Fn(bool) + Send + 'static) {
+        if !super::en_paquete() {
+            return listo(false);
+        }
+        let respuesta = RcBlock::new(move |ajustes: NonNull<UNNotificationSettings>| {
+            // SAFETY: válido durante la llamada.
+            let estado = unsafe { ajustes.as_ref() }.authorizationStatus();
+            DENEGADAS.store(estado == UNAuthorizationStatus::Denied, Ordering::Relaxed);
+            listo(estado == UNAuthorizationStatus::Authorized || estado == UNAuthorizationStatus::Provisional);
+        });
+        UNUserNotificationCenter::currentNotificationCenter().getNotificationSettingsWithCompletionHandler(&respuesta);
+    }
+
+    /// Abre Ajustes del Sistema por las notificaciones de Zumby.
+    pub fn abrir_ajustes_de_notificaciones() {
+        let sitio = "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=dev.klausus.zumby";
+        if let Err(e) = std::process::Command::new("/usr/bin/open").arg(sitio).spawn() {
+            eprintln!("[zumby] no se pudieron abrir los Ajustes del Sistema: {e}");
+        }
+    }
+
     fn identificador(cuenta: &str, chat: &str) -> Retained<NSString> {
         NSString::from_str(&format!("{cuenta}{SEPARADOR}{chat}"))
     }
@@ -189,6 +214,10 @@ mod otros {
     pub fn notificaciones_denegadas() -> bool {
         false
     }
+    pub fn mirar_permiso(listo: impl Fn(bool) + Send + 'static) {
+        listo(true);
+    }
+    pub fn abrir_ajustes_de_notificaciones() {}
     pub fn quitar_notificacion(_: &str, _: &str) {}
     /// Pendiente en Windows y Linux.
     pub fn al_iniciar() -> Option<bool> {

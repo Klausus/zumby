@@ -120,15 +120,20 @@ impl Avisos {
     }
 
     pub fn mostrar(&self, forma: Forma, contenido: Contenido) {
-        let forma = if forma == Forma::Sistema && (!sistema_disponible() || crate::sistema::notificaciones_denegadas())
-        {
-            Forma::Zumby
-        } else {
-            forma
-        };
+        let forma = if forma == Forma::Sistema && !sistema_disponible() { Forma::Zumby } else { forma };
         match forma {
             Forma::Ninguno => {}
-            Forma::Sistema => notificacion_sistema(&contenido),
+            // El permiso se mira cada vez: sin él, el aviso de Zumby.
+            Forma::Sistema => crate::sistema::mirar_permiso(move |si| {
+                let contenido = contenido.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if si {
+                        notificacion_sistema(&contenido);
+                    } else {
+                        con_avisos(|avisos| avisos.mostrar(Forma::Zumby, contenido));
+                    }
+                });
+            }),
             Forma::Zumby if crate::es_wayland() => notificacion_sistema(&contenido),
             Forma::Zumby => {
                 if let Err(e) = self.aviso_propio(contenido) {

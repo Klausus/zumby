@@ -4,6 +4,7 @@ description = "Vistas previas de enlaces leyendo la web (Open Graph y oEmbed)"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 encoding_rs = "0.8"

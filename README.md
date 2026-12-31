@@ -2,7 +2,7 @@
 
 Cliente de mensajería de escritorio para WhatsApp, Telegram y Signal, con la experiencia de los messengers clásicos: lista de contactos con estados, una ventana por conversación y zumbidos.
 
-> Estado: **fase 0** (pruebas de concepto). Repositorio privado hasta la v1.0. El diseño completo está en [`CLAUDE.md`](CLAUDE.md).
+> Estado: **versión 0.1.0** para macOS, con Telegram y Signal. WhatsApp, Windows y Linux, más adelante. El diseño completo está en [`CLAUDE.md`](CLAUDE.md).
 
 ## Estructura
 
@@ -34,4 +34,6 @@ Antes de subir cambios: `cargo fmt --all` y `cargo clippy --workspace --all-targ
 
 ## Licencia
 
-Pendiente: será una licencia libre, que se decidirá antes de publicar la v1.0 según las dependencias.
+[AGPL 3.0](LICENSE) o posterior. Puedes usar Zumby, estudiarla, cambiarla y compartirla; si distribuyes una versión modificada, tiene que llevar su código con la misma licencia.
+
+Las carpetas `parches/softbuffer` y `parches/parley` son copias de otros proyectos y conservan sus licencias.
