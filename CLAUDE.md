@@ -452,7 +452,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
   - mautrix: AGPL. whatsmeow: MPL-2.0. signal-cli: GPL-3.0. TDLib: BSL-1.0. whatsapp-rust: MIT según las crates `wacore` (confirmar el repositorio principal). `wry`/`tao`: MIT/Apache-2.0.
   - Diccionarios del corrector: revisar la licencia de cada uno (los de LibreOffice varían: GPL, LGPL, MPL).
   - Paquetes de emojis según §10.
-- **Licencia de Zumby: AGPL-3.0 o posterior** (decidido el 31/12/2026), para todo: `LICENSE`, `license` en los `Cargo.toml` y Ajustes › Acerca de. `libsignal` es solo AGPL-3.0, así que el módulo de Signal no puede llevar otra; con GPL-2.0 chocaría Apache-2.0. Lo de `parches/softbuffer` y `parches/parley` conserva la suya. El repositorio sigue **privado** hasta que el propietario diga.
+- **Licencia de Zumby: AGPL-3.0 o posterior** (decidido el 31/12/2026), para todo: `LICENSE`, `license` en los `Cargo.toml` y Ajustes › Acerca de. `libsignal` es solo AGPL-3.0, así que el módulo de Signal no puede llevar otra; con GPL-2.0 chocaría Apache-2.0. Lo de `parches/softbuffer` y `parches/parley` conserva la suya. El repositorio es **público** desde el 31/12/2026.
 
 ## 13. Plan de fases
 
@@ -901,7 +901,7 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
   - **Antes de dársela a otras personas:** publicar el código (lo piden la AGPL y la LGPL de ffmpeg y LAME).
 - **Web (`zumby.klausus.dev`), en `web/` (31/12/2026):** HTML, CSS y JavaScript a mano, sin framework ni compilación, para Cloudflare Pages (carpeta de salida `web`, sin orden de compilación). Sin conectar todavía. El botón y las capturas cambian según el sistema de quien entra; Windows y Linux, «próximamente».
   - **No carga nada de fuera** (la fuente, Figtree, OFL-1.1, va en `web/fuentes`) y `web/_headers` lo impide: nada de estilos ni scripts en línea.
-  - **Con cada versión**, cambiar en `index.html` el número, el tamaño y los dos enlaces al `.dmg`, que apuntan a `releases/download/vX.Y.Z/Zumby-X.Y.Z-arm64.dmg`. No funcionan mientras el repositorio sea privado.
+  - **Con cada versión**, cambiar en `index.html` el número, el tamaño y los dos enlaces al `.dmg`, que apuntan a `releases/download/vX.Y.Z/Zumby-X.Y.Z-arm64.dmg`.
   - Todo lo que haya en `web/` queda público: no dejar ahí notas ni borradores.
   - **Capturas:** `herramientas/capturas-web/capturar.sh DESTINO` (~40 s): la app de verdad, con gente inventada (`modulo.py`, un módulo en Python) y dibujos propios (`dibujos.py`). Salen los tres diseños y los estados, con los botones de Zumby y con los de macOS (`--botones mac`). Usa `--capturas CARPETA`, que guarda todas las ventanas abiertas. Después, `a-la-web.sh DESTINO` las pasa a `web/capturas` y rehace la imagen para compartir (`web/compartir.png`).
 - **Actualizaciones: pendiente** (`cargo-packager` u otro). Las actualizaciones se firman con una clave propia (minisign), gratis e independiente de Apple y Microsoft.
@@ -921,7 +921,7 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
 
 ## 17. Repositorio y convenciones
 
-- **Repositorio:** git, rama `main`, en GitHub como **privado** (`Klausus/zumby`) hasta la v1.0. Sin organización (§0).
+- **Repositorio:** git, rama `main`, en GitHub, **público** desde el 31/12/2026 (`Klausus/zumby`): nada de nombres reales de chats ni de personas, tampoco en los tests. Sin organización (§0).
 - **Identidad de git del repositorio:** `Klausus` con el correo *noreply* de GitHub, para no publicar un correo personal cuando el repositorio sea público.
 - **Estructura:** `crates/` (librerías), `apps/` (`zumby-app`, `zumby-web`), `web/` (la página, §16; no confundir con `zumby-web`), `modules/` (un binario por servicio), `assets/` (sonidos e imágenes propios), `docs/mockup/`, `parches/` (softbuffer y parley, copias parcheadas con `[patch.crates-io]`; Signal, dos ficheros `.patch`; ver §13).
 - **Idioma del código:** comentarios y documentación en español. Identificadores en español en el core y la app (`es_zumbido`, `Modulo::saludar`), **salvo el protocolo**, cuyos nombres viajan por el cable y están en inglés (`hello`, `send_text`, `ChatSummary`).
