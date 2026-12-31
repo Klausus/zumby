@@ -899,8 +899,11 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
   - Ajustes › General › «Abrir Zumby al iniciar sesión» (`SMAppService`). Sí por defecto (31/12/2026): se pone sola una vez, con la primera cuenta y fuera del `.dmg`; si se quita, no vuelve (`al_iniciar_puesto`).
   - La versión está en el `Cargo.toml` del workspace y en el del módulo de Signal.
   - **Antes de dársela a otras personas:** publicar el código (lo piden la AGPL y la LGPL de ffmpeg y LAME).
-- **Web (`zumby.klausus.dev`), boceto (31/12/2026):** estática (HTML, CSS y JavaScript, sin framework), para Cloudflare Pages. Artifact privado: https://claude.ai/artifact/MXnJEMsiF5DWG3u13zNtnw. El botón y las capturas cambian según el sistema de quien entra; Windows y Linux, «próximamente». Los enlaces de descarga van a GitHub Releases: no funcionan mientras el repositorio sea privado.
-  - **Capturas:** `herramientas/capturas-web/capturar.sh DESTINO` (~40 s): la app de verdad, con gente inventada (`modulo.py`, un módulo en Python) y dibujos propios (`dibujos.py`). Salen los tres diseños y los estados, con los botones de Zumby y con los de macOS (`--botones mac`). Usa `--capturas CARPETA`, que guarda todas las ventanas abiertas.
+- **Web (`zumby.klausus.dev`), en `web/` (31/12/2026):** HTML, CSS y JavaScript a mano, sin framework ni compilación, para Cloudflare Pages (carpeta de salida `web`, sin orden de compilación). Sin conectar todavía. El botón y las capturas cambian según el sistema de quien entra; Windows y Linux, «próximamente».
+  - **No carga nada de fuera** (la fuente, Figtree, OFL-1.1, va en `web/fuentes`) y `web/_headers` lo impide: nada de estilos ni scripts en línea.
+  - **Con cada versión**, cambiar en `index.html` el número, el tamaño y los dos enlaces al `.dmg`, que apuntan a `releases/download/vX.Y.Z/Zumby-X.Y.Z-arm64.dmg`. No funcionan mientras el repositorio sea privado.
+  - Todo lo que haya en `web/` queda público: no dejar ahí notas ni borradores.
+  - **Capturas:** `herramientas/capturas-web/capturar.sh DESTINO` (~40 s): la app de verdad, con gente inventada (`modulo.py`, un módulo en Python) y dibujos propios (`dibujos.py`). Salen los tres diseños y los estados, con los botones de Zumby y con los de macOS (`--botones mac`). Usa `--capturas CARPETA`, que guarda todas las ventanas abiertas. Después, `a-la-web.sh DESTINO` las pasa a `web/capturas` y rehace la imagen para compartir (`web/compartir.png`).
 - **Actualizaciones: pendiente** (`cargo-packager` u otro). Las actualizaciones se firman con una clave propia (minisign), gratis e independiente de Apple y Microsoft.
 - Se distribuyen juntos `zumby-app`, `zumby-web` y los binarios de los módulos.
 - **Efecto en macOS de no notarizar:** con firma *ad hoc*, macOS puede volver a pedir los permisos (micrófono) y el acceso al llavero **después de cada actualización**, porque la firma cambia. Es una molestia, no un bloqueo.
@@ -920,7 +923,7 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
 
 - **Repositorio:** git, rama `main`, en GitHub como **privado** (`Klausus/zumby`) hasta la v1.0. Sin organización (§0).
 - **Identidad de git del repositorio:** `Klausus` con el correo *noreply* de GitHub, para no publicar un correo personal cuando el repositorio sea público.
-- **Estructura:** `crates/` (librerías), `apps/` (`zumby-app`, `zumby-web`), `modules/` (un binario por servicio), `assets/` (sonidos e imágenes propios), `docs/mockup/`, `parches/` (softbuffer y parley, copias parcheadas con `[patch.crates-io]`; Signal, dos ficheros `.patch`; ver §13).
+- **Estructura:** `crates/` (librerías), `apps/` (`zumby-app`, `zumby-web`), `web/` (la página, §16; no confundir con `zumby-web`), `modules/` (un binario por servicio), `assets/` (sonidos e imágenes propios), `docs/mockup/`, `parches/` (softbuffer y parley, copias parcheadas con `[patch.crates-io]`; Signal, dos ficheros `.patch`; ver §13).
 - **Idioma del código:** comentarios y documentación en español. Identificadores en español en el core y la app (`es_zumbido`, `Modulo::saludar`), **salvo el protocolo**, cuyos nombres viajan por el cable y están en inglés (`hello`, `send_text`, `ChatSummary`).
 - **Antes de cada commit:** `cargo fmt --all`, `cargo clippy --workspace --all-targets` sin avisos y `cargo test --workspace`.
 - **Secretos:** nunca en el repositorio (`api_id`/`api_hash` de Telegram, sesiones, bases de datos). El `.gitignore` ya excluye `.env*`, `*.session`, `*.sqlite`, `*.db` y `datos-dev/`.

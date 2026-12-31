@@ -1,0 +1,12 @@
+# Cabeceras de Cloudflare Pages. La página no carga nada de fuera ni lleva estilos o scripts en línea.
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+
+/fuentes/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/capturas/*
+  Cache-Control: public, max-age=86400

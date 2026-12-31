@@ -1,0 +1,265 @@
+<!doctype html>
+<!-- La web de Zumby. Sin framework ni compilación: se sirve esta carpeta tal cual (CLAUDE.md, §16). -->
+<html lang="es" data-sistema="mac">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zumby: chat con zumbidos</title>
+<meta name="description" content="Tus conversaciones de Telegram y Signal en una sola app de escritorio, con su lista de contactos, sus ventanitas y zumbidos. Gratis y de código abierto.">
+<link rel="canonical" href="https://zumby.klausus.dev/">
+<meta name="theme-color" content="#eaf2fb">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="es_ES">
+<meta property="og:site_name" content="Zumby">
+<meta property="og:title" content="Zumby: chat con zumbidos">
+<meta property="og:description" content="Telegram y Signal en una sola app de escritorio, con su lista de contactos, sus ventanitas y zumbidos.">
+<meta property="og:url" content="https://zumby.klausus.dev/">
+<meta property="og:image" content="https://zumby.klausus.dev/compartir.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="La lista de contactos y una conversación de Zumby">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icono.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icono-180.png">
+<link rel="preload" href="fuentes/figtree.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="estilo.css">
+<!-- Aquí y no al final: elige el sistema antes de que se pinte nada. -->
+<script src="web.js"></script>
+</head>
+<body>
+
+<header class="cabecera ancho">
+  <a class="marca" href="#inicio">
+    <svg width="32" height="32" viewBox="0 0 24 24" aria-hidden="true"><path fill="#1f6fd1" d="M3 9a6 6 0 0 1 6-6h2a6 6 0 0 1 0 12H8l-4 3v-4.5A6 6 0 0 1 3 9z"/><path fill="#2f9e44" d="M21 14a5 5 0 0 0-5-5h-1a5 5 0 0 0 0 10h2l3 2.5v-3.6A5 5 0 0 0 21 14z"/></svg>
+    Zumby
+  </a>
+  <nav aria-label="Principal">
+    <a href="#galeria">Galería</a>
+    <a href="#funciones">Funciones</a>
+    <a href="#descargar">Descargar</a>
+    <a href="#preguntas">Preguntas</a>
+    <a href="https://github.com/Klausus/zumby">GitHub</a>
+  </nav>
+</header>
+
+<main>
+
+<section id="inicio" class="portada ancho">
+  <div class="portada-texto">
+    <h1>Chat con zumbidos</h1>
+    <p class="entrada">Tus conversaciones de Telegram y Signal en una sola app de escritorio, con su lista de contactos, sus ventanitas y el zumbido que las hace temblar. WhatsApp llegará próximamente.</p>
+    <div class="botones">
+      <a class="boton principal solo-mac" href="https://github.com/Klausus/zumby/releases/download/v0.1.0/Zumby-0.1.0-arm64.dmg">Descargar para Mac</a>
+      <span class="boton pronto solo-windows">Zumby para Windows, próximamente</span>
+      <span class="boton pronto solo-linux">Zumby para Linux, próximamente</span>
+      <button class="boton zumbido con-js" id="zumbar" type="button">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#b36b00" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="8" y="4" width="8" height="16" rx="2"/><path d="M4.5 8.5q-2 3.5 0 7M19.5 8.5q2 3.5 0 7"/></svg>
+        Dale un zumbido
+      </button>
+    </div>
+    <div>
+      <div class="otras con-js">
+        <button type="button" data-otras aria-expanded="false" aria-controls="otras-portada">Descargar otra versión</button>
+        <span id="otras-portada" hidden>
+          <button type="button" data-poner="mac">Mac</button>
+          <button type="button" data-poner="windows">Windows (próximamente)</button>
+          <button type="button" data-poner="linux">Linux (próximamente)</button>
+        </span>
+      </div>
+      <p class="aviso" id="aviso" role="status"></p>
+    </div>
+  </div>
+  <div class="ventanas" id="ventanas">
+    <div class="ventana-lista">
+      <img class="solo-mac" src="capturas/mac-iconos.webp" width="380" height="780" loading="lazy" alt="Lista de contactos de Zumby con iconos: favoritos, grupos, salas y contactos de Telegram y Signal">
+      <img class="no-mac" src="capturas/zumby-iconos.webp" width="380" height="780" loading="lazy" alt="Lista de contactos de Zumby con iconos: favoritos, grupos, salas y contactos de Telegram y Signal">
+    </div>
+    <div class="ventana-chat">
+      <img class="solo-mac" src="capturas/mac-lucia.webp" width="660" height="694" loading="lazy" alt="Conversación con Lucía Marín: una foto de un lago, una reacción y dos zumbidos">
+      <img class="no-mac" src="capturas/zumby-lucia.webp" width="660" height="694" loading="lazy" alt="Conversación con Lucía Marín: una foto de un lago, una reacción y dos zumbidos">
+    </div>
+  </div>
+</section>
+
+<section id="galeria" class="galeria">
+  <div class="ancho bloque">
+    <div class="titular">
+      <h2>Elige cómo la quieres ver</h2>
+      <p>Se escoge la primera vez y se cambia cuando quieras en Ajustes.</p>
+    </div>
+    <div class="fichas con-js" role="group" aria-label="Capturas">
+      <button type="button" data-vista="iconos" aria-pressed="true">Clásico con iconos</button>
+      <button type="button" data-vista="fotos" aria-pressed="false">Clásico con fotos</button>
+      <button type="button" data-vista="moderno" aria-pressed="false">Moderno</button>
+      <button type="button" data-vista="estados" aria-pressed="false">Estados</button>
+    </div>
+    <div class="vistas">
+      <div class="vista puesta" id="vista-iconos">
+        <p>Una lista compacta y una ventana por conversación, con la imagen de cada persona al lado.</p>
+        <div class="pareja">
+          <div class="pareja-lista">
+            <img class="solo-mac" src="capturas/mac-iconos.webp" width="380" height="780" loading="lazy" alt="Lista de contactos de Zumby con iconos">
+            <img class="no-mac" src="capturas/zumby-iconos.webp" width="380" height="780" loading="lazy" alt="Lista de contactos de Zumby con iconos">
+          </div>
+          <div class="pareja-chat">
+            <img class="solo-mac" src="capturas/mac-papa.webp" width="660" height="694" loading="lazy" alt="Conversación de Signal con Papá, con una nota de voz y cifrado de extremo a extremo">
+            <img class="no-mac" src="capturas/zumby-papa.webp" width="660" height="694" loading="lazy" alt="Conversación de Signal con Papá, con una nota de voz y cifrado de extremo a extremo">
+          </div>
+        </div>
+      </div>
+      <div class="vista" id="vista-fotos">
+        <p>Lo mismo, con la foto de cada contacto y de cada grupo en la lista.</p>
+        <div class="pareja">
+          <div class="pareja-lista">
+            <img class="solo-mac" src="capturas/mac-fotos.webp" width="380" height="780" loading="lazy" alt="Lista de contactos de Zumby con la foto de cada persona y de cada grupo">
+            <img class="no-mac" src="capturas/zumby-fotos.webp" width="380" height="780" loading="lazy" alt="Lista de contactos de Zumby con la foto de cada persona y de cada grupo">
+          </div>
+          <div class="pareja-chat">
+            <img class="solo-mac" src="capturas/mac-grupo.webp" width="660" height="694" loading="lazy" alt="Conversación del grupo Piso Fuencarral, con una encuesta sobre la cena y sus participantes a la izquierda">
+            <img class="no-mac" src="capturas/zumby-grupo.webp" width="660" height="694" loading="lazy" alt="Conversación del grupo Piso Fuencarral, con una encuesta sobre la cena y sus participantes a la izquierda">
+          </div>
+        </div>
+      </div>
+      <div class="vista" id="vista-moderno">
+        <p>Todo en una sola ventana: los chats a la izquierda y las conversaciones en pestañas.</p>
+        <img class="solo-mac" src="capturas/mac-moderno.webp" width="1080" height="680" loading="lazy" alt="Diseño moderno: los chats a la izquierda y tres conversaciones abiertas en pestañas">
+        <img class="no-mac" src="capturas/zumby-moderno.webp" width="1080" height="680" loading="lazy" alt="Diseño moderno: los chats a la izquierda y tres conversaciones abiertas en pestañas">
+      </div>
+      <div class="vista" id="vista-estados">
+        <p>Los estados de Telegram y Signal, juntos. Puedes contestar, reaccionar y publicar los tuyos.</p>
+        <img class="solo-mac" src="capturas/mac-estados.webp" width="900" height="700" loading="lazy" alt="Ventana de estados, con el de Lucía Marín a la vista y los de otras dos personas en la lista">
+        <img class="no-mac" src="capturas/zumby-estados.webp" width="900" height="700" loading="lazy" alt="Ventana de estados, con el de Lucía Marín a la vista y los de otras dos personas en la lista">
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="funciones" class="blanca">
+  <div class="ancho bloque separado">
+    <div class="grupo">
+      <h2>Con qué servicios funciona</h2>
+      <div class="columnas">
+        <div class="servicio">
+          <h3>Telegram</h3>
+          <ul>
+            <li>Chats, grupos, canales y bots</li>
+            <li>Mini apps, comentarios y estados</li>
+            <li>Se vincula con un código QR o tu número</li>
+          </ul>
+        </div>
+        <div class="servicio">
+          <h3>Signal</h3>
+          <ul>
+            <li>Chats, grupos y estados</li>
+            <li>El historial del móvil, al vincular</li>
+            <li>Cifrado de extremo a extremo, como siempre</li>
+          </ul>
+        </div>
+      </div>
+      <p class="proximamente"><strong>Próximamente, más servicios.</strong> El siguiente es WhatsApp, y después vendrán otros sistemas de mensajería.</p>
+    </div>
+    <div class="grupo">
+      <h2>Qué puedes hacer</h2>
+      <div class="columnas">
+        <div class="rasgo">
+          <h3>Zumbar a cualquiera</h3>
+          <p>Si la otra persona usa Zumby, le tiembla la ventana. Si no, recibe un emoji de móvil vibrando.</p>
+        </div>
+        <div class="rasgo">
+          <h3>Verlo todo en una lista</h3>
+          <p>Contactos, grupos, canales y bots de todas tus cuentas, también si tienes varias del mismo servicio.</p>
+        </div>
+        <div class="rasgo">
+          <h3>Mandar lo de siempre</h3>
+          <p>Fotos, vídeos, notas de voz, encuestas, respuestas y reacciones.</p>
+        </div>
+        <div class="rasgo">
+          <h3>Encontrar un mensaje</h3>
+          <p>Busca en todas las conversaciones a la vez y salta al momento en que se escribió.</p>
+        </div>
+        <div class="rasgo">
+          <h3>Poner tus emojis</h3>
+          <p>Trae los de Noto y acepta otros paquetes. También entiende los emoticonos como :) y &lt;3.</p>
+        </div>
+        <div class="rasgo">
+          <h3>Guardarlo en tu equipo</h3>
+          <p>Zumby no tiene servidores. Los mensajes se guardan cifrados en tu ordenador.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="descargar" class="descargar">
+  <div class="ancho bloque">
+    <div class="descarga">
+      <div class="titular">
+        <h2>Gratis y de código abierto</h2>
+        <!-- La versión, el tamaño y los dos enlaces al .dmg se cambian a la vez con cada versión. -->
+        <p class="solo-mac">Versión 0.1.0, 37 MB. Necesita un Mac con chip de Apple y macOS 13 o posterior.</p>
+        <p class="no-mac">Por ahora solo está para Mac. En GitHub puedes seguir cómo va tu versión.</p>
+      </div>
+      <div>
+        <div class="botones">
+          <a class="boton claro solo-mac" href="https://github.com/Klausus/zumby/releases/download/v0.1.0/Zumby-0.1.0-arm64.dmg">Descargar para Mac</a>
+          <span class="boton pronto solo-windows">Zumby para Windows, próximamente</span>
+          <span class="boton pronto solo-linux">Zumby para Linux, próximamente</span>
+          <a class="boton borde" href="https://github.com/Klausus/zumby">Ver el código</a>
+        </div>
+        <div class="otras con-js">
+          <button type="button" data-otras aria-expanded="false" aria-controls="otras-descargar">Descargar otra versión</button>
+          <span id="otras-descargar" hidden>
+            <button type="button" data-poner="mac">Mac</button>
+            <button type="button" data-poner="windows">Windows (próximamente)</button>
+            <button type="button" data-poner="linux">Linux (próximamente)</button>
+          </span>
+        </div>
+      </div>
+    </div>
+    <div class="pasos solo-mac">
+      <h3>La primera vez, macOS te pedirá permiso</h3>
+      <ol>
+        <li><span>Paso 1</span><strong>Arrástrala a Aplicaciones</strong><p>Abre el .dmg y suelta Zumby sobre la carpeta.</p></li>
+        <li><span>Paso 2</span><strong>Ábrela y cierra el aviso</strong><p>macOS dirá que no puede comprobar quién la ha hecho.</p></li>
+        <li><span>Paso 3</span><strong>Pulsa «Abrir igualmente»</strong><p>Está en Ajustes del Sistema › Privacidad y seguridad. Solo hace falta una vez.</p></li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<section id="preguntas" class="blanca">
+  <div class="ancho bloque">
+    <h2>Preguntas</h2>
+    <div class="preguntas">
+      <div>
+        <h3>¿Por qué avisa macOS al abrirla?</h3>
+        <p>Porque la app no lleva un certificado de pago de Apple. Zumby es un proyecto personal y el código está a la vista para quien quiera revisarlo.</p>
+      </div>
+      <div>
+        <h3>¿Es una app oficial de Telegram o Signal?</h3>
+        <p>No. Se vincula a tu cuenta como un dispositivo más, y puedes quitarla desde el móvil cuando quieras.</p>
+      </div>
+      <div>
+        <h3>¿Tengo que dejar el móvil encendido?</h3>
+        <p>No. Una vez vinculada, funciona por su cuenta.</p>
+      </div>
+      <div>
+        <h3>¿Qué licencia tiene?</h3>
+        <p>AGPL 3.0 o posterior. Puedes usarla, estudiarla, cambiarla y compartirla. Si distribuyes una versión tuya, tiene que llevar también su código.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="pie ancho">
+  <p>Zumby es un proyecto personal, sin relación con Telegram, Signal ni WhatsApp. Sus nombres son marcas de sus propietarios. La gente de las capturas es inventada.<br><span class="hecho">Hecho con ❤️ en Rust + Slint</span></p>
+  <div>
+    <a href="https://github.com/Klausus/zumby">GitHub</a>
+    <a href="https://github.com/Klausus/zumby/issues">Avisar de un fallo</a>
+  </div>
+</footer>
+
+</body>
+</html>

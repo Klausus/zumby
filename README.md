@@ -15,6 +15,7 @@ Cliente de mensajería de escritorio para WhatsApp, Telegram y Signal, con la ex
 | `modules/zumby-mod-fake` | Módulo de pruebas con datos falsos |
 | `assets/` | Sonidos e imágenes propios |
 | `docs/mockup/` | Mockups de referencia |
+| `web/` | La página de [zumby.klausus.dev](https://zumby.klausus.dev), estática |
 
 ## Requisitos
 
