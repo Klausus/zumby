@@ -61,10 +61,9 @@ pub fn abrir(app: &Rc<App>, texto: &str) {
     d.ventana.set_consulta(texto.into());
     d.cambiar(app, texto, Duration::ZERO);
     d.ventana.window().set_minimized(false);
-    if let Err(e) = d.ventana.show() {
+    if let Err(e) = crate::mostrar(&d.ventana) {
         eprintln!("[zumby] no se pudo mostrar «Descubrir canales»: {e}");
     }
-    crate::en_srgb(&d.ventana);
     d.ventana.invoke_enfocar();
 }
 

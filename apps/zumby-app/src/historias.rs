@@ -292,10 +292,9 @@ pub fn abrir(app: &Rc<App>, quien: Option<(&str, &str)>) {
         },
     };
     v.ventana.window().set_minimized(false);
-    if let Err(e) = v.ventana.show() {
+    if let Err(e) = crate::mostrar(&v.ventana) {
         eprintln!("[zumby] no se pudo mostrar la ventana de estados: {e}");
     }
-    crate::en_srgb(&v.ventana);
     v.ventana.invoke_enfocar();
     match quien {
         Some((cuenta, chat)) => v.ver(app, cuenta, chat),

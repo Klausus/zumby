@@ -37,7 +37,7 @@
 //!                         sigue (`descubrir:ver-y-seguir`, las dos cosas); con `descubrir:publicaciones`,
 //!                         busca en las publicaciones (`descubrir:ver-publicacion`, y abre la primera); con --captura, la guarda (y la del canal, `RUTA-canal.png`)
 //!   --accion perfil:TEXTO cambia el mensaje personal, también en los servicios
-//!   --accion lista:QUE    «imagenes» (en lugar de iconos) o «silenciar=CUENTA/CHAT» (o CHAT:SEGUNDOS), separados por «+»; con --captura-lista
+//!   --accion lista:QUE    «imagenes» (en lugar de iconos), «abrir=CUENTA/CHAT» (a los 3 s) o «silenciar=CUENTA/CHAT» (o CHAT:SEGUNDOS), separados por «+»; con --captura-lista
 //!   --accion buscar:TEXTO+QUE  busca en los mensajes desde la lista; después, cada 1,2 s, «servicio»
 //!                         (pregunta también al servicio), «abrir» o «abrir-servicio» (el primero)
 //!   --accion en-chat:TEXTO+QUE  (con --abrir) lo mismo en la conversación: «anterior», «siguiente»,
@@ -700,6 +700,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     for que in op.accion.iter().filter_map(|a| a.strip_prefix("lista:")).flat_map(|a| a.split('+')) {
         if que == "imagenes" {
             app.principal.set_imagenes_lista(true);
+        } else if let Some((cuenta, chat)) = que.strip_prefix("abrir=").and_then(|c| c.split_once('/')) {
+            // Como al pulsarlo en la lista, con la app ya en marcha.
+            let (app, cuenta, chat) = (app.clone(), cuenta.to_string(), chat.to_string());
+            Timer::single_shot(Duration::from_secs(3), move || {
+                app.abrir_conversacion(&cuenta, &chat);
+            });
         } else if let Some((cuenta, chat)) = que.strip_prefix("silenciar=").and_then(|c| c.split_once('/')) {
             let (chat, segundos) = chat.split_once(':').unwrap_or((chat, "-1"));
             let segundos = segundos.parse().unwrap_or(-1);
@@ -1619,8 +1625,7 @@ impl App {
     fn anadir_cuenta(self: &Rc<Self>, servicio: Servicio) {
         // Una vinculación a la vez.
         if let Some(v) = self.vinculaciones.borrow().values().next() {
-            let _ = v.ventana.show();
-            crate::en_srgb(&v.ventana);
+            let _ = crate::mostrar(&v.ventana);
             return;
         }
         if let Some(id) = self.crear_cuenta(servicio, None) {
@@ -1890,8 +1895,7 @@ impl App {
         if modo == "lite" {
             self.poner_lite()?;
         } else {
-            self.principal.show()?;
-            crate::en_srgb(&self.principal);
+            crate::mostrar(&self.principal)?;
         }
         Ok(())
     }
@@ -1940,8 +1944,7 @@ impl App {
                 l.quitar(self, cuenta, chat);
             }
             let _ = l.ventana.hide();
-            let _ = self.principal.show();
-            crate::en_srgb(&self.principal);
+            let _ = crate::mostrar(&self.principal);
             for (cuenta, chat) in &pestanas {
                 self.abrir_ventana(cuenta, chat);
             }
@@ -2154,8 +2157,7 @@ impl App {
         let abierta = self.ajustes.borrow().clone();
         let a = match abierta {
             Some(a) => {
-                let _ = a.ventana.show();
-                crate::en_srgb(&a.ventana);
+                let _ = crate::mostrar(&a.ventana);
                 a.ventana.window().with_winit_window(|w| w.focus_window());
                 a
             }
@@ -2395,8 +2397,7 @@ impl App {
         let abierta = self.conversaciones.borrow().get(&clave).cloned();
         if let Some(c) = abierta {
             c.ventana.window().set_minimized(false);
-            let _ = c.ventana.show();
-            crate::en_srgb(&c.ventana);
+            let _ = crate::mostrar(&c.ventana);
             return Some(c);
         }
         // En el modo lite, en una pestaña.
@@ -2597,6 +2598,18 @@ pub fn arrastrar(ventana: &slint::Window) {
     ventana.with_winit_window(|w| {
         let _ = w.drag_window();
     });
+}
+
+/// Muestra una ventana, o la trae delante si ya estaba abierta. Todas se muestran con esto.
+///
+/// Al volver a mostrar una ventana abierta, Slint 1.19 olvida el repintado que tuviera pendiente
+/// (`set_visibility`), y como ya se había pedido no lo vuelve a pedir: la ventana se queda como
+/// estaba, aunque funcione, hasta que algo la obligue a dibujarse. Por eso se pide aquí otra vez.
+pub fn mostrar<C: ComponentHandle + 'static>(componente: &C) -> Result<(), slint::PlatformError> {
+    componente.show()?;
+    componente.window().request_redraw();
+    en_srgb(componente);
+    Ok(())
 }
 
 /// Marca la ventana como sRGB (macOS). Slint dibuja en sRGB, y softbuffer entrega la ventana

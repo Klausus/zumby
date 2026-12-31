@@ -181,8 +181,7 @@ impl Avisos {
         self.abiertos.borrow_mut().push(Abierto { cuenta, chat, ventana, cierre });
         self.recolocar();
         if let Some(a) = self.abiertos.borrow().last() {
-            a.ventana.show()?;
-            crate::en_srgb(&a.ventana);
+            crate::mostrar(&a.ventana)?;
         }
         Ok(())
     }

@@ -180,8 +180,7 @@ impl Lite {
 
     pub fn mostrar(&self) {
         self.ventana.window().set_minimized(false);
-        let _ = self.ventana.show();
-        crate::en_srgb(&self.ventana);
+        let _ = crate::mostrar(&self.ventana);
     }
 
     /// Las pestañas abiertas (cuenta, chat), con la activa al final.

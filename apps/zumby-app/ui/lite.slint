@@ -468,36 +468,38 @@ export component BarraCuentas inherits Rectangle {
         padding-left: 12px;
         padding-right: 12px;
         spacing: 14px;
-        for m in root.modulos: HorizontalLayout {
-            spacing: 5px;
-            VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    width: 7px;
-                    height: 7px;
-                    border-radius: 3.5px;
-                    background: m.encendido ? m.color : transparent;
-                    border-width: m.encendido ? 0 : 1.5px;
-                    border-color: #8a96a3;
+        // Juntas a la izquierda; lo que sobra queda entre ellas y el resumen.
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
+            spacing: 14px;
+            for m in root.modulos: HorizontalLayout {
+                spacing: 5px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 7px;
+                        height: 7px;
+                        border-radius: 3.5px;
+                        background: m.encendido ? m.color : transparent;
+                        border-width: m.encendido ? 0 : 1.5px;
+                        border-color: #8a96a3;
+                    }
                 }
-            }
 
-            Text {
-                text: zona-modulo.has-hover && m.detalle != "" ? m.nombre + ": " + m.detalle : m.nombre;
-                color: zona-modulo.has-hover ? Estilo.acento : Estilo.secundario;
-                font-size: 11px;
-                vertical-alignment: center;
-                zona-modulo := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.modulo(m.cuenta);
+                Text {
+                    text: zona-modulo.has-hover && m.detalle != "" ? m.nombre + ": " + m.detalle : m.nombre;
+                    color: zona-modulo.has-hover ? Estilo.acento : Estilo.secundario;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    zona-modulo := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.modulo(m.cuenta);
+                        }
                     }
                 }
             }
-        }
-
-        Rectangle {
-            horizontal-stretch: 1;
         }
 
         Text {

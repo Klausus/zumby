@@ -290,8 +290,7 @@ impl Conversacion {
             }
             slint::CloseRequestResponse::HideWindow
         });
-        c.ventana.show()?;
-        crate::en_srgb(&c.ventana);
+        crate::mostrar(&c.ventana)?;
         c.bajar_al_final();
         c.ventana.invoke_enfocar_entrada();
         Ok(c)

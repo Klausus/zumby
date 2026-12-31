@@ -199,8 +199,7 @@ impl Ajustes {
                 _ => {}
             }
         });
-        a.ventana.show()?;
-        crate::en_srgb(&a.ventana);
+        crate::mostrar(&a.ventana)?;
         Ok(a)
     }
 

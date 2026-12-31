@@ -68,8 +68,7 @@ pub fn abrir(app: &Rc<App>) -> Result<(), slint::PlatformError> {
         let (x, y) = (x + (ancho - TAMANO.0) / 2.0, y + (alto - TAMANO.1) / 2.0);
         w.window().set_position(slint::LogicalPosition::new(x, y));
     }
-    w.show()?;
-    crate::en_srgb(&w);
+    crate::mostrar(&w)?;
     *app.bienvenida.borrow_mut() = Some(w);
     pintar(app);
     Ok(())

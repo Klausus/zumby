@@ -62,10 +62,9 @@ pub fn abrir(app: &App, cuenta: &str, fotos: Vec<Foto>, indice: usize) {
     visor.mostrar(app, indice);
     let w = visor.ventana.window();
     w.set_minimized(false);
-    if let Err(e) = visor.ventana.show() {
+    if let Err(e) = crate::mostrar(&visor.ventana) {
         eprintln!("[zumby] no se pudo mostrar el visor: {e}");
     }
-    crate::en_srgb(&visor.ventana);
 }
 
 /// Con el visor, si está abierto.
