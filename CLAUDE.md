@@ -194,7 +194,7 @@ Si la prueba de la fase 0 (§13) sale mal con Slint y con iced, se vuelve a este
 
 ### Imágenes de los participantes en la conversación (opción)
 
-- **Derecha** (como el MSN clásico) o **izquierda** (como Windows Live). Por defecto, a la derecha. En la UI se llaman "a la derecha" y "a la izquierda", sin nombres de Microsoft (ver §0).
+- **Derecha** (como el MSN clásico) o **izquierda** (como Windows Live). Por defecto, a la izquierda (31/12/2026). En la UI se llaman "a la derecha" y "a la izquierda", sin nombres de Microsoft (ver §0).
 - La columna mide 132 px: arriba la imagen del contacto (o del grupo y sus participantes), abajo la tuya.
 
 ### La ventana de conversación en nativo (la parte con más riesgo)
@@ -214,8 +214,8 @@ Lo que el webview daba hecho y aquí hay que resolver:
 
   | Opción | Qué hace |
   |---|---|
-  | **Dentro del chat** (por defecto) | La ventana de chat se ensancha 560 px y a la derecha, bajo la cabecera, sale un panel con el título y tres botones: **abrir en ventana aparte**, **abrir con VLC** (solo si está instalado; icono propio, sin el logo de VLC) y **cerrar**. Al pasar por un botón, el título dice qué hace. Al sacar el vídeo a la ventana aparte o a VLC, **sigue en el segundo por el que iba**. El vídeo va en el panel como vista nativa hija de la ventana (§2). Al cerrarlo, la ventana vuelve a su ancho. En Linux se usa la ventana aparte |
-  | **En una ventana aparte** | Ejecutable `zumby-web` en su propia ventana |
+  | **Dentro del chat** | La ventana de chat se ensancha 560 px y a la derecha, bajo la cabecera, sale un panel con el título y tres botones: **abrir en ventana aparte**, **abrir con VLC** (solo si está instalado; icono propio, sin el logo de VLC) y **cerrar**. Al pasar por un botón, el título dice qué hace. Al sacar el vídeo a la ventana aparte o a VLC, **sigue en el segundo por el que iba**. El vídeo va en el panel como vista nativa hija de la ventana (§2). Al cerrarlo, la ventana vuelve a su ancho. En Linux se usa la ventana aparte |
+  | **En una ventana aparte** (por defecto desde el 31/12/2026) | Ejecutable `zumby-web` en su propia ventana |
   | **Con VLC** | Solo si está instalado (se busca en `/Applications`, `Program Files\VideoLAN` o el `PATH`); si no, la opción sale desactivada. Con YouTube depende del extractor de VLC, que a veces falla |
   | **En el navegador** | YouTube por su URL; un vídeo local se abre con el navegador por defecto (no con la app asociada a `.mp4`) |
 
@@ -226,7 +226,7 @@ Lo que el webview daba hecho y aquí hay que resolver:
 
 - Los mockups usan barra de título propia y radio de 8 px: ventana sin marco (`no-frame` en Slint), zonas de arrastre propias y transparencia para las esquinas redondeadas.
 - Con `winit` la transparencia funciona en macOS sin APIs privadas, así que **ya no hay conflicto con la App Store** (eso era un problema de Tauri, ver Anexo A).
-- **Botones de ventana (decidido el 16/12/2026): dibujados por la app en los tres sistemas, también en macOS** (sin el semáforo), y con **estilos unificados**: todas las ventanas usan las mismas piezas de `apps/zumby-app/ui/comunes.slint`:
+- **Botones de ventana: dibujados por la app en los tres sistemas.** Por defecto, tres círculos a la izquierda en macOS y los estándar a la derecha en Windows y Linux (31/12/2026); en Ajustes › Apariencia se elige en los tres (`botones`; cambia al momento con `vestir_ventanas`). Con **estilos unificados**: todas las ventanas usan las mismas piezas de `apps/zumby-app/ui/comunes.slint`:
   - `MarcoVentana`: borde `#7f9fc8` y esquinas de 8 px.
   - `BarraTitulo`: 34 px, logo, título y subtítulo, y botones minimizar, maximizar y cerrar (rojo `#c9473f`, 40 px), como en los mockups. Arrastrarla mueve la ventana; doble clic maximiza.
   - `Estilo`: los colores de este apartado.
@@ -357,7 +357,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
   - Solo tiembla con mensajes **en directo** (por el canal de eventos y con menos de unos 30 s). Los que llegan al sincronizar el historial o al reconectar se muestran solo como línea de texto.
   - Si el 📳 lo enviaste tú desde el móvil, se muestra "Has enviado un zumbido." sin temblor.
   - Los mensajes reenviados o editados no cuentan.
-  - En grupos, por defecto solo la línea de texto, sin temblor (configurable).
+  - En grupos también tiembla por defecto (31/12/2026); se puede quitar, y entonces sale solo la línea de texto.
   - Límite de uno cada pocos segundos por contacto, al enviar y al recibir. Si llegan varios seguidos se agrupan: "Ana te ha enviado 3 zumbidos".
 - **Al recibir uno:**
   - La ventana tiembla unos 500 ms moviendo su posición.
@@ -601,7 +601,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
        - **Propios:** «Añadir…» abre el selector de ficheros (`rfd`, MIT) y copia el sonido a `<datos>/sonidos/` tras comprobar que se decodifica (WAV, MP3, OGG Vorbis o FLAC; rodio con symphonia), que ocupa ≤ 2 MB y dura ≤ 10 s (al sonar se corta a los 10 s). «Quitar» lo borra y donde se usaba vuelve el de por defecto. Igual que los paquetes de emojis, los importa cada usuario.
        - En `preferencias.json`: `sonido_aviso`, `sonido_chat`, `sonido_zumbido` (id del incluido, `ninguno` o `propio:<fichero>`; vacío, el de por defecto). Código en `src/sonidos.rs`.
      - **Notificación del sistema en macOS:** `notify-rust` (NSUserNotificationCenter) solo funciona desde la app instalada (`Zumby.app` con su identificador); desde el terminal macOS la atribuye al Finder y no la muestra, sin dar error (probado el 16/12/2026). Desde el 31/12/2026, `UNUserNotificationCenter` (`src/sistema.rs`), una por chat y sin sonido propio; pulsarla abre la conversación. macOS pide permiso al elegir la opción; se mira en cada aviso y, si está denegado, sale el de Zumby y Ajustes ofrece «Abrir Ajustes del Sistema». Probado por el propietario (31/12/2026). Fuera de `Zumby.app` la opción sigue desactivada.
-     - **Contador en el Dock (macOS, 20/12/2026):** número de mensajes sin leer con `NSDockTile setBadgeLabel:` («999+» a partir de mil). Se recalcula al repintar la lista (cada mensaje nuevo y al leer) y solo se toca si cambia. **Ajustes › Notificaciones** (`contador` en `preferencias.json`): **No**; **Sí** (`todos`, los chats no silenciados, como las apps oficiales; por defecto); **Sí, de las conversaciones individuales y los grupos (sin salas)** (`grupos_pequenos`: sin salas, canales ni bots; un grupo de tamaño desconocido cuenta); **Sí, excepto grupos y salas** (`sin_grupos`: solo conversaciones individuales). Los silenciados no cuentan nunca.
+     - **Contador en el Dock (macOS, 20/12/2026):** número de mensajes sin leer con `NSDockTile setBadgeLabel:` («999+» a partir de mil). Se recalcula al repintar la lista (cada mensaje nuevo y al leer) y solo se toca si cambia. **Ajustes › Notificaciones** (`contador` en `preferencias.json`): **No**; **Sí** (`todos`, los chats no silenciados, como las apps oficiales); **Sí, de las conversaciones individuales y los grupos (sin salas)** (`grupos_pequenos`: sin salas, canales ni bots; un grupo de tamaño desconocido cuenta; por defecto desde el 31/12/2026); **Sí, excepto grupos y salas** (`sin_grupos`: solo conversaciones individuales). Los silenciados no cuentan nunca.
        - Para eso `ChatSummary.members` (participantes de grupos y canales; columna `miembros`, migración 5; un aviso sin el dato no lo borra). **Telegram:** llega con `updateBasicGroup`, `updateSupergroup` y `updateSupergroupFullInfo`; como el de los supergrupos suele venir a 0, tras `list_chats` se pide `getSupergroupFullInfo` de los que falten, de uno en uno, y llega con `chat_updated`.
      - Pendiente: zona de trabajo exacta en Windows (`SPI_GETWORKAREA`) y X11, pulsar la notificación del sistema para abrir el chat, contador en la barra de tareas de Windows (`ITaskbarList3::SetOverlayIcon`) y en Linux.
      - Columna de imágenes con degradado: el contacto (100 px) o el grupo y sus 6 primeros participantes, y la tuya abajo (72 px).
@@ -692,8 +692,8 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - Lista en `assets/emojis/emojis-es.tsv` (1.905 emojis), generada con `herramientas/generar-emojis.py` desde los datos de Unicode y CLDR (licencia Unicode v3, incluida). Hasta Emoji 16, porque los más nuevos no se ven en muchos móviles; sin 📳, que solo es un zumbido.
    - **Emoticonos de texto (22/12/2026):** `src/emoticonos.rs`, en Ajustes › Apariencia:
      - «Ver :) ;) :D <3 como emojis» (sí por defecto): solo cambia cómo se muestran (mensajes, pies, citas, lista y avisos). Separados del texto y nunca en código, enlaces ni menciones. `:)))` y `xDDD` también cuentan.
-     - «También los de letras: (L) (Y) (H)» (no por defecto: «la opción (A)» saldría como un ángel).
-     - «Enviarlos como emoji» (no por defecto): se envía ya el emoji, para que lo vean los demás.
+     - «También los de letras: (L) (Y) (H)» (sí por defecto desde el 31/12/2026; ojo: «la opción (A)» sale como un ángel).
+     - «Enviarlos como emoji» (sí por defecto desde el 31/12/2026): se envía ya el emoji, para que lo vean los demás.
    - **☺️ y ✈️ en color dentro del texto (30/12/2026):** parley prueba primero la fuente del texto, y la de macOS trae algunos emojis en blanco y negro. **Parche propio de parley 0.12.0** (`parches/parley`, explicado en su `LEEME-ZUMBY.md`): en un emoji, primero la familia `Emoji`. Sin U+FE0F (☺, ✈, ©, los números) siguen como texto. **Al actualizar Slint, revisarlo.**
    - Pruebas: `--emojis TEXTO`.
 7. **Canales, bots y estados.**
@@ -896,7 +896,7 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
   - **Comprobado:** arranca con la bienvenida y sin tocar `datos-dev`; los módulos arrancan con el entorno vacío; stickers, emojis y corrector, con lo de dentro. **Sin probar:** vincular cuentas reales, una notificación del sistema de verdad, abrirse al iniciar sesión, el micrófono y otro Mac (o macOS 13).
   - Al probar las notificaciones, no cerrar la app con la pregunta de macOS sin contestar: queda como denegado.
   - Icono: `assets/icono/zumby.svg` → `herramientas/generar-icono.sh`. Licencias: `herramientas/juntar-licencias.py` y `assets/licencias`; se ven en Ajustes › Acerca de, con la atribución a Slint que pide su licencia.
-  - Ajustes › General › «Abrir Zumby al iniciar sesión» (`SMAppService`; no por defecto). Solo sale en la app instalada.
+  - Ajustes › General › «Abrir Zumby al iniciar sesión» (`SMAppService`). Sí por defecto (31/12/2026): se pone sola una vez, con la primera cuenta y fuera del `.dmg`; si se quita, no vuelve (`al_iniciar_puesto`).
   - La versión está en el `Cargo.toml` del workspace y en el del módulo de Signal.
   - **Antes de dársela a otras personas:** publicar el código (lo piden la AGPL y la LGPL de ffmpeg y LAME).
 - **Web (`zumby.klausus.dev`), boceto (31/12/2026):** estática (HTML, CSS y JavaScript, sin framework), para Cloudflare Pages. Artifact privado: https://claude.ai/artifact/MXnJEMsiF5DWG3u13zNtnw. El botón y las capturas cambian según el sistema de quien entra; Windows y Linux, «próximamente». Los enlaces de descarga van a GitHub Releases: no funcionan mientras el repositorio sea privado.
@@ -914,7 +914,6 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
 
 ### Decisiones pendientes (las toma el propietario del proyecto)
 
-- **Botones de ventana de macOS:** en la app, de momento, solo con `--botones mac` (§16, web).
 - **Telegram y la base de mensajes de TDLib:** duplicar en el core o pedir a TDLib bajo demanda (§3).
 
 ## 17. Repositorio y convenciones

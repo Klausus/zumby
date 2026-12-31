@@ -103,33 +103,38 @@ component BotonTitulo inherits Rectangle {
 // Los tres botones de macOS: cerrar, minimizar y maximizar. Los signos salen al pasar el ratón; sin
 // la función, el círculo va en gris.
 component CirculoMac inherits Rectangle {
-    in property <brush> relleno;
+    in property <color> relleno;
     in property <color> borde;
     in property <string> icono;
     in property <bool> activo: true;
     in property <bool> con-signo;
     callback clicked();
-    width: 12px;
-    height: 12px;
-    border-radius: 6px;
-    border-width: 0.5px;
-    border-color: root.activo ? root.borde : #b9c4d1;
-    background: root.activo ? root.relleno : #d3dbe5;
-    if root.con-signo && root.activo: Path {
-        width: 6px;
-        height: 6px;
-        viewbox-width: 6;
-        viewbox-height: 6;
-        commands: root.icono;
-        stroke: #00000099;
-        stroke-width: 1.1px;
-        fill: transparent;
-    }
-
+    // La zona que se pulsa, algo mayor que el círculo.
+    width: 20px;
+    height: 26px;
     TouchArea {
         enabled: root.activo;
         clicked => {
             root.clicked();
+        }
+    }
+
+    Rectangle {
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        border-width: 0.5px;
+        border-color: root.activo ? root.borde : #b9c4d1;
+        background: root.activo ? root.relleno : #d3dbe5;
+        if root.con-signo && root.activo: Path {
+            width: 6px;
+            height: 6px;
+            viewbox-width: 6;
+            viewbox-height: 6;
+            commands: root.icono;
+            stroke: #00000099;
+            stroke-width: 1.1px;
+            fill: transparent;
         }
     }
 }
@@ -140,41 +145,41 @@ component BotonesMac inherits Rectangle {
     callback minimizado();
     callback maximizado();
     callback cerrado();
-    width: 52px;
-    height: 12px;
-    zona := TouchArea { }
-
-    HorizontalLayout {
-        spacing: 8px;
-        CirculoMac {
-            relleno: #ff5f57;
-            borde: #e0443e;
-            icono: "M 1 1 L 5 5 M 5 1 L 1 5";
-            con-signo: zona.has-hover;
-            clicked => {
-                root.cerrado();
+    width: 60px;
+    height: 26px;
+    // Los círculos van dentro: así sabe que el ratón está encima de cualquiera de ellos.
+    zona := TouchArea {
+        HorizontalLayout {
+            CirculoMac {
+                relleno: #ff5f57;
+                borde: #e0443e;
+                icono: "M 1 1 L 5 5 M 5 1 L 1 5";
+                con-signo: zona.has-hover;
+                clicked => {
+                    root.cerrado();
+                }
             }
-        }
 
-        CirculoMac {
-            relleno: #febc2e;
-            borde: #dea123;
-            icono: "M 0.5 3 L 5.5 3";
-            activo: root.minimizar;
-            con-signo: zona.has-hover;
-            clicked => {
-                root.minimizado();
+            CirculoMac {
+                relleno: #febc2e;
+                borde: #dea123;
+                icono: "M 0.5 3 L 5.5 3";
+                activo: root.minimizar;
+                con-signo: zona.has-hover;
+                clicked => {
+                    root.minimizado();
+                }
             }
-        }
 
-        CirculoMac {
-            relleno: #28c840;
-            borde: #1dad2b;
-            icono: "M 3 0.5 L 3 5.5 M 0.5 3 L 5.5 3";
-            activo: root.maximizar;
-            con-signo: zona.has-hover;
-            clicked => {
-                root.maximizado();
+            CirculoMac {
+                relleno: #28c840;
+                borde: #1dad2b;
+                icono: "M 3 0.5 L 3 5.5 M 0.5 3 L 5.5 3";
+                activo: root.maximizar;
+                con-signo: zona.has-hover;
+                clicked => {
+                    root.maximizado();
+                }
             }
         }
     }
@@ -216,12 +221,11 @@ export component BarraTitulo inherits Rectangle {
     HorizontalLayout {
         height: 34px;
         y: 0;
-        padding-left: 10px;
+        padding-left: Estilo.botones-mac ? 6px : 10px;
         padding-right: 4px;
         spacing: 8px;
         if Estilo.botones-mac: VerticalLayout {
             alignment: center;
-            padding-right: 4px;
             BotonesMac {
                 minimizar: root.minimizar;
                 maximizar: root.maximizar;

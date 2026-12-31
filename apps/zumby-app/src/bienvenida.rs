@@ -163,6 +163,7 @@ fn terminar(app: &Rc<App>) {
         *app.bienvenida.borrow_mut() = Some(w);
         return;
     }
+    app.abrir_al_iniciar_la_primera_vez();
     let _ = w.hide();
     // Se está dentro de una llamada suya.
     Timer::single_shot(Duration::ZERO, move || drop(w));

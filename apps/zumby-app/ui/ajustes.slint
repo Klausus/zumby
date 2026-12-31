@@ -708,6 +708,7 @@ export component VentanaAjustes inherits Window {
     // Apariencia.
     in property <string> imagenes;
     in property <bool> imagenes-lista;
+    in property <bool> botones-derecha;
     in-out property <string> modo: "clasico";
     in property <string> zumbidos-de;
     in property <bool> zumbido-abrir;
@@ -1046,6 +1047,33 @@ export component VentanaAjustes inherits Window {
                                             marcada: root.imagenes-lista;
                                             clicked => {
                                                 root.marcar("imagenes_lista", true);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Subtitulo {
+                                        text: @tr("Botones de las ventanas");
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 18px;
+                                        alignment: start;
+                                        Opcion {
+                                            texto: @tr("A la izquierda, como en Mac");
+                                            marcada: !root.botones-derecha;
+                                            clicked => {
+                                                root.elegir("botones", "izquierda");
+                                            }
+                                        }
+
+                                        Opcion {
+                                            texto: @tr("A la derecha, como en Windows y Linux");
+                                            marcada: root.botones-derecha;
+                                            clicked => {
+                                                root.elegir("botones", "derecha");
                                             }
                                         }
                                     }

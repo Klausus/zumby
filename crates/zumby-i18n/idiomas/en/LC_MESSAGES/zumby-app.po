@@ -901,6 +901,15 @@ msgstr "The {juntos} photos and videos: {texto}"
 msgid "Leyendo el paquete…"
 msgstr "Reading the pack…"
 
+msgid "Botones de las ventanas"
+msgstr "Window buttons"
+
+msgid "A la izquierda, como en Mac"
+msgstr "On the left, as on Mac"
+
+msgid "A la derecha, como en Windows y Linux"
+msgstr "On the right, as on Windows and Linux"
+
 msgid "Lista de chats del modo clásico"
 msgstr "Chat list in classic mode"
 

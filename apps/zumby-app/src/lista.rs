@@ -63,6 +63,12 @@ pub struct Preferencias {
     pub compartir_mensaje: bool,
     /// Lista del modo clásico: imágenes en lugar de iconos.
     pub imagenes_lista: bool,
+    /// Los botones de las ventanas: "izquierda" (tres círculos, como en macOS), "derecha" (como en
+    /// Windows y Linux) o vacío, como en el sistema.
+    pub botones: String,
+    /// Ya se ha puesto Zumby a abrirse al iniciar sesión la primera vez (o lo ha decidido el usuario):
+    /// si se quita, no se vuelve a poner.
+    pub al_iniciar_puesto: bool,
     /// Lo último que se sabe del mensaje personal en el servicio, por cuenta.
     pub sobre_mi: BTreeMap<String, String>,
     /// Emoticonos de texto (`emoticonos.rs`): ver `:)` como 🙂, también los de letras (`(L)`), y
@@ -129,11 +135,11 @@ impl Default for Preferencias {
             sonido_chat: String::new(),
             sonido_zumbido: String::new(),
             idioma: String::new(),
-            video: "integrado".into(),
-            imagenes: "derecha".into(),
+            video: "ventana".into(),
+            imagenes: "izquierda".into(),
             zumbidos_de: "todos".into(),
             zumbido_abrir: true,
-            zumbido_grupos: false,
+            zumbido_grupos: true,
             render: "cpu".into(),
             stickers_siempre: false,
             barra_formato: false,
@@ -141,10 +147,12 @@ impl Default for Preferencias {
             compartir_estado: true,
             compartir_mensaje: true,
             imagenes_lista: false,
+            botones: String::new(),
+            al_iniciar_puesto: false,
             sobre_mi: BTreeMap::new(),
             emoticonos: true,
-            emoticonos_letras: false,
-            emoticonos_enviar: false,
+            emoticonos_letras: true,
+            emoticonos_enviar: true,
             paquetes: Vec::new(),
             miniapps: BTreeSet::new(),
             emojis_recientes: Vec::new(),
@@ -152,7 +160,7 @@ impl Default for Preferencias {
             servicios_desactivados: BTreeSet::new(),
             modo: "clasico".into(),
             visor_tamano_real: false,
-            contador: "todos".into(),
+            contador: "grupos_pequenos".into(),
             estados_quien: BTreeMap::new(),
         }
     }
@@ -198,6 +206,15 @@ impl Preferencias {
             .and_then(|json| std::fs::write(Self::ruta(datos), json));
         if let Err(e) = resultado {
             eprintln!("[zumby] no se pudieron guardar las preferencias: {e}");
+        }
+    }
+
+    /// ¿Los botones de las ventanas, como en macOS?
+    pub fn botones_mac(&self) -> bool {
+        match self.botones.as_str() {
+            "izquierda" => true,
+            "derecha" => false,
+            _ => cfg!(target_os = "macos"),
         }
     }
 
@@ -477,7 +494,7 @@ mod tests {
         assert_eq!(sin_leer(&chats, "grupos_pequenos"), directos);
         // Las preferencias antiguas, con la casilla, se leen sin perder lo demás.
         let p: Preferencias = serde_json::from_str(r#"{"contador_dock": false, "estado": "ausente"}"#).unwrap();
-        assert_eq!((p.contador.as_str(), p.estado.as_str()), ("todos", "ausente"));
+        assert_eq!((p.contador.as_str(), p.estado.as_str()), ("grupos_pequenos", "ausente"));
     }
 
     #[test]
@@ -524,8 +541,8 @@ mod tests {
         // Un fichero de antes de Ajustes: lo que falta toma el valor por defecto.
         let mut p: Preferencias = serde_json::from_str(r#"{"estado":"ausente","avisos":""}"#).unwrap();
         assert_eq!(p.estado, "ausente");
-        assert!(p.sonido_aviso.is_empty() && p.zumbido_abrir && !p.zumbido_grupos && !p.stickers_siempre);
-        assert_eq!((p.video.as_str(), p.imagenes.as_str(), p.render.as_str()), ("integrado", "derecha", "cpu"));
+        assert!(p.sonido_aviso.is_empty() && p.zumbido_abrir && p.zumbido_grupos && !p.stickers_siempre);
+        assert_eq!((p.video.as_str(), p.imagenes.as_str(), p.render.as_str()), ("ventana", "izquierda", "cpu"));
 
         assert!(p.acepta_zumbido("tg-1", "5"));
         p.zumbidos_de = "favoritos".into();

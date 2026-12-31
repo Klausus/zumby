@@ -14,6 +14,15 @@ pub fn en_paquete() -> bool {
         && std::env::current_exe().is_ok_and(|r| r.to_string_lossy().contains(".app/Contents/MacOS/"))
 }
 
+/// Instalada en su sitio: ni desde el `.dmg` ni desde la copia temporal con la que macOS abre lo que
+/// aún no se ha movido. Al iniciar sesión se abriría una ruta que ya no existe.
+pub fn instalada() -> bool {
+    DISTRIBUIDA
+        && en_paquete()
+        && std::env::current_exe()
+            .is_ok_and(|r| !r.starts_with("/Volumes") && !r.to_string_lossy().contains("/AppTranslocation/"))
+}
+
 /// Los recursos que van dentro de la aplicación (`binarios`: la carpeta de los ejecutables).
 pub fn recursos_incluidos(binarios: &Path) -> PathBuf {
     if cfg!(target_os = "macos") { binarios.join("../Resources") } else { binarios.join("recursos") }

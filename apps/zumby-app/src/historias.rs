@@ -1057,6 +1057,12 @@ pub fn probar(que: &str) {
     });
 }
 
+pub fn vestir(app: &App) {
+    if let Some(v) = app.historias.visor.borrow().as_ref() {
+        crate::paquetes::vestir(&v.ventana);
+    }
+}
+
 pub fn capturar(app: &App, ruta: &Path) {
     if let Some(v) = app.historias.visor.borrow().as_ref() {
         crate::guardar_captura(v.ventana.window(), ruta);

@@ -66,7 +66,7 @@ thread_local! {
 const TEXTO: [&str; 2] = ["Segoe UI", "segoe ui"];
 
 thread_local! {
-    /// Los botones de las ventanas, como los de macOS (`--botones mac`).
+    /// Los botones de las ventanas, como los de macOS (Ajustes › Apariencia y `--botones`).
     pub static BOTONES_MAC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -287,19 +287,34 @@ impl App {
     fn paquetes_cambiados(&self) {
         self.paquetes.borrow().aplicar(&self.prefs());
         self.guardar_preferencias();
-        vestir(&self.principal);
+        self.vestir_ventanas();
         for c in self.conversaciones.borrow().values() {
-            vestir(&c.ventana);
             c.recargar_todo(self);
         }
+        if let Some(a) = self.ajustes.borrow().as_ref() {
+            self.refrescar_paquetes(&a.ventana);
+        }
+        self.refrescar_chats();
+    }
+
+    /// Las fuentes y los botones de ahora, en todas las ventanas abiertas.
+    pub fn vestir_ventanas(&self) {
+        vestir(&self.principal);
+        self.conversaciones.borrow().values().for_each(|c| vestir(&c.ventana));
+        self.vinculaciones.borrow().values().for_each(|v| vestir(&v.ventana));
         if let Some(l) = self.lite.borrow().as_ref() {
             vestir(&l.ventana);
         }
         if let Some(a) = self.ajustes.borrow().as_ref() {
             vestir(&a.ventana);
-            self.refrescar_paquetes(&a.ventana);
         }
-        self.refrescar_chats();
+        if let Some(v) = self.visor.borrow().as_ref() {
+            vestir(&v.ventana);
+        }
+        if let Some(d) = self.descubrir.borrow().as_ref() {
+            vestir(&d.ventana);
+        }
+        crate::historias::vestir(self);
     }
 
     fn cambiar_paquetes(&self, f: impl FnOnce(&mut Vec<Elegido>)) {

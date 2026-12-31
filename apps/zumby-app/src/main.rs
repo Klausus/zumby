@@ -178,7 +178,7 @@ struct Opciones {
     captura_lista: Option<PathBuf>,
     /// Una captura de cada ventana abierta, en esa carpeta (tras `--espera`), y sale.
     capturas: Option<PathBuf>,
-    botones_mac: bool,
+    botones_mac: Option<bool>,
     enviar: Option<String>,
     salir_tras: Option<u64>,
     /// "zumby", "sistema" o "ninguno" (para probar; se elegirá en Ajustes).
@@ -220,7 +220,7 @@ fn opciones() -> Opciones {
         vincular_numero: None,
         captura_lista: None,
         capturas: None,
-        botones_mac: false,
+        botones_mac: None,
         enviar: None,
         salir_tras: None,
         avisos: None,
@@ -262,7 +262,7 @@ fn opciones() -> Opciones {
             "--vincular-numero" => o.vincular_numero = args.next(),
             "--captura-lista" => o.captura_lista = args.next().map(PathBuf::from),
             "--capturas" => o.capturas = args.next().map(PathBuf::from),
-            "--botones" => o.botones_mac = args.next().as_deref() == Some("mac"),
+            "--botones" => o.botones_mac = Some(args.next().as_deref() == Some("mac")),
             "--enviar" => o.enviar = args.next(),
             "--avisos" => o.avisos = args.next(),
             "--modo" => o.modo = args.next(),
@@ -596,7 +596,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         sistema::registrar_en_fichero();
     }
     let op = opciones();
-    paquetes::BOTONES_MAC.set(op.botones_mac);
     let (datos, desarrollo) = match &op.datos {
         Some(d) => (d.clone(), true),
         None => carpeta_datos(),
@@ -608,6 +607,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let prefs = lista::Preferencias::cargar(&datos);
     emoticonos::ajustar(&prefs);
+    paquetes::BOTONES_MAC.set(op.botones_mac.unwrap_or_else(|| prefs.botones_mac()));
     let idioma = op.idioma.clone().unwrap_or_else(|| prefs.idioma.clone());
     zumby_i18n::poner(idioma_elegido(&idioma));
 
@@ -708,6 +708,21 @@ fn main() -> Result<(), Box<dyn Error>> {
     for que in op.accion.iter().filter_map(|a| a.strip_prefix("lista:")).flat_map(|a| a.split('+')) {
         if que == "imagenes" {
             app.principal.set_imagenes_lista(true);
+        } else if let Some((clave, valor)) = que.strip_prefix("elegir=").and_then(|c| c.split_once(':')) {
+            // Una opción de Ajustes, con las ventanas ya abiertas.
+            let (app, clave, valor) = (app.clone(), clave.to_string(), valor.to_string());
+            Timer::single_shot(Duration::from_secs(4), move || app.elegir_ajuste(&clave, &valor));
+        } else if let Some((x, y)) = que.strip_prefix("clic=").and_then(|c| c.split_once(',')) {
+            // Un clic de verdad en ese punto de la lista (el ratón se queda ahí).
+            let position = slint::LogicalPosition::new(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
+            let (p, button) = (app.principal.as_weak(), slint::platform::PointerEventButton::Left);
+            Timer::single_shot(Duration::from_secs(5), move || {
+                use slint::platform::WindowEvent as E;
+                let Some(p) = p.upgrade() else { return };
+                p.window().dispatch_event(E::PointerMoved { position });
+                p.window().dispatch_event(E::PointerPressed { position, button });
+                p.window().dispatch_event(E::PointerReleased { position, button });
+            });
         } else if let Some((cuenta, chat)) = que.strip_prefix("abrir=").and_then(|c| c.split_once('/')) {
             // Como al pulsarlo en la lista, con la app ya en marcha.
             let (app, cuenta, chat, alto) = (app.clone(), cuenta.to_string(), chat.to_string(), op.alto);
@@ -767,6 +782,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     } else {
         app.mostrar_lista(&modo)?;
+        app.abrir_al_iniciar_la_primera_vez();
     }
 
     // Para probar sin ratón: abrir un chat y, si se pide, actuar, capturarlo y salir.
@@ -2244,6 +2260,7 @@ impl App {
                 "avisos" => &mut p.avisos,
                 "render" => &mut p.render,
                 "contador" => &mut p.contador,
+                "botones" => &mut p.botones,
                 otra => {
                     eprintln!("[zumby] ajuste desconocido: {otra}");
                     return;
@@ -2263,7 +2280,25 @@ impl App {
         if clave == "contador" {
             self.refrescar_chats();
         }
+        if clave == "botones" {
+            paquetes::BOTONES_MAC.set(self.prefs().botones_mac());
+            self.vestir_ventanas();
+        }
         self.refrescar_ajustes();
+    }
+
+    /// Con la app instalada y alguna cuenta, Zumby se pone sola a abrirse al iniciar sesión, una vez.
+    /// Se quita en Ajustes › General (o en los del sistema).
+    pub fn abrir_al_iniciar_la_primera_vez(&self) {
+        if self.prefs().al_iniciar_puesto || !sistema::instalada() || self.guardadas.borrow().is_empty() {
+            return;
+        }
+        if let Err(e) = sistema::poner_al_iniciar(true) {
+            eprintln!("[zumby] no se pudo poner a abrirse al iniciar sesión: {e}");
+            return;
+        }
+        self.prefs.borrow_mut().al_iniciar_puesto = true;
+        self.guardar_preferencias();
     }
 
     /// Una casilla de Ajustes.
@@ -2273,6 +2308,8 @@ impl App {
             if let Err(e) = sistema::poner_al_iniciar(marcada) {
                 eprintln!("[zumby] no se pudo cambiar si se abre al iniciar sesión: {e}");
             }
+            self.prefs.borrow_mut().al_iniciar_puesto = true;
+            self.guardar_preferencias();
             return self.refrescar_ajustes();
         }
         {

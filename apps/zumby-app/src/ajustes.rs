@@ -235,6 +235,7 @@ impl Ajustes {
             v.set_video(p.video.as_str().into());
             v.set_imagenes(p.imagenes.as_str().into());
             v.set_imagenes_lista(p.imagenes_lista);
+            v.set_botones_derecha(!crate::paquetes::BOTONES_MAC.get());
             v.set_modo(if app.lite.borrow().is_some() { "lite" } else { "clasico" }.into());
             v.set_zumbidos_de(p.zumbidos_de.as_str().into());
             v.set_zumbido_abrir(p.zumbido_abrir);
