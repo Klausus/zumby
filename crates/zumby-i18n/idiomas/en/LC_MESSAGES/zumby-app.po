@@ -1960,8 +1960,8 @@ msgstr "personal message changed (it was: “{antes}”)"
 msgid "miércoles"
 msgstr "Wednesday"
 
-msgid "modo lite"
-msgstr "lite mode"
+msgid "modo moderno"
+msgstr "modern mode"
 
 msgid "ninguna pestaña abierta"
 msgstr "no open tabs"
@@ -2197,8 +2197,8 @@ msgstr "“{nombre}” is empty."
 msgid "· el principal se usa primero; si le falta un emoji, el siguiente"
 msgstr "· the main one is used first; if it lacks an emoji, the next one"
 
-msgid "· en el modo lite siempre se ven las imágenes"
-msgstr "· in lite mode the pictures are always shown"
+msgid "· en el moderno siempre se ven las imágenes"
+msgstr "· the modern one always shows the pictures"
 
 msgid "¿Abrir esta web en el navegador?"
 msgstr "Open this website in the browser?"
@@ -2301,6 +2301,63 @@ msgstr "Text"
 
 msgid "Tipo"
 msgstr "Type"
+
+msgid "Bienvenida"
+msgstr "Welcome"
+
+msgid "✓ Añadida"
+msgstr "✓ Added"
+
+msgid "Añadir cuenta…"
+msgstr "Add account…"
+
+msgid "Te damos la bienvenida a Zumby"
+msgstr "Welcome to Zumby"
+
+msgid "Tus chats de Telegram y Signal en una sola app, con zumbidos."
+msgstr "Your Telegram and Signal chats in a single app, with nudges."
+
+msgid "Elige tu idioma"
+msgstr "Choose your language"
+
+msgid "Elige el diseño"
+msgstr "Choose the layout"
+
+msgid "Así verás tus chats. Podrás cambiarlo cuando quieras en Ajustes."
+msgstr "This is how you'll see your chats. You can change it any time in Settings."
+
+msgid "Moderno"
+msgstr "Modern"
+
+msgid "Todo en una ventana, con pestañas."
+msgstr "Everything in one window, with tabs."
+
+msgid "Clásico con fotos"
+msgstr "Classic with photos"
+
+msgid "Una ventana por conversación y la foto de cada contacto."
+msgstr "One window per conversation and each contact's photo."
+
+msgid "Clásico con iconos"
+msgstr "Classic with icons"
+
+msgid "Una ventana por conversación y una lista compacta, con iconos."
+msgstr "One window per conversation and a compact list, with icons."
+
+msgid "Añade tus cuentas"
+msgstr "Add your accounts"
+
+msgid "Añade al menos una para empezar. Necesitarás el móvil a mano."
+msgstr "Add at least one to get started. You'll need your phone at hand."
+
+msgid "Puedes añadir más o terminar. También podrás añadirlas después."
+msgstr "You can add more or finish. You can also add them later."
+
+msgid "Atrás"
+msgstr "Back"
+
+msgid "Finalizar"
+msgstr "Finish"
 
 # Lo que escriben el núcleo y los módulos, que se traduce al mostrarlo.
 

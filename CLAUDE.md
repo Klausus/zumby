@@ -633,6 +633,12 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - «Abrir en ventana» pasa la pestaña a una ventana como las del modo clásico; las dos cosas conviven.
      - **Cambiar de modo**, en Ajustes › Apariencia, con el botón de la lista o el del panel lite: las ventanas pasan a pestañas, o al revés. Se guarda como `modo` en `preferencias.json`. Para probar: `--modo lite|clasico` (no se guarda); con `--captura-lista`, se captura la ventana lite.
      - **Medido** (macOS, `--release`): con 5 pestañas, **78 MB** (en el clásico, con 5 ventanas, 116–122 MB).
+   - **Bienvenida (31/12/2026):** `ui/bienvenida.slint` y `src/bienvenida.rs`. Sale al arrancar **si no hay ninguna cuenta**, en lugar de la lista: idioma, diseño (moderno, clásico con fotos o clásico con iconos) y cuentas. «Finalizar» se activa con la primera vinculada; se pueden añadir varias. Lo elegido se guarda al momento y cerrarla cierra la app.
+     - `CuentaGuardada.pendiente`: creada y aún sin vincular. Si la app se cierra así, al volver a arrancar se quita con sus datos (y, sin otra, sale la bienvenida).
+     - Mientras está abierta no hay avisos ni zumbidos.
+     - Si se cierra la sesión de la última cuenta, sale en el siguiente arranque.
+     - En la interfaz el modo lite se llama **«Moderno»** (también en Ajustes); en el código y en `preferencias.json` sigue siendo `lite`.
+     - Pruebas: una carpeta `--datos` con `cuentas.json` = `[]` (al desarrollar, sin ese fichero sale la cuenta de pruebas) y `--accion bienvenida:en,siguiente,lite,siguiente,anadir=pruebas,finalizar`.
 4. **Módulo WhatsApp** (cuando haya un número secundario): QR, guardar el history sync inicial, lista de chats, enviar y recibir texto.
 5. **Contenido:** multimedia (con `zumby-web` para el vídeo), grupos, confirmaciones de lectura, "escribiendo…", texto enriquecido y vistas previas de enlaces.
    - **Responder y ✓✓ (21/12/2026):**

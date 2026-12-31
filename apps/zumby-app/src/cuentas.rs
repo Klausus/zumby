@@ -20,6 +20,9 @@ pub struct CuentaGuardada {
     /// La pausó el usuario: su módulo no arranca hasta reanudarla.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pausada: bool,
+    /// Recién creada y aún sin vincular. Si la app se cierra así, se quita al volver a arrancar.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pendiente: bool,
     /// Nombre que le ha puesto el usuario («Personal», «Trabajo»).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nombre: Option<String>,
@@ -123,7 +126,21 @@ fn ruta(carpeta: &Path) -> PathBuf {
 
 /// Las cuentas guardadas. Si no hay fichero: al desarrollar, la de pruebas; si no, ninguna.
 pub fn cargar(carpeta: &Path, desarrollo: bool) -> Vec<CuentaGuardada> {
-    let cuentas = leer(carpeta, desarrollo);
+    let mut cuentas = leer(carpeta, desarrollo);
+    // Las que se quedaron a medio vincular no tienen nada que guardar.
+    let a_medias: Vec<_> = cuentas.extract_if(.., |c| c.pendiente).collect();
+    for c in &a_medias {
+        let suya = carpeta.join("cuentas").join(&c.id);
+        if Servicio::de_cuenta(&c.id).is_some()
+            && suya.is_dir()
+            && let Err(e) = std::fs::remove_dir_all(&suya)
+        {
+            eprintln!("[zumby] no se pudo borrar {}: {e}", suya.display());
+        }
+    }
+    if !a_medias.is_empty() {
+        guardar(carpeta, &cuentas);
+    }
     recordar(&cuentas);
     cuentas
 }
@@ -135,7 +152,13 @@ fn leer(carpeta: &Path, desarrollo: bool) -> Vec<CuentaGuardada> {
             Vec::new()
         }),
         Err(_) if desarrollo => {
-            vec![CuentaGuardada { id: "fake-1".into(), servicio: Servicio::Pruebas, pausada: false, nombre: None }]
+            vec![CuentaGuardada {
+                id: "fake-1".into(),
+                servicio: Servicio::Pruebas,
+                pausada: false,
+                pendiente: false,
+                nombre: None,
+            }]
         }
         Err(_) => Vec::new(),
     }
@@ -213,10 +236,21 @@ mod tests {
 
     #[test]
     fn ids_libres_y_etiquetas() {
-        let mut cuentas =
-            vec![CuentaGuardada { id: "fake-1".into(), servicio: Servicio::Pruebas, pausada: false, nombre: None }];
+        let mut cuentas = vec![CuentaGuardada {
+            id: "fake-1".into(),
+            servicio: Servicio::Pruebas,
+            pausada: false,
+            pendiente: false,
+            nombre: None,
+        }];
         assert_eq!(id_libre(&cuentas, Servicio::Telegram, |_| false), "tg-1");
-        cuentas.push(CuentaGuardada { id: "tg-1".into(), servicio: Servicio::Telegram, pausada: true, nombre: None });
+        cuentas.push(CuentaGuardada {
+            id: "tg-1".into(),
+            servicio: Servicio::Telegram,
+            pausada: true,
+            pendiente: false,
+            nombre: None,
+        });
         assert_eq!(id_libre(&cuentas, Servicio::Telegram, |_| false), "tg-2");
         assert_eq!(id_libre(&cuentas, Servicio::Telegram, |id| id == "tg-2"), "tg-3");
         assert_eq!(etiqueta("tg-2").0, "TG");
@@ -239,5 +273,27 @@ mod tests {
         assert_eq!(etiqueta("tg-1").0, "TG·T");
         assert_eq!(etiqueta("fake-1").0, "FAKE");
         assert_eq!(limpiar_nombre("   "), None);
+    }
+
+    #[test]
+    fn a_medio_vincular() {
+        let carpeta = std::env::temp_dir().join(format!("zumby-cuentas-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&carpeta);
+        for id in ["tg-1", "sg-1"] {
+            std::fs::create_dir_all(carpeta.join("cuentas").join(id)).unwrap();
+        }
+        let json = r#"[{"id":"tg-1","servicio":"telegram"},{"id":"sg-1","servicio":"signal","pendiente":true}]"#;
+        std::fs::write(ruta(&carpeta), json).unwrap();
+        // Se quita con sus datos; las demás, igual que estaban.
+        for _ in 0..2 {
+            let cuentas = cargar(&carpeta, true);
+            assert_eq!(cuentas.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["tg-1"]);
+        }
+        assert!(carpeta.join("cuentas/tg-1").is_dir() && !carpeta.join("cuentas/sg-1").exists());
+        assert!(!std::fs::read_to_string(ruta(&carpeta)).unwrap().contains("pendiente"));
+        // Sin ninguna, tampoco sale la de pruebas: toca la bienvenida.
+        std::fs::write(ruta(&carpeta), "[]").unwrap();
+        assert!(cargar(&carpeta, true).is_empty());
+        let _ = std::fs::remove_dir_all(&carpeta);
     }
 }

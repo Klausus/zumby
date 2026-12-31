@@ -83,7 +83,7 @@ component Nota inherits Text {
     wrap: word-wrap;
 }
 
-// Modo de ventanas (Clásico o Lite), con su dibujo.
+// Modo de ventanas (Clásico o Moderno, «lite» en el código), con su dibujo.
 component TarjetaModo inherits Rectangle {
     in property <string> titulo;
     in property <string> texto;
@@ -972,7 +972,7 @@ export component VentanaAjustes inherits Window {
                                         }
 
                                         TarjetaModo {
-                                            titulo: "Lite";
+                                            titulo: @tr("Moderno");
                                             texto: @tr("Todo en una ventana con pestañas");
                                             dibujo: "M 1 2 L 29 2 L 29 22 L 1 22 Z M 10 2 L 10 22 M 10 7 L 29 7";
                                             elegida: root.modo == "lite";
@@ -994,7 +994,7 @@ export component VentanaAjustes inherits Window {
                                         }
 
                                         Text {
-                                            text: @tr("· en el modo lite siempre se ven las imágenes");
+                                            text: @tr("· en el moderno siempre se ven las imágenes");
                                             font-size: 12px;
                                             color: Estilo.secundario-2;
                                         }

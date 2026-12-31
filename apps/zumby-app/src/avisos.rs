@@ -208,7 +208,7 @@ impl Avisos {
     fn recolocar(&self) {
         let abiertos = self.abiertos.borrow();
         let Some(ultimo) = abiertos.last() else { return };
-        let Some((x, y, ancho, alto)) = zona_de_trabajo(&ultimo.ventana) else { return };
+        let Some((x, y, ancho, alto)) = zona_de_trabajo(ultimo.ventana.window()) else { return };
         for (i, a) in abiertos.iter().rev().enumerate() {
             let fila = i as f32;
             a.ventana.window().set_position(LogicalPosition::new(
@@ -261,7 +261,7 @@ fn programar_cierre(cierre: &Rc<Timer>, cuenta: &str, chat: &str) {
 
 /// La parte de la pantalla que no tapan el Dock ni la barra de tareas, en puntos lógicos y con
 /// el origen arriba a la izquierda: (x, y, ancho, alto).
-fn zona_de_trabajo(ventana: &VentanaAviso) -> Option<(f32, f32, f32, f32)> {
+pub fn zona_de_trabajo(ventana: &slint::Window) -> Option<(f32, f32, f32, f32)> {
     #[cfg(target_os = "macos")]
     if let Some(zona) = zona_macos() {
         return Some(zona);
@@ -269,7 +269,7 @@ fn zona_de_trabajo(ventana: &VentanaAviso) -> Option<(f32, f32, f32, f32)> {
     // Sin la zona de trabajo exacta (TODO: SPI_GETWORKAREA en Windows; _NET_WORKAREA en X11),
     // la pantalla principal menos un margen para la barra de tareas.
     const BARRA: f32 = 56.0;
-    ventana.window().with_winit_window(|w| {
+    ventana.with_winit_window(|w| {
         let monitor = w.primary_monitor().or_else(|| w.current_monitor())?;
         let escala = monitor.scale_factor() as f32;
         let posicion = monitor.position();

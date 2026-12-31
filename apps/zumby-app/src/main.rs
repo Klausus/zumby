@@ -80,6 +80,7 @@ mod ajustes;
 mod albumes;
 mod animacion;
 mod avisos;
+mod bienvenida;
 mod bots;
 mod busqueda;
 mod canales;
@@ -309,6 +310,8 @@ pub struct App {
     guardadas: RefCell<Vec<CuentaGuardada>>,
     /// Ventanas del QR abiertas, por cuenta.
     vinculaciones: RefCell<HashMap<String, Rc<Vinculacion>>>,
+    /// La bienvenida, mientras está abierta (no hay ninguna otra ventana).
+    bienvenida: RefCell<Option<VentanaBienvenida>>,
     /// Hilo que decodifica las imágenes de los mensajes.
     pub imagenes: mpsc::Sender<medios::Peticion>,
     /// Nota de voz que suena: (cuenta, chat, mensaje). El reloj pinta su progreso.
@@ -664,6 +667,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         mensajes_cada: op.mensajes_cada,
         guardadas: RefCell::new(guardadas),
         vinculaciones: RefCell::default(),
+        bienvenida: RefCell::default(),
         imagenes: {
             webm::usar_cache(datos.join("cache").join("stickers"));
             medios::hilo(datos.join("cache").join("fotogramas"))
@@ -728,11 +732,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     app.refrescar_modulos();
     app.refrescar_chats();
     let modo = op.modo.clone().unwrap_or_else(|| app.prefs().modo.clone());
-    if modo == "lite" {
-        app.poner_lite()?;
+    if app.guardadas.borrow().is_empty() {
+        bienvenida::abrir(&app)?;
+        for (i, que) in
+            op.accion.iter().filter_map(|a| a.strip_prefix("bienvenida:")).flat_map(|a| a.split(',')).enumerate()
+        {
+            let (app, que) = (app.clone(), que.to_string());
+            Timer::single_shot(Duration::from_millis(1000 * (i as u64 + 1)), move || bienvenida::probar(&app, &que));
+        }
     } else {
-        app.principal.show()?;
-        crate::en_srgb(&app.principal);
+        app.mostrar_lista(&modo)?;
     }
 
     // Para probar sin ratón: abrir un chat y, si se pide, actuar, capturarlo y salir.
@@ -951,6 +960,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             if let Some(app) = debil.upgrade() {
                 // En el modo lite, su ventana.
                 match app.lite() {
+                    _ if app.bienvenida.borrow().is_some() => {
+                        if let Some(w) = app.bienvenida.borrow().as_ref() {
+                            guardar_captura(w.window(), &ruta);
+                        }
+                    }
                     Some(l) => guardar_captura(l.ventana.window(), &ruta),
                     None => guardar_captura(app.principal.window(), &ruta),
                 }
@@ -1302,6 +1316,8 @@ impl App {
                 self.repintar_pronto();
             }
             Aviso::Mensaje { cuenta, mensaje, nuevo, en_directo } => {
+                // Durante la bienvenida, ni avisos ni zumbidos.
+                let en_directo = en_directo && self.bienvenida.borrow().is_none();
                 let clave = (cuenta.clone(), mensaje.chat_id.clone());
                 let abierta = self.conversaciones.borrow().get(&clave).cloned();
                 if nuevo {
@@ -1559,6 +1575,11 @@ impl App {
                 if let Some(v) = ventana {
                     let _ = v.ventana.hide();
                 }
+                let pendiente = self.guardadas.borrow().iter().any(|c| c.id == cuenta && c.pendiente);
+                if pendiente {
+                    self.guardadas.borrow_mut().iter_mut().filter(|c| c.id == cuenta).for_each(|c| c.pendiente = false);
+                    cuentas::guardar(&self.datos, &self.guardadas.borrow());
+                }
                 self.nombres.borrow_mut().insert(cuenta.to_string(), nombre);
                 self.estados.borrow_mut().insert(cuenta.to_string(), EstadoVisible::Conectada);
                 fotos::reintentar(cuenta);
@@ -1642,7 +1663,7 @@ impl App {
         // Ni el id de una cuenta guardada ni el de una carpeta que aún se está borrando.
         let carpeta_cuentas = self.datos.join("cuentas");
         let id = cuentas::id_libre(&self.guardadas.borrow(), servicio, |id| carpeta_cuentas.join(id).exists());
-        let nueva = CuentaGuardada { id: id.clone(), servicio, pausada: false, nombre };
+        let nueva = CuentaGuardada { id: id.clone(), servicio, pausada: false, pendiente: true, nombre };
         let descripcion = cuentas::descripcion(&nueva, &carpeta_binarios(), self.mensajes_cada, false);
         if !descripcion.binario.exists() {
             eprintln!(
@@ -1856,6 +1877,17 @@ impl App {
         }
     }
 
+    /// Enseña la lista de chats, con el diseño de ese modo.
+    fn mostrar_lista(self: &Rc<Self>, modo: &str) -> Result<(), slint::PlatformError> {
+        if modo == "lite" {
+            self.poner_lite()?;
+        } else {
+            self.principal.show()?;
+            crate::en_srgb(&self.principal);
+        }
+        Ok(())
+    }
+
     /// Crea la ventana lite y la muestra en lugar de la lista de contactos.
     fn poner_lite(self: &Rc<Self>) -> Result<Rc<lite::Lite>, slint::PlatformError> {
         let l = lite::Lite::crear(self)?;
@@ -1986,6 +2018,8 @@ impl App {
                 &prefs.mensaje_personal,
             );
         }
+        drop((nombres, guardadas, prefs));
+        bienvenida::pintar(self);
     }
 
     /// La barra de módulos y la línea de resumen del perfil.

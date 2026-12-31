@@ -1,0 +1,659 @@
+// La bienvenida: sale al abrir la app sin ninguna cuenta. Tres pasos: idioma, diseño y cuentas.
+
+import { Palette } from "std-widgets.slint";
+import { BarraTitulo, BotonPrincipal, BotonSecundario, Estilo, Etiqueta, Foto, LogoZumby, MarcoVentana } from "comunes.slint";
+import { PestanaServicio } from "vincular.slint";
+
+export struct CuentaBienvenida {
+    // El nombre de la persona y el de la cuenta («Telegram · Trabajo»).
+    nombre: string,
+    cuenta: string,
+    iniciales: string,
+    foto: string,
+    etiqueta: string,
+    color: color,
+}
+
+component Titular inherits Text {
+    font-size: 22px;
+    font-weight: 600;
+    color: Estilo.titulo;
+    horizontal-alignment: center;
+    wrap: word-wrap;
+}
+
+component Explicacion inherits Text {
+    color: Estilo.secundario;
+    horizontal-alignment: center;
+    wrap: word-wrap;
+}
+
+// Una tarjeta que se elige, con lo que lleve dentro.
+component Tarjeta inherits Rectangle {
+    in property <bool> elegida;
+    in property <string> nombre;
+    callback clicked();
+    border-radius: 8px;
+    border-width: root.elegida ? 2px : 1px;
+    border-color: root.elegida ? Estilo.acento : zona.has-hover ? #7fa9dd : Estilo.borde-control;
+    background: root.elegida ? #eef5fd : zona.has-hover ? #f6fafe : #ffffff;
+    accessible-role: radio-button;
+    accessible-label: root.nombre;
+    accessible-checked: root.elegida;
+    accessible-action-default => {
+        root.clicked();
+    }
+    @children
+    zona := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    if root.elegida: Rectangle {
+        x: parent.width - self.width - 8px;
+        y: 8px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: Estilo.acento;
+        Path {
+            width: 9px;
+            height: 7px;
+            viewbox-width: 9;
+            viewbox-height: 7;
+            commands: "M 1 3.5 L 3.5 6 L 8 1";
+            stroke: #ffffff;
+            stroke-width: 1.6px;
+        }
+    }
+}
+
+component Raya inherits Rectangle {
+    height: 4px;
+    border-radius: 2px;
+    background: #d3dce7;
+}
+
+// Dibujo de una ventana, con su barra de título.
+component VentanaDibujada inherits Rectangle {
+    border-width: 1px;
+    border-color: Estilo.borde-ventana;
+    border-radius: 4px;
+    background: #ffffff;
+    clip: true;
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: 9px;
+        background: #d6e4f5;
+        Rectangle {
+            x: parent.width - 8px;
+            width: 6px;
+            height: 5px;
+            border-radius: 1px;
+            background: #c9473f;
+        }
+    }
+
+    @children
+}
+
+// Dibujo de unos cuantos contactos: con su foto o con un icono.
+component ContactosDibujados inherits Rectangle {
+    in property <bool> fotos;
+    in property <[color]> colores: [#f0b38a, #8fc3a4, #a9b6ec, #e8a0b4, #f1d27a];
+    for c[i] in root.colores: Rectangle {
+        x: 0;
+        y: i * 17px;
+        width: parent.width;
+        height: 14px;
+        if root.fotos: Rectangle {
+            x: 0;
+            width: 14px;
+            height: 14px;
+            border-radius: 3px;
+            background: c;
+            clip: true;
+            Rectangle {
+                y: 3px;
+                width: 5px;
+                height: 5px;
+                border-radius: 2.5px;
+                background: #ffffffd0;
+            }
+
+            Rectangle {
+                y: 9px;
+                width: 10px;
+                height: 10px;
+                border-radius: 5px;
+                background: #ffffffd0;
+            }
+        }
+        if !root.fotos: Rectangle {
+            x: 3px;
+            width: 7px;
+            height: 7px;
+            border-radius: 3.5px;
+            background: i < 3 ? Estilo.disponible : Estilo.sin-presencia;
+        }
+        Raya {
+            x: root.fotos ? 19px : 15px;
+            width: (parent.width - self.x) * (mod(i, 2) == 0 ? 0.9 : 0.65);
+        }
+    }
+}
+
+component Disenio inherits Tarjeta {
+    in property <string> titulo;
+    in property <string> texto;
+    in property <bool> moderno;
+    in property <bool> fotos;
+    nombre: root.titulo;
+    // Las tres igual de anchas.
+    width: 202px;
+    VerticalLayout {
+        padding: 12px;
+        padding-top: 32px;
+        spacing: 12px;
+        Rectangle {
+            height: 124px;
+            if root.moderno: VentanaDibujada {
+                width: 164px;
+                height: 116px;
+                ContactosDibujados {
+                    x: 7px;
+                    y: 18px;
+                    width: 48px;
+                    height: 90px;
+                    fotos: true;
+                }
+
+                Rectangle {
+                    x: 60px;
+                    y: 10px;
+                    width: 1px;
+                    height: parent.height - 10px;
+                    background: Estilo.separador;
+                }
+
+                // Las pestañas.
+                for t[i] in [#ffffff, #eef4fb, #f6b26b]: Rectangle {
+                    x: 64px + i * 32px;
+                    y: 13px;
+                    width: 30px;
+                    height: 10px;
+                    border-radius: 2px;
+                    border-width: 1px;
+                    border-color: i == 0 ? Estilo.acento : Estilo.borde-control;
+                    background: t;
+                }
+                for l[i] in [0.8, 0.5, 0.7, 0.35]: Raya {
+                    x: 68px;
+                    y: 34px + i * 12px;
+                    width: 86px * l;
+                    background: mod(i, 2) == 0 ? #d3dce7 : #b5d0f2;
+                }
+                Rectangle {
+                    x: 66px;
+                    y: 90px;
+                    width: 90px;
+                    height: 18px;
+                    border-radius: 3px;
+                    border-width: 1px;
+                    border-color: Estilo.borde-control;
+                }
+            }
+            if !root.moderno: Rectangle {
+                width: 164px;
+                height: 116px;
+                VentanaDibujada {
+                    x: 0;
+                    y: 0;
+                    width: 66px;
+                    height: 116px;
+                    ContactosDibujados {
+                        x: 7px;
+                        y: 18px;
+                        width: 52px;
+                        height: 90px;
+                        fotos: root.fotos;
+                    }
+                }
+
+                for v[i] in [0, 1]: VentanaDibujada {
+                    x: 72px + i * 10px;
+                    y: 8px + i * 26px;
+                    width: 82px;
+                    height: 76px;
+                    for l[j] in [0.9, 0.55, 0.75]: Raya {
+                        x: 6px;
+                        y: 17px + j * 10px;
+                        width: 42px * l;
+                        background: mod(j, 2) == 0 ? #d3dce7 : #b5d0f2;
+                    }
+                    Rectangle {
+                        x: 6px;
+                        y: 52px;
+                        width: 44px;
+                        height: 16px;
+                        border-radius: 2px;
+                        border-width: 1px;
+                        border-color: Estilo.borde-control;
+                    }
+
+                    Rectangle {
+                        x: 56px;
+                        y: 16px;
+                        width: 18px;
+                        height: 18px;
+                        border-radius: 3px;
+                        background: i == 0 ? #a9b6ec : #f0b38a;
+                    }
+
+                    Rectangle {
+                        x: 56px;
+                        y: 50px;
+                        width: 18px;
+                        height: 18px;
+                        border-radius: 3px;
+                        background: #8fc3a4;
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: root.titulo;
+            font-size: 14px;
+            font-weight: 600;
+            color: Estilo.texto;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            vertical-stretch: 1;
+            text: root.texto;
+            font-size: 12px;
+            color: Estilo.secundario;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component FilaCuenta inherits Rectangle {
+    in property <CuentaBienvenida> cuenta;
+    height: 48px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: #cfe3d3;
+    background: #f3faf4;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 5px;
+                background: #d3e5f6;
+                Text {
+                    text: root.cuenta.iniciales;
+                    color: Estilo.cabecera-grupo;
+                    font-size: 12px;
+                    font-weight: 600;
+                }
+
+                Foto {
+                    clave: root.cuenta.foto;
+                    radio: 5px;
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: root.cuenta.nombre;
+                font-weight: 600;
+                color: Estilo.texto;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.cuenta.cuenta;
+                font-size: 11px;
+                color: Estilo.secundario;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Etiqueta {
+                texto: root.cuenta.etiqueta;
+                fondo: root.cuenta.color;
+            }
+        }
+
+        Text {
+            text: @tr("✓ Añadida");
+            font-size: 12px;
+            font-weight: 600;
+            color: #23793a;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component FilaServicio inherits Rectangle {
+    in property <PestanaServicio> servicio;
+    callback anadir();
+    height: 44px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Estilo.borde-control;
+    background: root.servicio.disponible ? #ffffff : #f3f5f8;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 10px;
+        spacing: 10px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.servicio.disponible ? root.servicio.nombre : @tr("{} (pronto)", root.servicio.nombre);
+            font-weight: 600;
+            color: root.servicio.disponible ? Estilo.texto : Estilo.secundario-2;
+            vertical-alignment: center;
+        }
+
+        if root.servicio.disponible: VerticalLayout {
+            alignment: center;
+            BotonSecundario {
+                texto: @tr("Añadir cuenta…");
+                clicked => {
+                    root.anadir();
+                }
+            }
+        }
+    }
+}
+
+export component VentanaBienvenida inherits Window {
+    title: "Zumby · " + @tr("Bienvenida");
+    width: 680px;
+    height: 560px;
+    no-frame: true;
+    background: transparent;
+    default-font-family: Estilo.fuente;
+    default-font-size: 13px;
+
+    // 0, idioma; 1, diseño; 2, cuentas.
+    in-out property <int> paso;
+    in property <string> idioma: "es";
+    // "lite" (moderno), "fotos" o "iconos" (clásico).
+    in property <string> diseno: "iconos";
+    in property <[PestanaServicio]> servicios;
+    in property <[CuentaBienvenida]> cuentas;
+    property <bool> puede-seguir: root.paso < 2 || root.cuentas.length > 0;
+    callback elegir-idioma(string);
+    callback elegir-diseno(string);
+    callback anadir(string);
+    callback finalizar();
+    callback arrastrar();
+    callback minimizar();
+    callback cerrar();
+
+    public function seguir() {
+        if (root.paso < 2) {
+            root.paso += 1;
+        } else if (root.cuentas.length > 0) {
+            root.finalizar();
+        }
+    }
+
+    init => {
+        Palette.color-scheme = ColorScheme.light;
+    }
+
+    forward-focus: teclas;
+    teclas := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Return) {
+                root.seguir();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    MarcoVentana {
+        VerticalLayout {
+            padding: 1px;
+            BarraTitulo {
+                titulo: "Zumby";
+                subtitulo: "· " + @tr("Chat con Zumbidos");
+                arrastrar => {
+                    root.arrastrar();
+                }
+                minimizado => {
+                    root.minimizar();
+                }
+                cerrado => {
+                    root.cerrar();
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                background: @linear-gradient(180deg, #e3eefb 0%, #ffffff 45%);
+                if root.paso == 0: VerticalLayout {
+                    padding: 32px;
+                    alignment: center;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        alignment: center;
+                        LogoZumby {
+                            width: 88px;
+                            height: 88px;
+                        }
+                    }
+
+                    Titular {
+                        text: @tr("Te damos la bienvenida a Zumby");
+                        font-size: 26px;
+                    }
+
+                    Explicacion {
+                        text: @tr("Tus chats de Telegram y Signal en una sola app, con zumbidos.");
+                        font-size: 14px;
+                    }
+
+                    Rectangle {
+                        height: 18px;
+                    }
+
+                    Text {
+                        text: @tr("Elige tu idioma");
+                        font-weight: 600;
+                        color: Estilo.cabecera-grupo;
+                        horizontal-alignment: center;
+                    }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 12px;
+                        // Cada idioma, en el suyo.
+                        for i in [{ clave: "es", nombre: "Español" }, { clave: "en", nombre: "English" }]: Tarjeta {
+                            width: 170px;
+                            height: 56px;
+                            nombre: i.nombre;
+                            elegida: root.idioma == i.clave;
+                            clicked => {
+                                root.elegir-idioma(i.clave);
+                            }
+                            Text {
+                                text: i.nombre;
+                                font-size: 15px;
+                                font-weight: 600;
+                                color: Estilo.texto;
+                            }
+                        }
+                    }
+                }
+                if root.paso == 1: VerticalLayout {
+                    padding: 24px;
+                    padding-top: 28px;
+                    spacing: 8px;
+                    Titular {
+                        text: @tr("Elige el diseño");
+                    }
+
+                    Explicacion {
+                        text: @tr("Así verás tus chats. Podrás cambiarlo cuando quieras en Ajustes.");
+                    }
+
+                    Rectangle {
+                        height: 10px;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Disenio {
+                            titulo: @tr("Moderno");
+                            texto: @tr("Todo en una ventana, con pestañas.");
+                            moderno: true;
+                            elegida: root.diseno == "lite";
+                            clicked => {
+                                root.elegir-diseno("lite");
+                            }
+                        }
+
+                        Disenio {
+                            titulo: @tr("Clásico con fotos");
+                            texto: @tr("Una ventana por conversación y la foto de cada contacto.");
+                            fotos: true;
+                            elegida: root.diseno == "fotos";
+                            clicked => {
+                                root.elegir-diseno("fotos");
+                            }
+                        }
+
+                        Disenio {
+                            titulo: @tr("Clásico con iconos");
+                            texto: @tr("Una ventana por conversación y una lista compacta, con iconos.");
+                            elegida: root.diseno == "iconos";
+                            clicked => {
+                                root.elegir-diseno("iconos");
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                    }
+                }
+                if root.paso == 2: VerticalLayout {
+                    padding-top: 28px;
+                    padding-left: 90px;
+                    padding-right: 90px;
+                    padding-bottom: 8px;
+                    spacing: 8px;
+                    Titular {
+                        text: @tr("Añade tus cuentas");
+                    }
+
+                    Explicacion {
+                        text: root.cuentas.length == 0 ? @tr("Añade al menos una para empezar. Necesitarás el móvil a mano.") : @tr("Puedes añadir más o terminar. También podrás añadirlas después.");
+                    }
+
+                    Rectangle {
+                        height: 6px;
+                    }
+
+                    for s in root.servicios: FilaServicio {
+                        servicio: s;
+                        anadir => {
+                            root.anadir(s.clave);
+                        }
+                    }
+                    // Las añadidas; si son muchas, se desplazan.
+                    if root.cuentas.length > 0: Flickable {
+                        vertical-stretch: 1;
+                        content-width: self.width;
+                        content-height: root.cuentas.length * 54px + 6px;
+                        for c[i] in root.cuentas: FilaCuenta {
+                            x: 0;
+                            y: 6px + i * 54px;
+                            width: parent.width;
+                            cuenta: c;
+                        }
+                    }
+                    if root.cuentas.length == 0: Rectangle {
+                        vertical-stretch: 1;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 56px;
+                background: #f3f7fc;
+                Rectangle {
+                    y: 0;
+                    height: 1px;
+                    background: #d5e1ef;
+                }
+
+                // En qué paso se está.
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    for i in 3: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: i == root.paso ? 22px : 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: i == root.paso ? Estilo.acento : i < root.paso ? #8fb8ea : #cbd6e3;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    if root.paso > 0: VerticalLayout {
+                        alignment: center;
+                        BotonSecundario {
+                            height: 32px;
+                            texto: @tr("Atrás");
+                            clicked => {
+                                root.paso -= 1;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        BotonPrincipal {
+                            texto: root.paso < 2 ? @tr("Siguiente") : @tr("Finalizar");
+                            habilitado: root.puede-seguir;
+                            clicked => {
+                                root.seguir();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

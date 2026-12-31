@@ -219,7 +219,7 @@ impl Vinculacion {
 }
 
 /// Las pestañas de servicio: los que aún no hay, desactivados; el de pruebas, solo al desarrollar.
-fn pestanas(desarrollo: bool) -> Vec<PestanaServicio> {
+pub fn pestanas(desarrollo: bool) -> Vec<PestanaServicio> {
     let signal = Servicio::Signal.ruta_binario(&crate::carpeta_binarios()).exists();
     let mut p = vec![
         PestanaServicio { clave: "whatsapp".into(), nombre: "WhatsApp".into(), disponible: false },
