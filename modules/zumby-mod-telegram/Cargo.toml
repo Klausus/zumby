@@ -11,4 +11,4 @@ serde = "1.0.230"
 serde_json = "1.0.157"
 tdlib-rs = { version = "=1.4.0", features = ["local-tdlib"] }
 tokio = { version = "1.54.2", features = ["io-std", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
-zumby-protocol = { version = "0.0.1", path = "../../crates/zumby-protocol" }
+zumby-protocol = { version = "0.1.0", path = "../../crates/zumby-protocol" }

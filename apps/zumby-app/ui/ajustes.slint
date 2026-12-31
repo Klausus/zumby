@@ -2,8 +2,8 @@
 // izquierda y su contenido a la derecha. Los cambios se aplican al momento (salvo el renderizado,
 // que necesita reiniciar); «Aceptar» solo cierra.
 
-import { ComboBox, LineEdit, Palette, ScrollView } from "std-widgets.slint";
-import {
+import { AboutSlint, ComboBox, LineEdit, Palette, ScrollView } from "std-widgets.slint";
+import { LogoZumby,
     BarraTitulo, BotonPrincipal, BotonSecundario, Casilla, Estilo, Interruptor, MarcoVentana, Opcion,
 } from "comunes.slint";
 
@@ -726,6 +726,14 @@ export component VentanaAjustes inherits Window {
     in property <bool> wayland;
     // En macOS, solo con Zumby instalado como app.
     in property <bool> sistema-disponible: true;
+    // Se eligió, pero el sistema no deja a Zumby.
+    in property <bool> sistema-denegado;
+    // Abrirse al iniciar sesión (solo instalada, y de momento en macOS).
+    in property <bool> puede-al-iniciar;
+    in property <bool> al-iniciar;
+    in property <string> version;
+    in property <bool> hay-licencias;
+    callback abrir-licencias();
     // Sonidos: las opciones (nombres) y la elegida para cada momento.
     in property <[string]> opciones-sonido;
     in-out property <int> indice-aviso;
@@ -812,7 +820,7 @@ export component VentanaAjustes inherits Window {
                         padding-top: 12px;
                         spacing: 2px;
                         alignment: start;
-                        for nombre[i] in [@tr("General"), @tr("Apariencia y ventanas"), @tr("Módulos y cuentas"), @tr("Notificaciones"), @tr("Rendimiento"), @tr("Privacidad y datos")]: Seccion {
+                        for nombre[i] in [@tr("General"), @tr("Apariencia y ventanas"), @tr("Módulos y cuentas"), @tr("Notificaciones"), @tr("Rendimiento"), @tr("Privacidad y datos"), @tr("Acerca de")]: Seccion {
                             texto: nombre;
                             elegida: root.seccion == i;
                             clicked => {
@@ -834,7 +842,7 @@ export component VentanaAjustes inherits Window {
                     VerticalLayout {
                         spacing: 3px;
                         Text {
-                            text: [@tr("General"), @tr("Apariencia y ventanas"), @tr("Módulos y cuentas"), @tr("Notificaciones"), @tr("Rendimiento"), @tr("Privacidad y datos")][root.seccion];
+                            text: [@tr("General"), @tr("Apariencia y ventanas"), @tr("Módulos y cuentas"), @tr("Notificaciones"), @tr("Rendimiento"), @tr("Privacidad y datos"), @tr("Acerca de")][root.seccion];
                             font-size: 18px;
                             font-weight: 600;
                             color: Estilo.titulo;
@@ -847,7 +855,8 @@ export component VentanaAjustes inherits Window {
                                 @tr("Cada cuenta se ejecuta en su propio proceso. Un módulo desactivado o una cuenta en pausa no se ejecutan ni consumen memoria."),
                                 @tr("Cómo te avisa Zumby de los mensajes nuevos."),
                                 @tr("Memoria y procesador."),
-                                @tr("Qué guarda Zumby en este ordenador y cómo lo protege.")
+                                @tr("Qué guarda Zumby en este ordenador y cómo lo protege."),
+                                @tr("La versión y las licencias.")
                             ][root.seccion];
                             font-size: 12px;
                             color: Estilo.secundario;
@@ -902,6 +911,25 @@ export component VentanaAjustes inherits Window {
 
                                 Rectangle {
                                     height: 8px;
+                                }
+
+                                if root.puede-al-iniciar: VerticalLayout {
+                                    spacing: 8px;
+                                    padding-bottom: 8px;
+                                    Subtitulo {
+                                        text: @tr("Al encender el ordenador");
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        Casilla {
+                                            texto: @tr("Abrir Zumby al iniciar sesión");
+                                            marcada: root.al-iniciar;
+                                            cambiada(m) => {
+                                                root.marcar("al_iniciar", m);
+                                            }
+                                        }
+                                    }
                                 }
 
                                 Subtitulo {
@@ -1329,7 +1357,7 @@ export component VentanaAjustes inherits Window {
 
                                 Opcion {
                                     texto: @tr("Con la notificación del sistema");
-                                    detalle: root.sistema-disponible ? @tr("La del centro de notificaciones de tu ordenador.") : @tr("En macOS funcionará con Zumby instalado como aplicación; mientras tanto se usa el aviso de Zumby.");
+                                    detalle: root.sistema-denegado ? @tr("macOS no lo permite: actívalo en Ajustes del Sistema › Notificaciones › Zumby.") : root.sistema-disponible ? @tr("La del centro de notificaciones de tu ordenador.") : @tr("En macOS funcionará con Zumby instalado como aplicación; mientras tanto se usa el aviso de Zumby.");
                                     habilitada: root.sistema-disponible;
                                     marcada: root.avisos == "sistema";
                                     clicked => {
@@ -1642,6 +1670,68 @@ export component VentanaAjustes inherits Window {
 
                                     Nota {
                                         text: @tr("El pie de cada conversación dice si va cifrada de extremo a extremo (candado cerrado) o si su servicio puede leer los mensajes (candado abierto). En la lista, las cifradas de extremo a extremo llevan un candado verde.");
+                                    }
+                                }
+                            }
+
+                            // Acerca de.
+                            if root.seccion == 6: VerticalLayout {
+                                spacing: 14px;
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: 14px;
+                                    LogoZumby {
+                                        width: 56px;
+                                        height: 56px;
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text {
+                                            text: "Zumby " + root.version;
+                                            font-size: 16px;
+                                            font-weight: 600;
+                                            color: Estilo.titulo;
+                                        }
+
+                                        Text {
+                                            text: @tr("Chat con Zumbidos");
+                                            color: Estilo.secundario;
+                                        }
+                                    }
+                                }
+
+                                Nota {
+                                    text: @tr("Zumby es un proyecto personal. No tiene relación con Telegram, Signal ni WhatsApp.");
+                                }
+
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Subtitulo {
+                                        text: @tr("Hecho con software libre");
+                                    }
+
+                                    Nota {
+                                        text: @tr("Slint para la interfaz, TDLib para Telegram, presage y libsignal para Signal, y ffmpeg para los vídeos, entre otros.");
+                                    }
+
+                                    if root.hay-licencias: HorizontalLayout {
+                                        alignment: start;
+                                        BotonSecundario {
+                                            texto: @tr("Ver las licencias");
+                                            clicked => {
+                                                root.abrir-licencias();
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    alignment: start;
+                                    AboutSlint {
+                                        width: 190px;
+                                        height: 90px;
                                     }
                                 }
                             }

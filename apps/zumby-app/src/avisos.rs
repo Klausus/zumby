@@ -120,7 +120,12 @@ impl Avisos {
     }
 
     pub fn mostrar(&self, forma: Forma, contenido: Contenido) {
-        let forma = if forma == Forma::Sistema && !sistema_disponible() { Forma::Zumby } else { forma };
+        let forma = if forma == Forma::Sistema && (!sistema_disponible() || crate::sistema::notificaciones_denegadas())
+        {
+            Forma::Zumby
+        } else {
+            forma
+        };
         match forma {
             Forma::Ninguno => {}
             Forma::Sistema => notificacion_sistema(&contenido),
@@ -184,6 +189,7 @@ impl Avisos {
 
     /// Cierra el aviso de un chat (al leerlo, al pulsarlo o al pasar su tiempo).
     pub fn cerrar(&self, cuenta: &str, chat: &str) {
+        crate::sistema::quitar_notificacion(cuenta, chat);
         let quitado = {
             let mut abiertos = self.abiertos.borrow_mut();
             abiertos.iter().position(|a| a.cuenta == cuenta && a.chat == chat).map(|i| abiertos.remove(i))
@@ -299,20 +305,19 @@ fn zona_macos() -> Option<(f32, f32, f32, f32)> {
     Some((visible.origin.x as f32, y as f32, visible.size.width as f32, visible.size.height as f32))
 }
 
-/// La notificación del sistema (en un hilo: en macOS, enviarla puede tardar).
-/// ¿Se pueden usar las notificaciones del sistema? En macOS solo desde la app instalada
-/// (`Zumby.app`, con su identificador): ejecutada desde el terminal, macOS las atribuye a otra
-/// app y no las muestra. Hasta tener el instalador (§16) se usa el aviso de Zumby.
+/// ¿Se pueden usar las notificaciones del sistema? En macOS, solo desde la app instalada
+/// (`Zumby.app`, con su identificador).
 pub fn sistema_disponible() -> bool {
-    if !cfg!(target_os = "macos") {
-        return true;
-    }
-    std::env::current_exe().is_ok_and(|r| r.to_string_lossy().contains(".app/Contents/MacOS/"))
+    !cfg!(target_os = "macos") || crate::sistema::en_paquete()
 }
 
 fn notificacion_sistema(c: &Contenido) {
     let titulo = format!("{} · {}", crate::texto::una_linea(&c.titulo), c.nombre_cuenta);
     let texto = crate::emoticonos::deshacer(&c.texto);
+    #[cfg(target_os = "macos")]
+    crate::sistema::notificar(&c.cuenta, &c.chat, &titulo, &texto);
+    // En un hilo: enviarla puede tardar.
+    #[cfg(not(target_os = "macos"))]
     std::thread::spawn(move || {
         let mut n = notify_rust::Notification::new();
         n.summary(&titulo).body(&texto).appname("Zumby");

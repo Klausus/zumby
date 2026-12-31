@@ -1,7 +1,7 @@
 //! Publicar un estado (`ui/publicar.slint`): preparar la foto o el vídeo y mandarlo.
 //!
 //! Los servicios los quieren verticales y de un tamaño fijo. Las fotos se colocan enteras sobre un
-//! fondo borroso de ellas mismas; los vídeos, igual, con el ffmpeg del sistema (el mismo que
+//! fondo borroso de ellas mismas; los vídeos, igual, con ffmpeg (el mismo que
 //! convierte los stickers WebM), en el formato que pida el servicio y como mucho el primer minuto. Los
 //! de solo texto se dibujan sobre un color (`estado_texto`); donde no los hay, van como una foto.
 
@@ -600,15 +600,19 @@ fn preparar_video(ruta: &Path, turno: u64, formato: Formato) -> Result<Preparado
     let (an, al) = VIDEO;
     let filtro = format!(
         "split[a][b];\
-         [a]scale={an}:{al}:force_original_aspect_ratio=increase,crop={an}:{al},boxblur=20:2,eq=brightness=-0.2[f];\
+         [a]scale={an}:{al}:force_original_aspect_ratio=increase,crop={an}:{al},gblur=17,lutyuv=y=clip(val-51\\,16\\,235)[f];\
          [b]scale={an}:{al}:force_original_aspect_ratio=decrease[v];\
          [f][v]overlay=(W-w)/2:(H-h)/2,fps=30,setsar=1,format=yuv420p"
     );
-    let codec: &[&str] = if formato.h264 {
-        &["-c:v", "libx264", "-preset", "fast", "-crf", "23", "-g", "60", "-tag:v", "avc1"]
-    } else {
-        // Un fotograma clave por segundo, como lo pide Telegram.
-        &[
+    // En macOS codifica el sistema; en los demás, de momento, el ffmpeg que haya. Telegram pide un
+    // fotograma clave por segundo.
+    let codec: &[&str] = match (cfg!(target_os = "macos"), formato.h264) {
+        (true, true) => &["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "2500k", "-g", "60", "-tag:v", "avc1"],
+        (true, false) => {
+            &["-c:v", "hevc_videotoolbox", "-allow_sw", "1", "-b:v", "2500k", "-g", "30", "-tag:v", "hvc1"]
+        }
+        (false, true) => &["-c:v", "libx264", "-preset", "fast", "-crf", "23", "-g", "60", "-tag:v", "avc1"],
+        (false, false) => &[
             "-c:v",
             "libx265",
             "-preset",
@@ -619,7 +623,7 @@ fn preparar_video(ruta: &Path, turno: u64, formato: Formato) -> Result<Preparado
             "log-level=error:keyint=30:min-keyint=30",
             "-tag:v",
             "hvc1",
-        ]
+        ],
     };
     let salida = Command::new(ffmpeg)
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
@@ -698,14 +702,19 @@ mod tests {
     /// Con ffmpeg: un vídeo apaisado con sonido queda vertical, en el formato pedido y sin pasarse.
     #[test]
     fn el_video_queda_vertical() {
-        let Some(ffmpeg) = webm::ffmpeg() else { return eprintln!("sin ffmpeg: no se prueba") };
+        if webm::ffmpeg().is_none() {
+            return eprintln!("sin ffmpeg: no se prueba");
+        }
         let origen = std::env::temp_dir().join(format!("zumby-publicar-{}.mp4", std::process::id()));
-        let hecho = Command::new(ffmpeg)
+        // El vídeo de muestra, con el del sistema: el de Zumby no sabe inventárselo.
+        let hecho = Command::new("ffmpeg")
             .args(["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:r=25:d=1.5"])
             .args(["-f", "lavfi", "-i", "sine=d=1.5", "-shortest", "-y"])
             .arg(&origen)
             .status();
-        assert!(hecho.unwrap().success());
+        if !hecho.is_ok_and(|h| h.success()) {
+            return eprintln!("sin ffmpeg en el sistema: no se prueba");
+        }
         let corto = preparar_video(&origen, 999_998, Formato { h264: true, segundos: 1 }).unwrap().0;
         assert!((950..=1100).contains(&corto.ms), "{}", corto.ms);
         let lleva = |l: &Listo, marca: &[u8]| std::fs::read(&l.ruta).unwrap().windows(4).any(|v| v == marca);

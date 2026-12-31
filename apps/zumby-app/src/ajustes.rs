@@ -18,6 +18,11 @@ use zumby_i18n::t;
 /// Cada cuánto se vuelve a medir la memoria con la ventana abierta.
 const REFRESCO: Duration = Duration::from_secs(2);
 
+/// Las licencias de lo que lleva dentro la app instalada (las junta `empaquetar-macos.sh`).
+fn licencias() -> std::path::PathBuf {
+    crate::carpeta_recursos().join("LICENCIAS.txt")
+}
+
 pub struct Ajustes {
     pub ventana: VentanaAjustes,
     reloj: Timer,
@@ -45,6 +50,8 @@ impl Ajustes {
         v.set_hay_contador(cfg!(target_os = "macos"));
         v.set_sistema_disponible(crate::avisos::sistema_disponible());
         v.set_render_actual(app.render_actual.as_str().into());
+        v.set_version(env!("CARGO_PKG_VERSION").into());
+        v.set_hay_licencias(licencias().is_file());
         v.set_carpeta_datos(app.datos.display().to_string().into());
         crate::paquetes::conectar(v, app);
         a.refrescar(app);
@@ -110,6 +117,11 @@ impl Ajustes {
         v.on_nombrar_cuenta({
             let con = con.clone();
             move |cuenta, texto| con(&|app| app.poner_nombre_cuenta(&cuenta, &texto))
+        });
+        v.on_abrir_licencias(|| {
+            if let Err(e) = crate::abrir_con_sistema(&licencias()) {
+                eprintln!("[zumby] no se pudieron abrir las licencias: {e}");
+            }
         });
         v.on_abrir_carpeta({
             let con = con.clone();
@@ -206,6 +218,10 @@ impl Ajustes {
         {
             let p = app.prefs();
             v.set_idioma(p.idioma.as_str().into());
+            let al_iniciar = crate::sistema::al_iniciar();
+            v.set_puede_al_iniciar(al_iniciar.is_some());
+            v.set_al_iniciar(al_iniciar == Some(true));
+            v.set_sistema_denegado(crate::sistema::notificaciones_denegadas());
             v.set_video(p.video.as_str().into());
             v.set_imagenes(p.imagenes.as_str().into());
             v.set_imagenes_lista(p.imagenes_lista);

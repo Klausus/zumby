@@ -24,3 +24,7 @@
 
 # presage y libsignal-service (herramientas/compilar-signal.sh)
 /.signal/
+
+# ffmpeg mínimo (herramientas/compilar-ffmpeg.sh) y la app empaquetada
+/.ffmpeg/
+/dist/

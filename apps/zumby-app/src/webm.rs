@@ -1,7 +1,7 @@
 //! Stickers WebM (VP9 con transparencia, los «stickers de vídeo» de Telegram).
 //!
 //! No hay decodificador de VP9 con transparencia en Rust puro ni en AVFoundation, así que se
-//! convierten **una vez** con el ffmpeg del sistema a PNG animado (APNG), ya al tamaño del hueco,
+//! convierten **una vez** con ffmpeg a PNG animado (APNG), ya al tamaño del hueco,
 //! y se guardan en la caché. Después se reproducen como cualquier otra animación
 //! (`animacion.rs`), sin ningún ffmpeg abierto. Sin ffmpeg se queda la imagen fija.
 //!
@@ -29,19 +29,27 @@ pub fn es_webm(cabecera: &[u8]) -> bool {
     cabecera.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
 }
 
-/// El ffmpeg del sistema, si hay. Se busca en el `PATH` y, en macOS, también donde lo deja
-/// Homebrew: una app abierta desde el Finder no hereda el `PATH` del terminal.
+/// El ffmpeg mínimo de Zumby (`herramientas/compilar-ffmpeg.sh`), que va junto a los demás binarios.
+/// Se usa siempre ese, aunque haya otro: así funciona igual en todas partes. Solo si no está (al
+/// desarrollar sin compilarlo, o en Windows y Linux de momento) se busca el del sistema: en el
+/// `PATH` y donde lo deja Homebrew.
 pub fn ffmpeg() -> Option<&'static Path> {
     static FFMPEG: OnceLock<Option<PathBuf>> = OnceLock::new();
     FFMPEG
         .get_or_init(|| {
-            let nombre = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
-            let mut carpetas: Vec<PathBuf> =
-                std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-            if cfg!(target_os = "macos") {
-                carpetas.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+            let propio = format!("zumby-ffmpeg{}", std::env::consts::EXE_SUFFIX);
+            let mut candidatos = vec![crate::carpeta_binarios().join(&propio)];
+            if !crate::sistema::DISTRIBUIDA {
+                candidatos.push(crate::repositorio().join(".ffmpeg").join(&propio));
             }
-            carpetas.into_iter().map(|c| c.join(nombre)).find(|r| r.is_file())
+            let nombre = format!("ffmpeg{}", std::env::consts::EXE_SUFFIX);
+            if let Some(p) = std::env::var_os("PATH") {
+                candidatos.extend(std::env::split_paths(&p).map(|c| c.join(&nombre)));
+            }
+            if cfg!(target_os = "macos") {
+                candidatos.extend(["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"].map(PathBuf::from));
+            }
+            candidatos.into_iter().find(|r| r.is_file())
         })
         .as_deref()
 }
@@ -102,9 +110,9 @@ mod tests {
     use super::*;
 
     /// Un WebM VP9 con transparencia hecho con ffmpeg: una bola sobre fondo transparente.
-    /// Sin ffmpeg (o sin su codificador `libvpx-vp9`) el test no hace nada.
+    /// El de Zumby no codifica WebM: hace falta el del sistema. Sin él, el test no hace nada.
     fn bola_webm(carpeta: &Path) -> Option<PathBuf> {
-        let ffmpeg = ffmpeg()?;
+        let ffmpeg = "ffmpeg";
         let ruta = carpeta.join("bola.webm");
         let ok = Command::new(ffmpeg)
             .args(["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i"])

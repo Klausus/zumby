@@ -114,6 +114,7 @@ mod perfil;
 mod presencia;
 mod procesos;
 mod publicar;
+mod sistema;
 mod sonido;
 mod sonidos;
 mod texto;
@@ -584,6 +585,9 @@ fn reservar(datos: &Path) -> Option<Option<std::fs::File>> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    if sistema::DISTRIBUIDA && sistema::en_paquete() {
+        sistema::registrar_en_fichero();
+    }
     let op = opciones();
     let (datos, desarrollo) = match &op.datos {
         Some(d) => (d.clone(), true),
@@ -724,6 +728,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     conectar_principal(&app);
+    // Para que al pulsar una notificación de antes se abra su chat.
+    if app.prefs().avisos == "sistema" {
+        preparar_notificaciones();
+    }
     if let Some(que) = op.accion.as_deref().and_then(|a| a.strip_prefix("buscar:")) {
         busqueda::probar(&app, que);
     }
@@ -2224,6 +2232,9 @@ impl App {
             *campo = valor.to_string();
         }
         self.guardar_preferencias();
+        if clave == "avisos" && valor == "sistema" {
+            preparar_notificaciones();
+        }
         if clave == "imagenes" {
             for c in self.conversaciones.borrow().values() {
                 c.ventana.set_imagenes_izquierda(valor == "izquierda");
@@ -2237,6 +2248,13 @@ impl App {
 
     /// Una casilla de Ajustes.
     pub fn marcar_ajuste(&self, clave: &str, marcada: bool) {
+        // Este lo guarda el sistema, no Zumby.
+        if clave == "al_iniciar" {
+            if let Err(e) = sistema::poner_al_iniciar(marcada) {
+                eprintln!("[zumby] no se pudo cambiar si se abre al iniciar sesión: {e}");
+            }
+            return self.refrescar_ajustes();
+        }
         {
             let mut p = self.prefs.borrow_mut();
             let campo = match clave {
@@ -2537,6 +2555,17 @@ pub fn abrir_enlace(url: &str) {
 }
 
 /// Carpeta del repositorio (solo existe al desarrollar).
+/// Pide permiso para las notificaciones del sistema y pone en Ajustes si se tiene.
+fn preparar_notificaciones() {
+    sistema::preparar_notificaciones(|_| {
+        let _ = slint::invoke_from_event_loop(|| {
+            if let Some(app) = APP.with(|a| a.borrow().clone()) {
+                app.refrescar_ajustes();
+            }
+        });
+    });
+}
+
 fn repositorio() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -2544,15 +2573,20 @@ fn repositorio() -> PathBuf {
 /// Datos de la app y si son de desarrollo: `datos-dev/app` mientras se desarrolla (el módulo de
 /// pruebas no debe mezclarse con cuentas reales); si no, la carpeta de datos del sistema.
 fn carpeta_datos() -> (PathBuf, bool) {
-    let desarrollo = repositorio().join("datos-dev");
-    if desarrollo.is_dir() {
-        return (desarrollo.join("app"), true);
+    if !sistema::DISTRIBUIDA {
+        let desarrollo = repositorio().join("datos-dev");
+        if desarrollo.is_dir() {
+            return (desarrollo.join("app"), true);
+        }
     }
     (dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("dev.klausus.zumby"), false)
 }
 
-/// Fuente de emojis y diccionario. Aún no van con la app: se descargan en `datos-dev/descargas`.
+/// Fuente de emojis y diccionarios: dentro de la app o, al desarrollar, en `datos-dev/descargas`.
 fn carpeta_recursos() -> PathBuf {
+    if sistema::DISTRIBUIDA {
+        return sistema::recursos_incluidos(&carpeta_binarios());
+    }
     std::env::var_os("ZUMBY_RECURSOS").map_or_else(|| repositorio().join("datos-dev/descargas"), PathBuf::from)
 }
 

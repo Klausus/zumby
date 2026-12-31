@@ -2,9 +2,12 @@
 # Compila TDLib 1.8.61 (la que pide tdlib-rs 1.4.0) desde el código oficial y la instala en
 # .tdlib/1.8.61 del repositorio, donde la busca zumby-mod-telegram (.cargo/config.toml).
 #
-# Necesita: git, cmake, un compilador de C++, gperf y OpenSSL 3 (en macOS: brew install
-# cmake openssl@3). OpenSSL se enlaza estático para que la librería no dependa de Homebrew.
+# Necesita: git, cmake, un compilador de C++ y gperf; en Linux, también OpenSSL 3. Se enlaza
+# estático. En macOS se compila aquí: el de Homebrew solo vale para la versión de macOS de quien
+# compila, y Zumby se distribuye desde macOS 13.
 # Tarda unos 10-40 minutos. Con poca RAM, bajar TRABAJOS a 1.
+#
+# DESTINO=carpeta la instala en otro sitio (no hay que cambiarla con Zumby abierto).
 set -eu
 
 VERSION=1.8.61
@@ -12,7 +15,9 @@ COMMIT=11e254af695060d8890024dd7faa1cc2d6685ef8
 TRABAJOS=${TRABAJOS:-2}
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 FUENTES=${FUENTES:-$HOME/.local/src/td}
-DESTINO="$REPO/.tdlib/$VERSION"
+DESTINO=${DESTINO:-$REPO/.tdlib/$VERSION}
+OPENSSL_VERSION=3.5.10
+OPENSSL_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 
 mkdir -p "$FUENTES"
 cd "$FUENTES"
@@ -27,12 +32,34 @@ sed -i.orig 's/UserId(G()->is_test_dc() ? \([0-9]*\) : \([0-9]*\))/UserId(static
     td/telegram/StarManager.cpp
 
 OPENSSL=""
-if command -v brew >/dev/null 2>&1; then
-    OPENSSL="-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)"
+CARPETA=build
+if [ "$(uname)" = Darwin ]; then
+    export MACOSX_DEPLOYMENT_TARGET=13.0
+    CARPETA=build-macos13
+    SSL="$FUENTES-openssl/$OPENSSL_VERSION"
+    if [ ! -f "$SSL/lib/libssl.a" ]; then
+        mkdir -p "$SSL"
+        cd "$SSL"
+        curl -fsSL -o fuentes.tar.gz \
+            "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz"
+        echo "$OPENSSL_SHA256  fuentes.tar.gz" | shasum -a 256 -c -
+        tar xzf fuentes.tar.gz
+        cd "openssl-$OPENSSL_VERSION"
+        # Los certificados, los del sistema.
+        ./Configure "darwin64-$(uname -m)-cc" no-shared no-tests no-docs no-apps no-module \
+            --prefix="$SSL" --openssldir=/etc/ssl >/dev/null
+        make -j "$TRABAJOS" >/dev/null 2>&1
+        make install_dev >/dev/null
+    fi
+    OPENSSL="-DOPENSSL_ROOT_DIR=$SSL"
+    cd "$FUENTES"
 fi
 
-mkdir -p build
-cd build
+# Sin las carpetas de quien compila en los mensajes de error.
+export CXXFLAGS="-ffile-prefix-map=$FUENTES=td"
+export CFLAGS="$CXXFLAGS"
+mkdir -p "$CARPETA"
+cd "$CARPETA"
 cmake -DCMAKE_BUILD_TYPE=Release $OPENSSL -DOPENSSL_USE_STATIC_LIBS=TRUE \
     -DCMAKE_INSTALL_PREFIX:PATH="$DESTINO" ..
 cmake --build . --target install -j "$TRABAJOS"

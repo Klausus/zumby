@@ -16,7 +16,7 @@ members = [
 exclude = ["modules/zumby-mod-signal", "spikes/poc-signal", ".signal"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 publish = false
 # Licencia pendiente de decidir antes de la v1.0 (será libre/open source). Ver CLAUDE.md §16.

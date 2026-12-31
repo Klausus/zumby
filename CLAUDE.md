@@ -168,7 +168,7 @@ Si la prueba de la fase 0 (§13) sale mal con Slint y con iced, se vuelve a este
 | Webview bajo demanda | `wry` + `tao` (en `zumby-web`) |
 | Imágenes y WebP animado | `image` |
 | Stickers TGS (Lottie) | **ThorVG** con `thorvg-sys` (MIT; se compila desde su código, sin nada del sistema) + `flate2` |
-| Stickers WebM | convertir una vez a PNG animado (APNG) con el **ffmpeg del sistema** (decodificador `libvpx-vp9`, que guarda la transparencia) y guardarlo en caché; para distribuir, ffmpeg mínimo incluido o libvpx (pendiente) |
+| Stickers WebM | convertir una vez a PNG animado (APNG) con el **ffmpeg mínimo de Zumby** (decodificador `libvpx-vp9`, que guarda la transparencia) y guardarlo en caché (§13, fase 2) |
 | Reproducir audio (notas de voz, MP3) | `rodio` (0.23) + `symphonia` para MP3, WAV, etc. **Opus: `symphonia` 0.6 no lo decodifica**; se usa `ogg` + **`opus-decoder`** (Rust puro, sin libopus; probado en la fase 0) |
 | Grabar notas de voz | `cpal` + **`opus`** 0.4 (libopus, BSD-3, compilada estática desde su código con `opusic-sys`; sin dependencia del sistema) + `ogg` |
 | Corrector ortográfico | `spellbook` (compatible con Hunspell) + diccionarios de LibreOffice (revisar licencias) |
@@ -176,8 +176,8 @@ Si la prueba de la fase 0 (§13) sale mal con Slint y con iced, se vuelve a este
 | Traducciones | `zumby-i18n` (propio, catálogo `.po`; §9) |
 | Bandeja del sistema | la de Slint (feature `system-tray`) o `tray-icon` |
 | Renderizado | Slint: **software** (modo CPU, por defecto) o **femtovg/OpenGL** (modo GPU), a elección del usuario (§2) |
-| Notificaciones del sistema | `notify-rust` o la API nativa de cada sistema |
-| Empaquetado y actualizaciones | `cargo-packager` (tiene actualizador) |
+| Notificaciones del sistema | macOS, `UNUserNotificationCenter` (`src/sistema.rs`); en los demás, `notify-rust` |
+| Empaquetado y actualizaciones | macOS, `herramientas/empaquetar-macos.sh` (§16); en los demás, `cargo-packager` por probar |
 
 ## 5. Interfaz
 
@@ -539,7 +539,8 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
        - **Protocolo:** `Video.animation` (Telegram: `messageAnimation`); la lista de chats dice «GIF». Capacidad `message_format`: si sube, el núcleo vacía los mensajes guardados de esa cuenta y se vuelven a pedir (como con `stable_file_ids`; Telegram declara 1).
        - **Stickers TGS (17/12/2026):** se pintan con **ThorVG** (`src/lottie.rs`; crate `thorvg-sys` con `vendored` y `lottie`: MIT, compilada desde su código con `cc`, sin dependencias del sistema, igual en los tres sistemas). Se descomprime el gzip (como mucho 8 MB de JSON) y cada fotograma se pinta con el renderizador por software **directamente al tamaño del hueco**, ~0,1 ms por fotograma de 140 px. **Como mucho a 30 fps** (los TGS de 60 fps pintan uno de cada dos). Todas las llamadas a ThorVG van con un cerrojo global (su motor tiene estado compartido); la primera vez arranca el motor y no se para. Mientras se descarga el TGS se ve su miniatura. Mismo comportamiento que los demás: 3 vueltas, ratón, pulsar. Tests con un TGS propio generado en el test (una bola); `zumby-mod-fake --medios` añade `sticker.tgs` y `animacion.gif` (como documento). Opción de prueba nueva: `--espera MS` antes de `--captura`.
        - **Ventanas en sRGB (macOS, 17/12/2026):** con el renderizador por software, softbuffer entrega la ventana entera como una imagen «DeviceRGB» y, si la ventana no dice su espacio de color, Core Animation la convierte al de la pantalla (P3 en el Mac) **en cada fotograma y en nuestro proceso**, con vImage: era la mayor parte del gasto al animar (y, seguramente, al desplazar la lista). `en_srgb(componente)` (`main.rs`) marca cada ventana como sRGB tras `show()` (reintenta hasta que winit crea la ventana nativa); la conversión pasa al compositor del sistema y los colores no cambian. Medido con dos animaciones MP4 de 720p, el GIF y los stickers a la vez: **~50 % → ~34 %** de CPU. Lo que queda es el propio dibujo de Slint.
-       - **Stickers WebM (19/12/2026):** VP9 con transparencia, que no decodifican ni Rust puro ni AVFoundation. `src/webm.rs` los convierte **una vez** con el **ffmpeg del sistema** (se busca en el `PATH`, `/opt/homebrew/bin` y `/usr/local/bin`) a **PNG animado (APNG)** ya al tamaño del hueco y como mucho a 30 fps, en `<datos>/cache/stickers/`; luego se reproducen como los demás, sin ningún ffmpeg abierto. Hay que pedir el decodificador **`libvpx-vp9`**: el VP9 propio de ffmpeg se salta la transparencia (fondo negro). APNG y no WebP porque el ffmpeg de Homebrew no trae codificador de WebP. Las conversiones van de una en una. Un sticker de 3 s: ~0,4 s y ~270 KB a 280 px. Sin ffmpeg, la miniatura. Test con un WebM con transparencia hecho con ffmpeg; `zumby-mod-fake --medios` añade `sticker.webm`. **Para distribuir** habrá que incluir un ffmpeg mínimo (LGPL, con libvpx) o pasar a libvpx dentro del proceso.
+       - **Stickers WebM (19/12/2026):** VP9 con transparencia, que no decodifican ni Rust puro ni AVFoundation. `src/webm.rs` los convierte **una vez** con **ffmpeg** a **PNG animado (APNG)** ya al tamaño del hueco y como mucho a 30 fps, en `<datos>/cache/stickers/`; luego se reproducen como los demás, sin ningún ffmpeg abierto. Hay que pedir el decodificador **`libvpx-vp9`**: el VP9 propio de ffmpeg se salta la transparencia (fondo negro). APNG y no WebP porque el ffmpeg de Homebrew no trae codificador de WebP. Las conversiones van de una en una. Un sticker de 3 s: ~0,4 s y ~270 KB a 280 px. Sin ffmpeg, la miniatura. Test con un WebM con transparencia hecho con el ffmpeg del sistema; `zumby-mod-fake --medios` añade `sticker.webm`.
+       - **ffmpeg mínimo incluido (31/12/2026):** `herramientas/compilar-ffmpeg.sh` lo deja en `.ffmpeg/zumby-ffmpeg` (ffmpeg 9.1 y libvpx 1.17.0 desde sus fuentes, con suma comprobada; 5,3 MB; LGPL-2.1, macOS 13). Se usa **siempre** ese (`webm::ffmpeg`), aunque haya otro instalado; el del sistema, solo si falta. Solo lleva lo que se usa: si se cambia una orden de ffmpeg, puede haber que añadir ahí el filtro o el códec. Los tests hacen sus muestras con el del sistema. **Pendiente: Windows y Linux.**
        - **Pendiente:** MP4 en Windows (Media Foundation) y Linux (GStreamer), donde de momento se ve la miniatura.
      - **Al cerrar un chat se calla lo que suene en él** (30/12/2026): notas, audios y el vídeo de dentro del chat. En el modo lite, el audio sigue al cambiar de pestaña y se para al cerrarla. Prueba: `--pulsar ID --accion ventana:cerrar`.
      - En el modo lite, cambiar de pestaña tira la grabación a medias y los adjuntos preparados.
@@ -599,7 +600,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
        - **Incluidos** (`assets/sonidos/`, sintetizados con ffmpeg, propios): Dos notas (aviso por defecto), Campanita, Gota, Suave (conversación abierta por defecto), Tic y Zumbido.
        - **Propios:** «Añadir…» abre el selector de ficheros (`rfd`, MIT) y copia el sonido a `<datos>/sonidos/` tras comprobar que se decodifica (WAV, MP3, OGG Vorbis o FLAC; rodio con symphonia), que ocupa ≤ 2 MB y dura ≤ 10 s (al sonar se corta a los 10 s). «Quitar» lo borra y donde se usaba vuelve el de por defecto. Igual que los paquetes de emojis, los importa cada usuario.
        - En `preferencias.json`: `sonido_aviso`, `sonido_chat`, `sonido_zumbido` (id del incluido, `ninguno` o `propio:<fichero>`; vacío, el de por defecto). Código en `src/sonidos.rs`.
-     - **Notificación del sistema en macOS:** `notify-rust` (NSUserNotificationCenter) solo funciona desde la app instalada (`Zumby.app` con su identificador); desde el terminal macOS la atribuye al Finder y no la muestra, sin dar error (probado el 16/12/2026). Hasta tener el instalador, en macOS la opción sale desactivada y se usa el aviso de Zumby. Con el `.app` habrá que pasar a UNUserNotificationCenter (`dev.klausus.zumby`) y pedir permiso.
+     - **Notificación del sistema en macOS:** `notify-rust` (NSUserNotificationCenter) solo funciona desde la app instalada (`Zumby.app` con su identificador); desde el terminal macOS la atribuye al Finder y no la muestra, sin dar error (probado el 16/12/2026). Desde el 31/12/2026, `UNUserNotificationCenter` (`src/sistema.rs`), una por chat y sin sonido propio; pulsarla abre la conversación. macOS pide permiso al elegir la opción; si se deniega, sale el aviso de Zumby. Fuera de `Zumby.app` la opción sigue desactivada.
      - **Contador en el Dock (macOS, 20/12/2026):** número de mensajes sin leer con `NSDockTile setBadgeLabel:` («999+» a partir de mil). Se recalcula al repintar la lista (cada mensaje nuevo y al leer) y solo se toca si cambia. **Ajustes › Notificaciones** (`contador` en `preferencias.json`): **No**; **Sí** (`todos`, los chats no silenciados, como las apps oficiales; por defecto); **Sí, de las conversaciones individuales y los grupos (sin salas)** (`grupos_pequenos`: sin salas, canales ni bots; un grupo de tamaño desconocido cuenta); **Sí, excepto grupos y salas** (`sin_grupos`: solo conversaciones individuales). Los silenciados no cuentan nunca.
        - Para eso `ChatSummary.members` (participantes de grupos y canales; columna `miembros`, migración 5; un aviso sin el dato no lo borra). **Telegram:** llega con `updateBasicGroup`, `updateSupergroup` y `updateSupergroupFullInfo`; como el de los supergrupos suele venir a 0, tras `list_chats` se pide `getSupergroupFullInfo` de los que falten, de uno en uno, y llega con `chat_updated`.
      - Pendiente: zona de trabajo exacta en Windows (`SPI_GETWORKAREA`) y X11, pulsar la notificación del sistema para abrir el chat, contador en la barra de tareas de Windows (`ITaskbarList3::SetOverlayIcon`) y en Linux.
@@ -754,7 +755,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - Mandar `v.muted = false` a un vídeo que ya suena lo para 1 s: solo se repite el silencio.
      - Pruebas: `--estados CHAT` con `--accion estados:siguiente,pausar,reaccionar,responder` y `--espera`. Las capturas no incluyen el vídeo (vista nativa). **Sin abrir ninguno real de Telegram** (el autor lo vería).
      - **Publicar los tuyos (25/12/2026):** «Publicar un estado…» encima de la lista → panel en la misma ventana (`ui/publicar.slint`, `src/publicar.rs`) con la vista previa, el pie, la cuenta (si hay varias) y quién lo ve: contactos (por defecto), amigos íntimos o todo el mundo. 24 horas.
-       - Las fotos se componen a 1080 × 1920 (entera sobre un fondo borroso de ella misma) y los vídeos a 720 × 1280 en H.265 con el **ffmpeg del sistema**, como mucho el primer minuto. Sin ffmpeg, solo fotos (al distribuir, el ffmpeg incluido tendría que llevar H.265: libx265 es GPL).
+       - Las fotos se componen a 1080 × 1920 (entera sobre un fondo borroso de ella misma) y los vídeos a 720 × 1280 en H.265 con ffmpeg, como mucho el primer minuto. En macOS codifica el sistema (VideoToolbox, 2,5 Mbit/s): libx264 y libx265 son GPL y no van en el ffmpeg incluido.
        - `can_post_story` → `StoryPermission` (si se puede, por qué no y el máximo de letras), `post_story`. Si falla con la ventana cerrada, se vuelve a abrir para reintentarlo.
      - **En los tuyos:** «14 visualizaciones» abre la lista de quién lo ha visto, con su reacción (`story_viewers`, por páginas), y «Eliminar…», con confirmación (`delete_story`).
      - **Ocultar a alguien:** en el visor; se cambia en el servicio, también en el móvil (`hide_stories`).
@@ -887,7 +888,17 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
 | Windows | `.msi` o `.exe` (instalador NSIS) | SmartScreen muestra "Windows protegió su PC": "Más información" › "Ejecutar de todas formas". El aviso se reduce a medida que el fichero gana descargas. |
 | Linux | AppImage, `.deb`, `.rpm`; Flatpak en Flathub más adelante | No hay firma obligatoria. Flathub es gratis. |
 
-- Empaquetado y actualizaciones con `cargo-packager`. Las actualizaciones se firman con una clave propia (minisign), gratis e independiente de Apple y Microsoft.
+- **macOS, hecho (31/12/2026): `herramientas/empaquetar-macos.sh`** deja `dist/Zumby.app` y `dist/Zumby-<versión>-arm64.dmg`. Script propio y no `cargo-packager`: hay que meter TDLib, los módulos y ffmpeg, y firmarlos de dentro afuera.
+  - Compila en `target/dist` con `ZUMBY_DISTRIBUIDA=1` (`sistema::DISTRIBUIDA`): los datos van a `~/Library/Application Support/dev.klausus.zumby`, la clave al llavero, los recursos salen de `Contents/Resources` y el registro va a `~/Library/Logs/Zumby/zumby.log`. Nunca usa `datos-dev`, aunque exista.
+  - Todo desde macOS 13, solo arm64. TDLib y OpenSSL se compilan aparte para eso, en `.tdlib/1.8.61-macos13` (los de Homebrew solo valen para el macOS de quien compila). El script comprueba la versión mínima y que nada dependa de fuera.
+  - Las credenciales de Telegram entran al compilar, desde `dev.env`. `zumby-mod-fake` no va.
+  - **Comprobado:** arranca con la bienvenida y sin tocar `datos-dev`; los módulos arrancan con el entorno vacío; stickers, emojis y corrector, con lo de dentro. **Sin probar:** vincular cuentas reales, una notificación del sistema de verdad, abrirse al iniciar sesión, el micrófono y otro Mac (o macOS 13).
+  - Al probar las notificaciones, no cerrar la app con la pregunta de macOS sin contestar: queda como denegado.
+  - Icono: `assets/icono/zumby.svg` → `herramientas/generar-icono.sh`. Licencias: `herramientas/juntar-licencias.py` y `assets/licencias`; se ven en Ajustes › Acerca de, con la atribución a Slint que pide su licencia.
+  - Ajustes › General › «Abrir Zumby al iniciar sesión» (`SMAppService`; no por defecto). Solo sale en la app instalada.
+  - La versión está en el `Cargo.toml` del workspace y en el del módulo de Signal.
+  - **Antes de dársela a otras personas:** elegir la licencia y publicar el código (lo piden la AGPL de Signal y la LGPL de ffmpeg y LAME).
+- **Actualizaciones: pendiente** (`cargo-packager` u otro). Las actualizaciones se firman con una clave propia (minisign), gratis e independiente de Apple y Microsoft.
 - Se distribuyen juntos `zumby-app`, `zumby-web` y los binarios de los módulos.
 - **Efecto en macOS de no notarizar:** con firma *ad hoc*, macOS puede volver a pedir los permisos (micrófono) y el acceso al llavero **después de cada actualización**, porque la firma cambia. Es una molestia, no un bloqueo.
 - **Alternativas gratis para más adelante:**
@@ -896,7 +907,7 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
   - Homebrew ya no acepta apps sin notarizar, así que en macOS no es una opción sin pagar a Apple.
 - WebView2 viene con Windows 10/11; el instalador comprueba que esté.
 - Linux: `zumby-web` depende de WebKitGTK; si no está instalado, la app funciona igual y el vídeo y las webs se abren en el navegador del sistema.
-- Icono en la bandeja del sistema (`tray-icon`), arranque automático opcional y registro del esquema `zumby://`.
+- Pendiente: icono en la bandeja del sistema (`tray-icon`), arranque automático en Windows y Linux, y registro del esquema `zumby://`.
 
 ### Decisiones pendientes (las toma el propietario del proyecto)
 
@@ -920,6 +931,7 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
 - **Herramientas instaladas a nivel de sistema** en el Mac de desarrollo (sirven para otros proyectos): Rust con `rustup` (`clippy`, `rustfmt`, `rust-analyzer`), `cmake`, `pkg-config` y `openssl@3` con Homebrew, `ffmpeg`, `gh`.
 - **presage** (para compilar `zumby-mod-signal`): `herramientas/compilar-signal.sh`, que también consigue `protoc` si falta.
 - **TDLib** (para compilar `zumby-mod-telegram`): `herramientas/compilar-tdlib.sh` la deja en `.tdlib/1.8.61`. Sin ella, `cargo build --workspace` falla en ese crate. En el Mac de desarrollo las fuentes están en `~/.local/src/td` y la instalación en `~/.local/tdlib/1.8.61` (`.tdlib/1.8.61` es un enlace a ella).
+- **ffmpeg** (stickers WebM y vídeos de los estados): `herramientas/compilar-ffmpeg.sh`. Sin compilarlo se usa el del sistema, pero en macOS tiene que llevar VideoToolbox (el de Homebrew lo lleva).
 
 ---
 

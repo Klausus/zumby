@@ -12,7 +12,6 @@ flate2 = "1"
 # Las fuentes de emojis, sin copiarlas a la memoria.
 memmap2 = "0.9.12"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif", "ico"] }
-notify-rust = "4.19.0"
 ogg = "0.9.2"
 opus = "0.4.0"
 opus-decoder = "0.1.1"
@@ -33,15 +32,20 @@ unicode-normalization = "0.1.26"
 write-fonts = { version = "0.50.0", features = ["read"] }
 wry = "0.58.2"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
-zumby-core = { version = "0.0.1", path = "../../crates/zumby-core" }
+zumby-core = { version = "0.1.0", path = "../../crates/zumby-core" }
 zumby-i18n = { path = "../../crates/zumby-i18n" }
 zumby-web = { path = "../zumby-web" }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# En macOS, las de la app instalada (`sistema.rs`).
+notify-rust = "4.19.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # CPU de los procesos (`sysconf`), en Ajustes › Rendimiento.
 libc = "0.2.191"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
 # Memoria y CPU de los procesos (huella física, como el Monitor de Actividad).
 libc = "0.2.191"
 # Zona de la pantalla sin el Dock, para colocar los avisos (las mismas versiones que usa wry).
@@ -53,6 +57,8 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMTime", "CMSampleBuffer", "objc2-core-video"] }
 objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSURL", "NSString", "NSError", "NSDictionary", "NSArray", "NSValue"] }
+objc2-service-management = "0.3.2"
+objc2-user-notifications = "0.3.2"
 
 [build-dependencies]
 slint-build = "1.19.1"

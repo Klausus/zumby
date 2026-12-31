@@ -11,4 +11,4 @@ imagesize = "0.15"
 serde_json = "1.0.157"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 url = "2.5"
-zumby-protocol = { version = "0.0.1", path = "../zumby-protocol" }
+zumby-protocol = { version = "0.1.0", path = "../zumby-protocol" }

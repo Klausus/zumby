@@ -8,7 +8,7 @@ publish.workspace = true
 serde = "1.0.230"
 serde_json = "1.0.157"
 zumby-previas = { path = "../../crates/zumby-previas" }
-zumby-protocol = { version = "0.0.1", path = "../../crates/zumby-protocol" }
+zumby-protocol = { version = "0.1.0", path = "../../crates/zumby-protocol" }
 
 [dev-dependencies]
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "sync", "time"] }

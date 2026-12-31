@@ -17,8 +17,8 @@ rodio = { version = "0.23.0", default-features = false, features = ["playback", 
 slint = { version = "1.19.1", features = ["unstable-fontique-012", "unstable-winit-030", "raw-window-handle-06"] }
 spellbook = "0.4.2"
 wry = "0.58.2"
-zumby-web = { version = "0.0.1", path = "../../apps/zumby-web" }
-zumby-protocol = { version = "0.0.1", path = "../../crates/zumby-protocol" }
+zumby-web = { version = "0.1.0", path = "../../apps/zumby-web" }
+zumby-protocol = { version = "0.1.0", path = "../../crates/zumby-protocol" }
 
 [build-dependencies]
 slint-build = "1.19.1"
