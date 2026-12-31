@@ -391,7 +391,7 @@ mod tests {
         let a = ayuda();
         assert_eq!(a.entities.len(), COMANDOS.len());
         assert_eq!((a.entities[0].offset, a.entities[0].length), (25, 7));
-        let h = crate::datos::historial(CHAT, None, 2);
+        let h = crate::datos::historial(CHAT, None, None, 2);
         assert_eq!((h[0].content.text(), h[0].outgoing, h[1].buttons.len()), ("/estado", true, 4));
         assert!(h[0].date < h[1].date);
     }

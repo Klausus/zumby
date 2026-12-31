@@ -2,6 +2,7 @@
 // (`VentanaConversacion` con `lite: true`), con estas piezas alrededor: a la izquierda el perfil,
 // el buscador y los chats de todas las cuentas; arriba las pestañas; abajo las cuentas.
 
+import { ListaResultados, FilaResultado } from "busqueda.slint";
 import { ListView, LineEdit } from "std-widgets.slint";
 import { Avatar, Estilo, Etiqueta, Foto, IconoGrupo, IconoBot, IconoSilencio, Punto } from "comunes.slint";
 import { EstadoModulo, BotonDescubrir } from "principal.slint";
@@ -75,6 +76,8 @@ export component PanelLite inherits Rectangle {
     in property <[FilaLite]> chats;
     in-out property <string> busqueda;
     callback buscar(string);
+    in property <[FilaResultado]> resultados;
+    callback pulsar-resultado(int);
     callback elegir(string, string);
     callback silenciar(string, string, bool);
     callback modo-clasico();
@@ -194,6 +197,9 @@ export component PanelLite inherits Rectangle {
 
         ListView {
             vertical-stretch: 1;
+            // Con mensajes encontrados, debajo, solo lo que ocupan los chats.
+            min-height: 0px;
+            max-height: root.resultados.length > 0 ? min(root.chats.length * 56px, 224px) : 100000px;
             for c in root.chats: Rectangle {
                 height: 56px;
                 background: c.activa ? #dfeafa : zona-chat.has-hover ? #eef4fc : transparent;
@@ -338,6 +344,14 @@ export component PanelLite inherits Rectangle {
             busqueda: root.busqueda;
             clicked => {
                 root.descubrir(root.busqueda);
+            }
+        }
+
+        if root.resultados.length > 0: ListaResultados {
+            vertical-stretch: 1;
+            filas: root.resultados;
+            pulsar(i) => {
+                root.pulsar-resultado(i);
             }
         }
     }

@@ -202,6 +202,53 @@ fn huecos_del_historial() {
     let _ = std::fs::remove_dir_all(&datos);
 }
 
+/// Un mensaje que no está guardado lo encuentra el servicio y se puede ver lo de alrededor.
+#[test]
+fn buscar_en_los_mensajes_y_saltar_a_uno_antiguo() {
+    let datos = carpeta("buscar");
+    let clave = Clave::generar().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let nucleo = Nucleo::arrancar(&datos, &clave, vec![cuenta(&[])], move |a| {
+        let _ = tx.send(a);
+    })
+    .unwrap();
+    esperar(&rx, |a| matches!(a, Aviso::Chats { .. }));
+    esperar(&rx, |a| matches!(a, Aviso::Chats { .. }));
+    let en_ana = Some(("fake-1".to_string(), "1".to_string()));
+
+    // Guardados están del 301 al 400.
+    nucleo.buscar_mensajes("NOSTALG", en_ana, 50, 7);
+    let Aviso::MensajesEncontrados { turno: 7, resultados } =
+        esperar(&rx, |a| matches!(a, Aviso::MensajesEncontrados { .. }))
+    else {
+        panic!("otro turno")
+    };
+    assert!(!resultados.is_empty());
+    assert!(resultados.iter().all(|(c, e)| c == "fake-1" && e.chat == "1" && e.id.parse::<u32>().unwrap() > 300));
+
+    assert_eq!(nucleo.cuentas_que_buscan(), ["fake-1"]);
+    nucleo.buscar_mensajes_en_el_servicio("fake-1", "nostalgia", Some("1"), "", 8);
+    let a = esperar(&rx, |a| matches!(a, Aviso::MensajesDelServicio { .. }));
+    let Aviso::MensajesDelServicio { turno: 8, resultado: Ok(f), .. } = a else { panic!("{a:?}") };
+    let id = f.messages.iter().map(|m| m.message.id.parse::<u32>().unwrap()).min().unwrap();
+    assert!(id < 300 && f.next_offset.is_some());
+
+    let centro = id.to_string();
+    assert!(nucleo.historial_alrededor("fake-1", "1", &centro, 50).unwrap().0.is_empty(), "aún no está");
+    nucleo.pedir_alrededor("fake-1", "1", &centro);
+    esperar(&rx, |a| matches!(a, Aviso::Alrededor { hay: true, .. }));
+    let (trozo, fin) = nucleo.historial_alrededor("fake-1", "1", &centro, 50).unwrap();
+    let ids: Vec<u32> = trozo.iter().map(|m| m.mensaje.id.parse().unwrap()).collect();
+    assert!(ids.contains(&id) && ids.windows(2).all(|p| p[1] == p[0] + 1) && !fin, "{ids:?}");
+    // Lo de siempre sigue empezando donde empezaba.
+    assert!(nucleo.historial("fake-1", "1", Some("301"), 50).unwrap().is_empty());
+
+    nucleo.pedir_alrededor("fake-1", "1", "999999");
+    esperar(&rx, |a| matches!(a, Aviso::Alrededor { hay: false, .. }));
+    drop(nucleo);
+    let _ = std::fs::remove_dir_all(&datos);
+}
+
 #[test]
 fn mensajes_espontaneos() {
     let datos = carpeta("espontaneos");

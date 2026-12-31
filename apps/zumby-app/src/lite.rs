@@ -82,8 +82,14 @@ impl Lite {
                 con(&|l, app| {
                     *l.busqueda.borrow_mut() = texto.to_string();
                     l.refrescar_lista(app);
+                    app.busqueda.cambia(app, &texto);
                 })
             }
+        });
+        v.set_resultados(app.busqueda.modelo());
+        v.on_pulsar_resultado({
+            let con = con.clone();
+            move |i| con(&|_, app| app.busqueda.pulsar(app, i as usize))
         });
         v.on_elegir_chat({
             let con = con.clone();

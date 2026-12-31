@@ -126,7 +126,7 @@ fn main() {
 
     for consulta in ["cafe", "postre domingo", "atasco"] {
         let inicio = Instant::now();
-        let r = a.buscar(consulta, 50).unwrap();
+        let r = a.buscar(consulta, None, 50).unwrap();
         println!("buscar «{consulta}»: {} resultados en {:.1?}", r.len(), inicio.elapsed());
     }
     let inicio = Instant::now();

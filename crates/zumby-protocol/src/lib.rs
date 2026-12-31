@@ -60,6 +60,9 @@ pub mod methods {
     /// Busca en las publicaciones de los canales públicos (`SearchPostsParams`). Contesta con
     /// [`FoundPosts`](crate::FoundPosts). Con la consulta vacía, solo dice cuántas búsquedas quedan.
     pub const SEARCH_POSTS: &str = "search_posts";
+    /// Busca en los mensajes de tus chats, en el servicio (`SearchMessagesParams`): también los que
+    /// Zumby no tiene guardados. Contesta con [`FoundMessages`](crate::FoundMessages).
+    pub const SEARCH_MESSAGES: &str = "search_messages";
     /// Sigue un canal o entra en un grupo (`JoinChatParams`). Contesta con su `ChatSummary` o, si
     /// falta que un administrador lo acepte, con `null`.
     pub const JOIN_CHAT: &str = "join_chat";
@@ -312,6 +315,8 @@ pub struct Capabilities {
     pub bots: bool,
     pub own_presence: bool,
     pub own_about: bool,
+    /// Sabe buscar en los mensajes que Zumby no tiene guardados (`search_messages`).
+    pub message_search: bool,
     /// Los `MediaFile.id` siguen valiendo tras reiniciar el módulo (se pueden guardar). Si un
     /// módulo empieza a declararlo, el core vuelve a pedir los mensajes guardados con ids viejos.
     pub stable_file_ids: bool,
@@ -842,12 +847,15 @@ pub struct DownloadFileResult {
     pub path: String,
 }
 
-/// Parámetros de `get_history`: los `limit` mensajes anteriores a `before` (o los últimos).
+/// Parámetros de `get_history`: los `limit` mensajes anteriores a `before` (o los últimos) o, con
+/// `around`, los de alrededor de ese (con él y sin saltarse ninguno).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GetHistoryParams {
     pub chat_id: String,
     #[serde(default)]
     pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub around: Option<String>,
     pub limit: u32,
 }
 
@@ -1271,6 +1279,32 @@ pub struct FoundPosts {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FoundPost {
     pub chat: FoundChat,
+    pub message: ChatMessage,
+}
+
+/// Parámetros de `search_messages`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchMessagesParams {
+    pub query: String,
+    /// Solo en este chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    /// `FoundMessages.next_offset` de la página anterior; vacío, la primera.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub offset: String,
+}
+
+/// Respuesta de `search_messages`: del más reciente al más antiguo.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FoundMessages {
+    pub messages: Vec<FoundMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoundMessage {
+    pub chat: ChatSummary,
     pub message: ChatMessage,
 }
 

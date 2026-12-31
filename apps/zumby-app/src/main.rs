@@ -38,6 +38,10 @@
 //!                         busca en las publicaciones (`descubrir:ver-publicacion`, y abre la primera); con --captura, la guarda (y la del canal, `RUTA-canal.png`)
 //!   --accion perfil:TEXTO cambia el mensaje personal, también en los servicios
 //!   --accion lista:QUE    «imagenes» (en lugar de iconos) o «silenciar=CUENTA/CHAT», separados por «+»; con --captura-lista
+//!   --accion buscar:TEXTO+QUE  busca en los mensajes desde la lista; después, cada 1,2 s, «servicio»
+//!                         (pregunta también al servicio), «abrir» o «abrir-servicio» (el primero)
+//!   --accion en-chat:TEXTO+QUE  (con --abrir) lo mismo en la conversación: «anterior», «siguiente»,
+//!                         «servicio», «bajar» (la rueda, hasta lo último) o «final»
 //!   --accion formulario:QUE  (con --abrir) «encuesta», «contacto» o, para enviarlos, «encuesta-ya» y «contacto-ya»
 //!   --accion ID:QUE       (con --abrir) «editar», «eliminar» o «citado» (ir al mensaje al que
 //!                         responde) en el mensaje ID (o «ultimo»); con --enviar, guarda
@@ -76,6 +80,7 @@ mod albumes;
 mod animacion;
 mod avisos;
 mod bots;
+mod busqueda;
 mod canales;
 mod compartir;
 mod conversacion;
@@ -281,6 +286,7 @@ pub struct App {
     historial_movil: RefCell<Option<(String, String)>>,
     reloj_historial: Timer,
     pub miniapps: miniapps::MiniApps,
+    pub busqueda: busqueda::Busqueda,
     /// Nombre propio en cada cuenta (llega al vincular).
     nombres: RefCell<HashMap<String, String>>,
     /// Tu foto en cada cuenta que la tiene (id de fichero).
@@ -430,6 +436,7 @@ fn conectar_principal(app: &Rc<App>) {
                 app.vista.borrow_mut().pestana = pestana;
                 app.principal.set_pestana(pestana);
                 app.refrescar_chats();
+                app.busqueda.pintar(app);
             })
         }
     });
@@ -439,8 +446,14 @@ fn conectar_principal(app: &Rc<App>) {
             con(&|app| {
                 app.vista.borrow_mut().busqueda = texto.to_string();
                 app.refrescar_chats();
+                app.busqueda.cambia(app, &texto);
             })
         }
+    });
+    p.set_resultados(app.busqueda.modelo());
+    p.on_pulsar_resultado({
+        let con = con.clone();
+        move |i| con(&|app| app.busqueda.pulsar(app, i as usize))
     });
     p.on_filtrar({
         let con = con.clone();
@@ -448,6 +461,7 @@ fn conectar_principal(app: &Rc<App>) {
             con(&|app| {
                 app.vista.borrow_mut().filtro = (!cuenta.is_empty()).then(|| cuenta.to_string());
                 app.refrescar_chats();
+                app.busqueda.pintar(app);
             })
         }
     });
@@ -632,6 +646,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         fotos_propias: RefCell::default(),
         sobre_mi_antes: RefCell::default(),
         miniapps: miniapps::MiniApps::default(),
+        busqueda: busqueda::Busqueda::default(),
         reloj_historial: Timer::default(),
         nombres: RefCell::default(),
         prefs: RefCell::new(prefs),
@@ -694,6 +709,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     conectar_principal(&app);
+    if let Some(que) = op.accion.as_deref().and_then(|a| a.strip_prefix("buscar:")) {
+        busqueda::probar(&app, que);
+    }
     app.principal.window().set_position(slint::LogicalPosition::new(40.0, 60.0));
     app.refrescar_perfil();
     app.refrescar_modulos();
@@ -772,7 +790,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             if let Some(id) = &responder {
                 c.ventana.invoke_accion_mensaje(id.as_str().into(), "responder".into());
             }
-            if let Some(que) = accion.as_deref().and_then(|a| a.strip_prefix("formulario:")) {
+            if let Some(que) = accion.as_deref().and_then(|a| a.strip_prefix("en-chat:")) {
+                busqueda::probar_en_chat(&c, que);
+            } else if let Some(que) = accion.as_deref().and_then(|a| a.strip_prefix("formulario:")) {
                 c.probar_formulario(&app, que);
             } else if let Some((id, que)) = accion.as_deref().and_then(|a| a.split_once(':')) {
                 let ultimo = c.ventana.get_mensajes().iter().last().map(|m| m.id.to_string()).unwrap_or_default();
@@ -1233,6 +1253,16 @@ impl App {
                     (Some(c), error) => c.tarjeta_enviada(error.as_deref()),
                     (None, Some(e)) => eprintln!("[zumby] {cuenta}: no se pudo enviar: {e}"),
                     (None, None) => {}
+                }
+            }
+            Aviso::MensajesEncontrados { turno, resultados } => busqueda::encontrados(self, turno, resultados),
+            Aviso::MensajesDelServicio { cuenta, turno, resultado } => {
+                busqueda::del_servicio(self, &cuenta, turno, resultado);
+            }
+            Aviso::Alrededor { cuenta, chat, id, hay } => {
+                let c = self.conversaciones.borrow().get(&(cuenta, chat)).cloned();
+                if let Some(c) = c {
+                    c.alrededor_recibido(self, &id, hay);
                 }
             }
             Aviso::Publicaciones { turno, resultado, .. } => {
@@ -1781,8 +1811,10 @@ impl App {
         };
         let vista = self.vista.borrow();
         let (filas, vacio) = lista::filas(&chats, &vista, &self.prefs.borrow(), &self.presencias.borrow(), ahora);
+        let cabeceras = filas.iter().filter(|f| f.cabecera).count();
         self.filas.set_vec(filas);
         self.principal.set_vacio(vacio.into());
+        self.principal.set_cabeceras(cabeceras as i32);
         let canales = chats.iter().filter(|(_, c)| c.kind == ChatKind::Channel && c.unread > 0).count();
         self.principal.set_canales_sin_leer(canales as i32);
         self.poner_contador(&chats);
@@ -2233,6 +2265,15 @@ impl App {
     }
 
     /// Abre (o trae al frente) la conversación de un chat.
+    /// La pestaña de la lista (`None`, en el modo lite: todo junto) y la cuenta por la que se filtra.
+    fn donde_se_busca(&self) -> (Option<i32>, Option<String>) {
+        if self.lite().is_some() {
+            return (None, None);
+        }
+        let vista = self.vista.borrow();
+        (Some(vista.pestana), vista.filtro.clone())
+    }
+
     fn abrir_conversacion(self: &Rc<Self>, cuenta: &str, chat: &str) -> Option<Rc<Conversacion>> {
         // Su aviso ya no hace falta.
         self.avisos.cerrar(cuenta, chat);

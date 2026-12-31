@@ -325,8 +325,11 @@ async fn atender(m: &Rc<Modulo>, metodo: &str, params: Value) -> Result<Value, R
         }
         methods::GET_HISTORY => {
             let p: GetHistoryParams = parametros(params)?;
-            let antes = p.before.as_deref().map(marca_de).transpose()?;
+            let mut antes = p.before.as_deref().map(marca_de).transpose()?;
             let hilo = m.hilo(&p.chat_id).await?;
+            if let Some(centro) = p.around.as_deref().map(marca_de).transpose()? {
+                antes = m.marca_detras(&hilo, centro, u64::from(p.limit / 2)).await?;
+            }
             Ok(json!(m.mensajes(&hilo, antes, p.limit as usize, None).await?))
         }
         methods::GET_CHAT_INFO => {
@@ -1020,6 +1023,24 @@ impl Modulo {
     }
 
     // ───────────────────────────── Mensajes guardados ─────────────────────────────
+
+    /// La marca del mensaje que va `cuantos` por detrás de `centro` (`None`, si no hay tantos).
+    async fn marca_detras(&self, hilo: &Thread, centro: u64, cuantos: u64) -> Result<Option<u64>, RpcError> {
+        let detras = MessagesQueryParams {
+            range: (Bound::Excluded(centro), Bound::Unbounded),
+            limit: Some(cuantos + 1),
+            order: MessageIterationOrder::TimestampAscending,
+        };
+        let marcas: Vec<u64> = self
+            .almacen()?
+            .messages(hilo, detras)
+            .await
+            .map_err(error)?
+            .flatten()
+            .map(|c| convertir::marca(&c))
+            .collect();
+        Ok(marcas.get(cuantos as usize).copied())
+    }
 
     /// Los últimos `limite` mensajes que se ven de un chat anteriores a `antes` (alguno más si el
     /// primero lleva varias fotos: no se parte), del más antiguo al más nuevo y con sus ediciones

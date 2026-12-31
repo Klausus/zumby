@@ -186,8 +186,10 @@ pub struct Encontrado {
     pub chat: String,
     pub id: String,
     pub fecha: i64,
-    /// Trozo del texto con la coincidencia entre `[` y `]`.
-    pub fragmento: String,
+    pub propio: bool,
+    /// Quién lo escribió, si el servicio lo dijo.
+    pub autor: Option<String>,
+    pub texto: String,
 }
 
 pub struct Almacen {
@@ -647,17 +649,79 @@ impl Almacen {
         filas.into_iter().map(|f| f.convertir()).collect()
     }
 
-    /// Busca en todos los chats de la cuenta. Cada palabra cuenta como prefijo ("caf" encuentra
-    /// "café"); no distingue mayúsculas ni acentos. Los más recientes primero.
-    pub fn buscar(&self, consulta: &str, limite: u32) -> Result<Vec<Encontrado>, AlmacenError> {
+    /// Los `limite` mensajes que van detrás de `id`, en orden cronológico, y si ahí se corta: **no
+    /// cruza un hueco**, así que lo siguiente hay que pedírselo al módulo. Sin corte y con menos de
+    /// `limite`, se ha llegado al final del chat.
+    pub fn posteriores(&self, chat: &str, id: &str, limite: u32) -> Result<(Vec<MensajeGuardado>, bool), AlmacenError> {
+        let mut s = self.db.prepare_cached(&format!(
+            "SELECT {COLUMNAS} FROM mensajes
+             WHERE chat = ?1
+               AND fecha >= (SELECT fecha FROM mensajes WHERE chat = ?1 AND id = ?2)
+               AND ({CLAVE_ORDEN}) > (SELECT {CLAVE_ORDEN} FROM mensajes WHERE chat = ?1 AND id = ?2)
+             ORDER BY {CLAVE_ORDEN} LIMIT ?3"
+        ))?;
+        let mut filas = s.query_map(params![chat, id, limite], leer_mensaje)?.collect::<Result<Vec<_>, _>>()?;
+        let huecos = self.huecos(chat)?;
+        let corte = filas.iter().position(|f| huecos.contains(&f.mensaje.id));
+        if let Some(i) = corte {
+            filas.truncate(i);
+        }
+        Ok((filas.into_iter().map(|f| f.convertir()).collect::<Result<_, _>>()?, corte.is_some()))
+    }
+
+    /// Guarda un trozo del historial (seguido y en orden) que puede no enlazar con lo que ya había:
+    /// marca los huecos que quedan por delante y por detrás, y quita los que rellena.
+    pub fn guardar_tramo(&mut self, chat: &str, mensajes: &[ChatMessage]) -> Result<(), AlmacenError> {
+        let (Some(primero), Some(ultimo)) = (mensajes.first(), mensajes.last()) else { return Ok(()) };
+        let estaba = |a: &Self, id: &str| a.mensaje(chat, id).map(|m| m.is_some());
+        let (estaba_primero, estaba_ultimo) = (estaba(self, &primero.id)?, estaba(self, &ultimo.id)?);
+        self.guardar_mensajes(mensajes)?;
+        for m in &mensajes[1..] {
+            self.quitar_hueco(chat, &m.id)?;
+        }
+        if !estaba_primero {
+            self.poner_hueco(chat, &primero.id)?;
+        }
+        if !estaba_ultimo {
+            let siguiente: Option<String> = self
+                .db
+                .query_row(
+                    &format!(
+                        "SELECT id FROM mensajes
+                         WHERE chat = ?1
+                           AND ({CLAVE_ORDEN}) > (SELECT {CLAVE_ORDEN} FROM mensajes WHERE chat = ?1 AND id = ?2)
+                         ORDER BY {CLAVE_ORDEN} LIMIT 1"
+                    ),
+                    [chat, &ultimo.id],
+                    |f| f.get(0),
+                )
+                .optional()?;
+            if let Some(s) = siguiente {
+                self.poner_hueco(chat, &s)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Busca en todos los chats de la cuenta, o solo en `chat`. Cada palabra cuenta como prefijo
+    /// ("caf" encuentra "café"); no distingue mayúsculas ni acentos. Los más recientes primero.
+    pub fn buscar(&self, consulta: &str, chat: Option<&str>, limite: u32) -> Result<Vec<Encontrado>, AlmacenError> {
         let Some(expresion) = expresion_fts(consulta) else { return Ok(Vec::new()) };
         let mut s = self.db.prepare_cached(
-            "SELECT m.chat, m.id, m.fecha, snippet(mensajes_fts, 0, '[', ']', '…', 12)
+            "SELECT m.chat, m.id, m.fecha, m.propio, m.nombre_autor, m.texto
              FROM mensajes_fts JOIN mensajes m ON m.orden = mensajes_fts.rowid
-             WHERE mensajes_fts MATCH ?1 ORDER BY m.fecha DESC LIMIT ?2",
+             WHERE mensajes_fts MATCH ?1 AND (?3 IS NULL OR m.chat = ?3)
+             ORDER BY m.fecha DESC, m.orden DESC LIMIT ?2",
         )?;
-        let filas = s.query_map(params![expresion, limite], |f| {
-            Ok(Encontrado { chat: f.get(0)?, id: f.get(1)?, fecha: f.get(2)?, fragmento: f.get(3)? })
+        let filas = s.query_map(params![expresion, limite, chat], |f| {
+            Ok(Encontrado {
+                chat: f.get(0)?,
+                id: f.get(1)?,
+                fecha: f.get(2)?,
+                propio: f.get(3)?,
+                autor: f.get(4)?,
+                texto: f.get(5)?,
+            })
         })?;
         Ok(filas.collect::<Result<_, _>>()?)
     }
@@ -919,12 +983,12 @@ mod tests {
 
         assert_eq!(a.vaciar_mensajes().unwrap(), 2);
         assert!(!a.tiene_mensajes("1").unwrap());
-        assert!(a.buscar("café", 10).unwrap().is_empty(), "el buscador también se vacía");
+        assert!(a.buscar("café", None, 10).unwrap().is_empty(), "el buscador también se vacía");
         assert_eq!(a.chat("1").unwrap().unwrap().title, "Ana");
         assert_eq!(a.borrador("1").unwrap().as_deref(), Some("hola"));
         // Vuelven a entrar como nuevos.
         a.guardar_mensajes(&[texto("1", "10", 100, "café")]).unwrap();
-        assert_eq!(a.buscar("café", 10).unwrap().len(), 1);
+        assert_eq!(a.buscar("café", None, 10).unwrap().len(), 1);
     }
 
     #[test]
@@ -1032,7 +1096,7 @@ mod tests {
 
         a.quitar_chat("1").unwrap();
         assert!(a.chat("1").unwrap().is_none() && a.mensaje("1", "1").unwrap().is_none());
-        assert_eq!(a.buscar("noticia", 10).unwrap().len(), 1);
+        assert_eq!(a.buscar("noticia", None, 10).unwrap().len(), 1);
     }
 
     #[test]
@@ -1073,7 +1137,7 @@ mod tests {
         assert_eq!(a.quitar_mensajes("1", &["2".into()]).unwrap(), 1);
         assert!(a.mensaje("1", "2").unwrap().is_none());
         assert_eq!(vista(&a).as_deref(), Some("primero"));
-        assert!(a.buscar("segundo", 10).unwrap().is_empty());
+        assert!(a.buscar("segundo", None, 10).unwrap().is_empty());
         a.borrar_mensaje("1", "1").unwrap();
         assert_eq!(vista(&a).as_deref(), Some("Se eliminó este mensaje"));
     }
@@ -1111,6 +1175,31 @@ mod tests {
         assert_eq!(estado(&a, "4"), Some(MessageStatus::Read));
         assert_eq!(a.confirmar("1", "6", MessageStatus::Delivered, false).unwrap(), ["6"]);
         assert!(a.mensaje("1", "99").unwrap().is_none());
+    }
+
+    #[test]
+    fn un_trozo_antiguo_deja_huecos_a_los_dos_lados() {
+        let mut a = Almacen::en_memoria().unwrap();
+        let tramo = |de: i64, a: i64| -> Vec<ChatMessage> {
+            (de..=a).map(|i| texto("1", &i.to_string(), i * 10, "hola")).collect()
+        };
+        let ids = |v: &[MensajeGuardado]| -> Vec<i64> { v.iter().map(|m| m.mensaje.id.parse().unwrap()).collect() };
+        a.guardar_mensajes(&tramo(91, 100)).unwrap();
+        a.guardar_tramo("1", &tramo(41, 50)).unwrap();
+        // Ni hacia delante ni hacia atrás se cruza lo que falta.
+        let (v, corte) = a.posteriores("1", "45", 50).unwrap();
+        assert_eq!((ids(&v), corte), ((46..=50).collect(), true));
+        assert_eq!(ids(&a.historial("1", Some("95"), 50).unwrap()), (91..=94).collect::<Vec<_>>());
+        assert_eq!(ids(&a.historial("1", Some("45"), 50).unwrap()), (41..=44).collect::<Vec<_>>());
+        // Otro que enlaza por detrás, y otro que llega hasta lo reciente.
+        a.guardar_tramo("1", &tramo(48, 70)).unwrap();
+        let (v, corte) = a.posteriores("1", "45", 50).unwrap();
+        assert_eq!((ids(&v), corte), ((46..=70).collect(), true));
+        a.guardar_tramo("1", &tramo(65, 93)).unwrap();
+        let (v, corte) = a.posteriores("1", "45", 100).unwrap();
+        assert_eq!((ids(&v), corte), ((46..=100).collect(), false));
+        assert_eq!(ids(&a.historial("1", None, 100).unwrap()), (41..=100).collect::<Vec<_>>());
+        assert!(a.es_hueco("1", "41").unwrap(), "lo de antes sigue faltando");
     }
 
     #[test]
@@ -1190,16 +1279,16 @@ mod tests {
         assert!(a.editar_mensaje("1", "x", None, Some(20)).unwrap());
         let m = &a.historial("1", None, 1).unwrap()[0];
         assert_eq!((m.mensaje.content.text(), m.mensaje.edit_date), ("sin errata", Some(20)));
-        assert_eq!(a.buscar("errata", 10).unwrap().len(), 1);
+        assert_eq!(a.buscar("errata", None, 10).unwrap().len(), 1);
 
         assert!(a.borrar_mensaje("1", "x").unwrap());
         let m = &a.historial("1", None, 1).unwrap()[0];
         assert!(m.borrado);
         assert_eq!(m.mensaje.content.text(), "");
-        assert!(a.buscar("errata", 10).unwrap().is_empty(), "lo borrado no se encuentra");
+        assert!(a.buscar("errata", None, 10).unwrap().is_empty(), "lo borrado no se encuentra");
         // Ni aunque el módulo lo vuelva a mandar al sincronizar.
         a.guardar_mensaje(&texto("1", "x", 10, "sin errata")).unwrap();
-        assert!(a.buscar("errata", 10).unwrap().is_empty());
+        assert!(a.buscar("errata", None, 10).unwrap().is_empty());
         assert!(!a.editar_mensaje("1", "no-existe", Some(&nuevo), Some(20)).unwrap());
     }
 
@@ -1210,15 +1299,17 @@ mod tests {
         a.guardar_mensaje(&texto("2", "1", 20, "El deploy en PREPRO está OK")).unwrap();
         a.guardar_mensaje(&texto("2", "2", 30, "otra cosa")).unwrap();
 
-        let r = a.buscar("cafe manana", 10).unwrap();
+        let r = a.buscar("cafe manana", None, 10).unwrap();
         assert_eq!(r.len(), 1);
         assert_eq!((r[0].chat.as_str(), r[0].id.as_str()), ("1", "1"));
-        assert!(r[0].fragmento.contains("[Café]"), "{}", r[0].fragmento);
-        assert_eq!(a.buscar("prep", 10).unwrap().len(), 1);
-        assert_eq!(a.buscar("ESTA", 10).unwrap().len(), 1);
+        assert_eq!(r[0].texto, "¿Café mañana a las 9?");
+        assert_eq!(a.buscar("cafe", Some("2"), 10).unwrap().len(), 0, "en otro chat");
+        assert_eq!(a.buscar("cafe", Some("1"), 10).unwrap().len(), 1);
+        assert_eq!(a.buscar("prep", None, 10).unwrap().len(), 1);
+        assert_eq!(a.buscar("ESTA", None, 10).unwrap().len(), 1);
         // Los caracteres especiales de FTS5 no rompen la consulta.
-        assert!(a.buscar("\"OR* (NEAR", 10).unwrap().is_empty());
-        assert!(a.buscar("   ", 10).unwrap().is_empty());
+        assert!(a.buscar("\"OR* (NEAR", None, 10).unwrap().is_empty());
+        assert!(a.buscar("   ", None, 10).unwrap().is_empty());
     }
 
     #[test]
@@ -1281,7 +1372,7 @@ mod tests {
 
         let a = Almacen::abrir(&ruta, &clave).unwrap();
         assert_eq!(a.historial("1", None, 10).unwrap().len(), 1);
-        assert_eq!(a.buscar("secreto", 10).unwrap().len(), 1, "FTS5 funciona con SQLCipher");
+        assert_eq!(a.buscar("secreto", None, 10).unwrap().len(), 1, "FTS5 funciona con SQLCipher");
         drop(a);
         assert!(matches!(Almacen::abrir(&ruta, &Clave::generar().unwrap()), Err(AlmacenError::ClaveIncorrecta)));
         std::fs::remove_dir_all(&carpeta).unwrap();
@@ -1300,7 +1391,7 @@ mod tests {
         let clave = Clave::generar().unwrap();
         let a = Almacen::abrir(&ruta, &clave).unwrap();
         assert_eq!(a.historial("1", None, 10).unwrap()[0].mensaje.content.text(), "de antes");
-        assert_eq!(a.buscar("antes", 10).unwrap().len(), 1);
+        assert_eq!(a.buscar("antes", None, 10).unwrap().len(), 1);
         drop(a);
         assert!(!es_sqlite_sin_cifrar(&ruta));
         assert!(!carpeta.join("cuenta.cifrando").exists());

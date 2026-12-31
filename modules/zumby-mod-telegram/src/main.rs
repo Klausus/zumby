@@ -34,10 +34,11 @@ use zumby_protocol::{
     TypingEvent, VoteParams, events, methods,
 };
 use zumby_protocol::{
-    ChatRemovedEvent, CheckChatsParams, ForwardParams, FoundChat, FoundPost, FoundPosts, HideStoriesParams,
-    JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, OwnProfile, PostSearchLimits,
-    PostStoryParams, SearchPostsParams, SearchPublicParams, SetAboutParams, SetChatOpenParams, SetMutedParams,
-    SetOnlineParams, StoryAudience, StoryPermission, StoryViewer, StoryViewers, StoryViewersParams, ViewMessagesParams,
+    ChatRemovedEvent, CheckChatsParams, ForwardParams, FoundChat, FoundMessage, FoundMessages, FoundPost, FoundPosts,
+    HideStoriesParams, JoinChatParams, JoinInviteParams, LeaveChatParams, MessageViews, MessageViewsEvent, OwnProfile,
+    PostSearchLimits, PostStoryParams, SearchMessagesParams, SearchPostsParams, SearchPublicParams, SetAboutParams,
+    SetChatOpenParams, SetMutedParams, SetOnlineParams, StoryAudience, StoryPermission, StoryViewer, StoryViewers,
+    StoryViewersParams, ViewMessagesParams,
 };
 use zumby_protocol::{CloseWebAppParams, OpenWebAppParams, SendWebAppDataParams, WebAppRequestParams};
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
@@ -715,6 +716,10 @@ async fn atender_chat(m: &Arc<Modulo>, metodo: &str, params: Value, hilo: Option
             let p: SearchPostsParams = parametros(params)?;
             Ok(json!(buscar_publicaciones(m, p.query.trim(), p.offset).await?))
         }
+        methods::SEARCH_MESSAGES => {
+            let p: SearchMessagesParams = parametros(params)?;
+            Ok(json!(buscar_mensajes(m, &p).await?))
+        }
         methods::JOIN_CHAT => {
             let p: JoinChatParams = parametros(params)?;
             let chat = id_numerico(&p.chat_id)?;
@@ -776,6 +781,7 @@ fn capacidades() -> Capabilities {
         presence: true,
         own_presence: true,
         own_about: true,
+        message_search: true,
         edit: true,
         delete: true,
         receipts: true,
@@ -1060,6 +1066,40 @@ async fn buscar_publicaciones(m: &Arc<Modulo>, consulta: &str, desde: String) ->
     Ok(FoundPosts { posts, next_offset, limits: quedan, exceeded: false })
 }
 
+/// Busca en los mensajes de tus chats (no en los secretos, que solo están en el dispositivo).
+async fn buscar_mensajes(m: &Arc<Modulo>, p: &SearchMessagesParams) -> Result<FoundMessages, RpcError> {
+    const PAGINA: i32 = 50;
+    let consulta = p.query.trim();
+    if consulta.is_empty() {
+        return Ok(FoundMessages::default());
+    }
+    let (mensajes, siguiente) = if let Some(chat) = &p.chat_id {
+        let desde = if p.offset.is_empty() { 0 } else { id_numerico(&p.offset)? };
+        let chat = id_numerico(chat)?;
+        let r = functions::search_chat_messages(chat, None, consulta.into(), None, desde, 0, PAGINA, None, m.cliente())
+            .await;
+        let enums::FoundChatMessages::FoundChatMessages(f) = r.map_err(error_td)?;
+        (f.messages, (f.next_from_message_id != 0).then(|| f.next_from_message_id.to_string()))
+    } else {
+        let desde = p.offset.clone();
+        let r = functions::search_messages(None, consulta.into(), desde, PAGINA, None, None, 0, 0, m.cliente()).await;
+        let enums::FoundMessages::FoundMessages(f) = r.map_err(error_td)?;
+        (f.messages, Some(f.next_offset).filter(|s| !s.is_empty()))
+    };
+    m.barrera().await;
+    let mut chats: HashMap<i64, Option<ChatSummary>> = HashMap::new();
+    let mut messages = Vec::new();
+    for x in mensajes {
+        if let std::collections::hash_map::Entry::Vacant(hueco) = chats.entry(x.chat_id) {
+            hueco.insert(encontrado(m, x.chat_id).await.map(|e| e.chat));
+        }
+        if let Some(Some(chat)) = chats.get(&x.chat_id) {
+            messages.push(FoundMessage { chat: chat.clone(), message: convertido(&m.estado(), &x) });
+        }
+    }
+    Ok(FoundMessages { messages, next_offset: siguiente })
+}
+
 /// Una sola `#etiqueta` (o `$ETIQUETA`), sin más palabras.
 fn es_etiqueta(consulta: &str) -> bool {
     consulta
@@ -1187,6 +1227,9 @@ async fn historial(
         None => 0,
     };
     let limite = p.limit.clamp(1, 100) as usize;
+    if let Some(centro) = &p.around {
+        return alrededor(m, chat, id_numerico(centro)?, limite as i32, hilo).await;
+    }
     let mut mensajes: Vec<types::Message> = Vec::new();
     // TDLib devuelve lo que tiene a mano (a veces un solo mensaje): se repite hasta tener bastantes.
     for _ in 0..8 {
@@ -1214,6 +1257,38 @@ async fn historial(
         raices.sort_by_key(|x| std::cmp::Reverse(x.id));
         raices.retain(|x| (desde == 0 || x.id < desde) && mensajes.iter().all(|y| y.id != x.id));
         mensajes.extend(raices);
+    }
+    mensajes.reverse();
+    let estado = m.estado();
+    Ok(mensajes.iter().map(|msg| convertido(&estado, msg)).collect())
+}
+
+/// Los mensajes de alrededor de `centro`: la mitad de delante y la mitad de detrás.
+async fn alrededor(
+    m: &Arc<Modulo>,
+    chat: i64,
+    centro: i64,
+    limite: i32,
+    hilo: Option<Hilo>,
+) -> Result<Vec<proto::ChatMessage>, RpcError> {
+    let mut mensajes: Vec<types::Message> = Vec::new();
+    // TDLib contesta primero con lo que tiene a mano: se repite mientras vaya trayendo más.
+    for _ in 0..4 {
+        let pagina = match hilo {
+            Some(h) => {
+                functions::get_message_thread_history(chat, h.hilo, centro, -limite / 2, limite, m.cliente()).await
+            }
+            None => functions::get_chat_history(chat, centro, -limite / 2, limite, false, m.cliente()).await,
+        };
+        let enums::Messages::Messages(pagina) = pagina.map_err(error_td)?;
+        let nuevos: Vec<types::Message> = pagina.messages.into_iter().flatten().collect();
+        let mejora = nuevos.len() > mensajes.len();
+        if mejora {
+            mensajes = nuevos;
+        }
+        if !mejora || mensajes.len() >= limite as usize {
+            break;
+        }
     }
     mensajes.reverse();
     let estado = m.estado();

@@ -45,8 +45,8 @@ use zumby_protocol::{
 use zumby_protocol::{ChatKind, DeleteParams, EditParams, MessageActions, MessageDeletedEvent, MessageRef};
 use zumby_protocol::{
     ChatRemovedEvent, CheckChatsParams, ForwardParams, HideStoriesParams, JoinChatParams, JoinInviteParams,
-    LeaveChatParams, MessageViews, MessageViewsEvent, PostStoryParams, SearchPostsParams, SearchPublicParams,
-    SetMutedParams, StoryViewersParams, ViewMessagesParams,
+    LeaveChatParams, MessageViews, MessageViewsEvent, PostStoryParams, SearchMessagesParams, SearchPostsParams,
+    SearchPublicParams, SetMutedParams, StoryViewersParams, ViewMessagesParams,
 };
 use zumby_protocol::{EntityKind, MessageEditedEvent, MessageReactionsEvent, ReactParams, Reaction, TextEntity};
 use zumby_protocol::{ReactStoryParams, ReplyStoryParams, SetStoryOpenParams, StoryRef};
@@ -665,6 +665,10 @@ fn atender(
             let p: SearchPostsParams = parametros(params)?;
             Ok(json!(datos::buscar_publicaciones(&p.query, &p.offset)))
         }
+        methods::SEARCH_MESSAGES => {
+            let p: SearchMessagesParams = parametros(params)?;
+            Ok(json!(datos::buscar_mensajes(&p.query, p.chat_id.as_deref(), &p.offset)))
+        }
         methods::SEARCH_PUBLIC => {
             let p: SearchPublicParams = parametros(params)?;
             if p.query.starts_with("https://t.me/+") {
@@ -725,7 +729,7 @@ fn atender(
         }
         methods::GET_HISTORY => {
             let p: GetHistoryParams = parametros(params)?;
-            Ok(json!(datos::historial(&p.chat_id, p.before.as_deref(), p.limit)))
+            Ok(json!(datos::historial(&p.chat_id, p.before.as_deref(), p.around.as_deref(), p.limit)))
         }
         methods::SEND_TEXT => {
             let p: SendTextParams = parametros(params)?;
@@ -806,6 +810,7 @@ fn capacidades() -> Capabilities {
         typing: true,
         receipts: true,
         bots: true,
+        message_search: true,
         ..Capabilities::default()
     }
 }

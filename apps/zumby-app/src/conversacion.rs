@@ -216,6 +216,9 @@ pub struct Conversacion {
     /// Se está preguntando al servicio por lo nuevo (`ponerse_al_dia`).
     sincronizando: Cell<bool>,
     fin_destacado: Timer,
+    /// Se ha pedido lo que va detrás de este mensaje (viendo un trozo antiguo).
+    siguiendo: RefCell<Option<String>>,
+    pub busqueda: crate::busqueda::EnChat,
     /// Comandos y teclado del bot.
     /// Lo propio de los canales.
     pub canal: crate::canales::Canal,
@@ -227,15 +230,20 @@ pub struct Conversacion {
     fin_tecleo: Timer,
 }
 
-/// Ir a un mensaje citado o a una publicación encontrada que aún no está en la lista.
+/// Ir a un mensaje citado o encontrado que aún no está en la lista.
 struct Salto {
     destino: String,
     /// El mensaje que lo cita (para rellenar su cita, si no se tenía el original). Vacío, viene de
     /// una búsqueda.
     origen: String,
-    /// Páginas que quedan por cargar antes de rendirse.
+    /// Páginas que se pueden cargar todavía antes de saltar directamente a ese trozo.
     paginas: u32,
+    /// Ya se ha pedido al servicio.
+    pedido: bool,
 }
+
+/// Lo que esté a menos de tantas páginas se alcanza subiendo; lo demás, saltando.
+const PAGINAS_SALTO: u32 = 5;
 
 struct Edicion {
     id: String,
@@ -317,6 +325,8 @@ impl Conversacion {
         ventana.set_bot(chat.kind == ChatKind::Bot);
         ventana.set_con_estados(crate::historias::marca_de(app, cuenta, &chat.id));
         ventana.set_con_encuestas(false);
+        crate::busqueda::EnChat::limpiar(&ventana);
+        ventana.set_lejos(false);
         Self::limpiar_bot(&ventana);
         Self::limpiar_canal(&ventana, chat);
         let (pie, cifrado) = pie(&crate::nombre_cuenta(cuenta), crate::cuentas::servicio(cuenta), chat.encryption);
@@ -381,6 +391,8 @@ impl Conversacion {
             fin_tecleo: Timer::default(),
             canal: Default::default(),
             fin_destacado: Timer::default(),
+            siguiendo: RefCell::default(),
+            busqueda: Default::default(),
         });
         c.poner_permisos(chat);
         c.poner_presencia(app.presencias.borrow().get(&(cuenta.to_string(), chat.id.clone())).copied());
@@ -419,17 +431,7 @@ impl Conversacion {
         if nuevos == 0 {
             return self.seguir_salto(app);
         }
-        self.modelo.clear();
-        self.filas.borrow_mut().clear();
-        self.ventana.set_hay_anteriores(true);
-        let leidos = self.leer_ultimos(app);
-        if leidos > 0 && leidos < PAGINA as usize {
-            self.pedir_al_modulo(app);
-        }
-        self.bajar_al_final();
-        if self.enfocada.get() {
-            app.nucleo.marcar_leido(&self.cuenta, &self.chat);
-        }
+        self.leer_de_nuevo(app);
         self.seguir_salto(app);
     }
 
@@ -452,6 +454,10 @@ impl Conversacion {
     /// Distancia desde el final de la lista hasta lo que se ve (para volver al mismo sitio).
     pub fn desde_abajo(&self) -> f32 {
         let v = &self.ventana;
+        // De un trozo antiguo se vuelve a lo último.
+        if v.get_lejos() {
+            return 0.0;
+        }
         (v.get_desplazamiento() - (v.get_alto_visible() - v.get_alto_contenido())).max(0.0)
     }
 
@@ -581,6 +587,15 @@ impl Conversacion {
             let con = con.clone();
             move |id| con(&|c, _| c.animar(&id))
         });
+        v.on_cargar_posteriores({
+            let con = con.clone();
+            move || con(&|c, app| c.cargar_posteriores(app))
+        });
+        v.on_volver_al_final({
+            let con = con.clone();
+            move || con(&|c, app| c.volver_al_final(app))
+        });
+        crate::busqueda::EnChat::conectar(self, app);
         v.on_cargar_anteriores({
             let con = con.clone();
             move || con(&|c, app| c.cargar_anteriores(app))
@@ -848,15 +863,18 @@ impl Conversacion {
             }
             return;
         }
+        // Viendo un trozo antiguo, lo nuevo no va detrás: ya se verá al volver a lo último.
+        if self.ventana.get_lejos() {
+            if mensaje.outgoing {
+                self.volver_al_final(app);
+            } else {
+                self.ventana.set_nuevos_abajo(self.ventana.get_nuevos_abajo() + 1);
+            }
+            return;
+        }
         let al_final = self.ventana.invoke_esta_al_final();
         let guardado = MensajeGuardado { mensaje: mensaje.clone(), borrado: false };
-        let anterior = self.filas.borrow().last().cloned();
-        let (fila, info) = self.fila(app, &guardado, anterior.as_ref());
-        // Otra foto del último álbum: no cuenta como un mensaje nuevo más.
-        let mismo_album = info.album.is_some() && anterior.as_ref().is_some_and(|a| a.album == info.album);
-        self.filas.borrow_mut().push(info);
-        self.modelo.push(fila);
-        self.juntar_el_de(self.modelo.row_count() - 1);
+        let mismo_album = self.anadir_al_final(app, &guardado);
         // También si se acaba de pulsar un botón de un bot (aunque se hubiera subido a leerlo). Si
         // no, no se mueve lo que se está leyendo: sale «↓ 1 mensaje nuevo».
         if al_final || mensaje.outgoing || self.ventana.get_seguir() {
@@ -873,6 +891,18 @@ impl Conversacion {
         if en_directo && !mensaje.outgoing && es_zumbido(mensaje.content.text()) {
             self.zumbido_recibido(app);
         }
+    }
+
+    /// Mete una fila al final. `true` si es otra foto del último álbum (no cuenta como un mensaje
+    /// nuevo más).
+    fn anadir_al_final(&self, app: &App, guardado: &MensajeGuardado) -> bool {
+        let anterior = self.filas.borrow().last().cloned();
+        let (fila, info) = self.fila(app, guardado, anterior.as_ref());
+        let mismo_album = info.album.is_some() && anterior.as_ref().is_some_and(|a| a.album == info.album);
+        self.filas.borrow_mut().push(info);
+        self.modelo.push(fila);
+        self.juntar_el_de(self.modelo.row_count() - 1);
+        mismo_album
     }
 
     /// Terminó un envío de multimedia (bien, o con `error`).
@@ -1433,24 +1463,109 @@ impl Conversacion {
     fn ir_a_citado(&self, app: &App, origen: &str) {
         let Ok(Some(g)) = app.nucleo.mensaje(&self.cuenta, &self.chat, origen) else { return };
         let Some(destino) = g.mensaje.reply_to else { return };
-        // Guardado: está en la base, aunque sea muy atrás. Si no, se pide un poco al servicio (puede
-        // que ya no exista).
-        let guardado = app.nucleo.mensaje(&self.cuenta, &self.chat, &destino).is_ok_and(|m| m.is_some());
-        let paginas = if guardado { 60 } else { 20 };
-        *self.salto.borrow_mut() = Some(Salto { destino, origen: origen.to_string(), paginas });
+        self.saltar(app, destino, origen.to_string());
+    }
+
+    /// Lleva a un mensaje encontrado al buscar, cargando el historial que haga falta.
+    pub fn ir_a_mensaje(&self, app: &App, id: &str) {
+        self.saltar(app, id.into(), String::new());
+    }
+
+    fn saltar(&self, app: &App, destino: String, origen: String) {
+        *self.salto.borrow_mut() = Some(Salto { destino, origen, paginas: PAGINAS_SALTO, pedido: false });
         self.seguir_salto(app);
     }
 
-    /// Lleva a una publicación encontrada al buscar, cargando el historial que haga falta.
-    pub fn ir_a_publicacion(&self, app: &App, id: &str) {
-        *self.salto.borrow_mut() = Some(Salto { destino: id.into(), origen: String::new(), paginas: 20 });
-        self.seguir_salto(app);
+    /// El servicio ha contestado con lo de alrededor de un mensaje (ya está guardado).
+    pub fn alrededor_recibido(&self, app: &App, id: &str, hay: bool) {
+        // Se había pedido para seguir bajando desde un trozo antiguo.
+        if self.siguiendo.take().is_some_and(|s| s == id) {
+            self.cargando.set(false);
+            if hay {
+                self.leer_posteriores(app);
+            }
+            return;
+        }
+        if self.salto.borrow().as_ref().is_some_and(|s| s.destino == id && s.pedido) {
+            self.seguir_salto(app);
+        }
+    }
+
+    /// Cambia lo que se ve por el trozo del historial de alrededor de `id`, si está guardado.
+    fn poner_alrededor(&self, app: &App, id: &str) -> bool {
+        let (pagina, fin) = app.nucleo.historial_alrededor(&self.cuenta, &self.chat, id, PAGINA).unwrap_or_else(|e| {
+            eprintln!("[zumby] no se pudo leer el historial: {e}");
+            (Vec::new(), false)
+        });
+        if pagina.is_empty() {
+            return false;
+        }
+        self.modelo.clear();
+        self.filas.borrow_mut().clear();
+        self.cargando.set(false);
+        self.siguiendo.take();
+        self.ventana.set_lejos(!fin);
+        self.ventana.set_hay_anteriores(true);
+        self.anadir_al_principio(app, &pagina);
+        true
+    }
+
+    /// Viendo un trozo antiguo, se está llegando abajo: lo que va detrás.
+    fn cargar_posteriores(&self, app: &App) {
+        if !self.cargando.get() && self.ventana.get_lejos() {
+            self.leer_posteriores(app);
+        }
+    }
+
+    fn leer_posteriores(&self, app: &App) {
+        let Some(ultimo) = self.filas.borrow().last().map(|f| f.id.clone()) else { return };
+        let (pagina, corte) = match app.nucleo.posteriores(&self.cuenta, &self.chat, &ultimo, PAGINA) {
+            Ok(p) => p,
+            Err(e) => return eprintln!("[zumby] no se pudo leer el historial: {e}"),
+        };
+        for g in &pagina {
+            self.anadir_al_final(app, g);
+        }
+        if corte && pagina.is_empty() {
+            // Falta lo de en medio: del servicio.
+            self.cargando.set(true);
+            app.nucleo.pedir_alrededor(&self.cuenta, &self.chat, &ultimo);
+            self.siguiendo.replace(Some(ultimo));
+        } else if !corte && pagina.len() < PAGINA as usize {
+            // Ya enlaza con lo último.
+            self.ventana.set_lejos(false);
+            self.ventana.set_nuevos_abajo(0);
+        }
+    }
+
+    /// Deja el trozo antiguo y vuelve a lo último.
+    fn volver_al_final(&self, app: &App) {
+        self.salto.take();
+        self.leer_de_nuevo(app);
+    }
+
+    /// Vuelve a leer la última página y baja al final.
+    fn leer_de_nuevo(&self, app: &App) {
+        self.modelo.clear();
+        self.filas.borrow_mut().clear();
+        self.siguiendo.take();
+        self.cargando.set(false);
+        self.ventana.set_lejos(false);
+        self.ventana.set_hay_anteriores(true);
+        let leidos = self.leer_ultimos(app);
+        if leidos > 0 && leidos < PAGINA as usize {
+            self.pedir_al_modulo(app);
+        }
+        self.bajar_al_final();
+        if self.enfocada.get() {
+            app.nucleo.marcar_leido(&self.cuenta, &self.chat);
+        }
     }
 
     fn seguir_salto(&self, app: &App) {
         loop {
-            let Some((destino, origen, paginas)) =
-                self.salto.borrow().as_ref().map(|s| (s.destino.clone(), s.origen.clone(), s.paginas))
+            let Some((destino, origen, paginas, pedido)) =
+                self.salto.borrow().as_ref().map(|s| (s.destino.clone(), s.origen.clone(), s.paginas, s.pedido))
             else {
                 return;
             };
@@ -1463,7 +1578,7 @@ impl Conversacion {
             }
             // TODO(i18n): con Fluent (§9).
             let (buscando, falta) = if origen.is_empty() {
-                ("Buscando la publicación…", "La publicación es demasiado antigua para llegar hasta ella desde aquí.")
+                ("Buscando el mensaje…", "No se encuentra ese mensaje: puede que lo hayan borrado.")
             } else {
                 ("Buscando el mensaje original…", "No se encuentra el mensaje original.")
             };
@@ -1471,21 +1586,31 @@ impl Conversacion {
             if origen.is_empty() && self.sincronizando.get() {
                 return self.envio.avisar(self, buscando.into(), false);
             }
-            if self.cargando.get() {
-                return; // Sigue en `anteriores_recibidos`.
+            // Cerca y guardado: se sube hasta él, sin perder el final.
+            let guardado = app.nucleo.mensaje(&self.cuenta, &self.chat, &destino).ok().flatten();
+            let primero = self.filas.borrow().first().map_or(0, |f| f.fecha);
+            let por_encima = guardado.is_some_and(|g| g.mensaje.date <= primero);
+            if por_encima && !pedido && paginas > 0 && !self.cargando.get() {
+                if let Some(s) = self.salto.borrow_mut().as_mut() {
+                    s.paginas = if self.leer_anteriores(app) < PAGINA as usize { 0 } else { paginas - 1 };
+                }
+                continue;
             }
-            if paginas == 0 || !self.ventana.get_hay_anteriores() {
+            // Lejos: directamente a ese trozo, que puede tener que dar el servicio.
+            if self.poner_alrededor(app, &destino) {
+                continue;
+            }
+            if pedido {
                 self.salto.borrow_mut().take();
                 self.envio.avisar(self, falta.into(), true);
                 return;
             }
             if let Some(s) = self.salto.borrow_mut().as_mut() {
-                s.paginas -= 1;
+                s.pedido = true;
             }
-            if self.leer_anteriores(app) < PAGINA as usize {
-                self.envio.avisar(self, buscando.into(), false);
-                self.pedir_al_modulo(app);
-            }
+            self.envio.avisar(self, buscando.into(), false);
+            app.nucleo.pedir_alrededor(&self.cuenta, &self.chat, &destino);
+            return; // Sigue en `alrededor_recibido`.
         }
     }
 

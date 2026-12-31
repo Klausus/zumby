@@ -1,0 +1,304 @@
+// Buscar en los mensajes: los resultados de la lista (modos clásico y lite) y la barra de una
+// conversación. Ver `src/busqueda.rs`.
+
+import { ListView } from "std-widgets.slint";
+import { BotonBarra, Estilo, Etiqueta } from "comunes.slint";
+
+export enum TipoResultado { cabecera, mensaje, boton, nota }
+
+export struct FilaResultado {
+    tipo: TipoResultado,
+    // Cabecera, botón o nota: su texto. Mensaje: el nombre del chat.
+    titulo: string,
+    hora: string,
+    // El trozo del mensaje: quién, lo de antes, lo encontrado y lo de después.
+    autor: string,
+    antes: string,
+    encontrado: string,
+    despues: string,
+    etiqueta: string,
+    color-etiqueta: color,
+}
+
+export component ListaResultados inherits Rectangle {
+    in property <[FilaResultado]> filas;
+    callback pulsar(int);
+
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: #d5e1ef;
+    }
+
+    ListView {
+        y: 1px;
+        height: parent.height - 1px;
+        for f[i] in root.filas: Rectangle {
+            property <bool> se-pulsa: f.tipo == TipoResultado.mensaje || f.tipo == TipoResultado.boton;
+            height: f.tipo == TipoResultado.mensaje ? 46px : f.tipo == TipoResultado.boton ? 42px : f.tipo == TipoResultado.cabecera ? 28px : 30px;
+            clip: true;
+            background: f.tipo == TipoResultado.mensaje && zona.has-hover ? #eef5fd : transparent;
+
+            if f.tipo == TipoResultado.cabecera || f.tipo == TipoResultado.nota: Text {
+                x: 14px;
+                width: parent.width - 28px;
+                height: parent.height;
+                text: f.titulo;
+                color: f.tipo == TipoResultado.cabecera ? Estilo.cabecera-grupo : Estilo.secundario-2;
+                font-size: 12px;
+                font-weight: f.tipo == TipoResultado.cabecera ? 600 : 400;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if f.tipo == TipoResultado.boton: Rectangle {
+                x: 12px;
+                width: parent.width - 24px;
+                height: 30px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: #9fbbe0;
+                background: zona.has-hover ? #eef5fd : #ffffff;
+                Text {
+                    width: parent.width - 16px;
+                    text: f.titulo;
+                    color: #1f4f8a;
+                    font-size: 12px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            if f.tipo == TipoResultado.mensaje: VerticalLayout {
+                padding-left: 14px;
+                padding-right: 12px;
+                alignment: center;
+                spacing: 2px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: f.titulo;
+                        color: Estilo.texto;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: f.hora;
+                        color: Estilo.secundario-2;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Etiqueta {
+                            texto: f.etiqueta;
+                            fondo: f.color-etiqueta;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    Text {
+                        text: f.autor + f.antes;
+                        color: Estilo.secundario;
+                        font-size: 12px;
+                    }
+
+                    Text {
+                        text: f.encontrado;
+                        color: Estilo.acento;
+                        font-size: 12px;
+                        font-weight: 700;
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0;
+                        text: f.despues;
+                        color: Estilo.secundario;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+            }
+            zona := TouchArea {
+                mouse-cursor: se-pulsa ? pointer : default;
+                clicked => {
+                    if (se-pulsa) {
+                        root.pulsar(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
+component BotonFlecha inherits Rectangle {
+    in property <string> trazo;
+    in property <bool> activo: true;
+    callback clicked();
+    width: 26px;
+    height: 26px;
+    border-radius: 4px;
+    background: zona.has-hover && root.activo ? #dbe9fb : transparent;
+    opacity: root.activo ? 1 : 0.4;
+    Path {
+        width: 12px;
+        height: 12px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: root.trazo;
+        stroke: #1f5fb8;
+        stroke-width: 1.5px;
+        fill: transparent;
+    }
+
+    zona := TouchArea {
+        mouse-cursor: root.activo ? pointer : default;
+        clicked => {
+            if (root.activo) {
+                root.clicked();
+            }
+        }
+    }
+}
+
+// Encima de los mensajes: lo que se busca en esta conversación. Intro va al anterior (más antiguo)
+// y Mayús+Intro, al siguiente.
+export component BarraBusqueda inherits Rectangle {
+    // «3 de 12», «Sin resultados».
+    in property <string> cuenta;
+    // «Buscar también en Telegram» (vacío, no sale).
+    in property <string> servicio;
+    in property <bool> hay-anterior;
+    in property <bool> hay-siguiente;
+    callback cambia(string);
+    callback anterior();
+    callback siguiente();
+    callback pedir-al-servicio();
+    callback cerrar();
+    height: 40px;
+    background: #f3f7fc;
+    init => {
+        campo.focus();
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 8px;
+        spacing: 6px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Rectangle {
+                height: 28px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: campo.has-focus ? Estilo.acento : Estilo.borde-control;
+                background: #ffffff;
+                clip: true;
+                campo := TextInput {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    font-size: 12px;
+                    color: Estilo.texto;
+                    single-line: true;
+                    edited => {
+                        root.cambia(self.text);
+                    }
+                    key-pressed(e) => {
+                        if (e.text == Key.Escape) {
+                            root.cerrar();
+                            return accept;
+                        }
+                        if (e.text == Key.Return) {
+                            if (e.modifiers.shift) {
+                                root.siguiente();
+                            } else {
+                                root.anterior();
+                            }
+                            return accept;
+                        }
+                        if (e.text == Key.UpArrow) {
+                            root.anterior();
+                            return accept;
+                        }
+                        if (e.text == Key.DownArrow) {
+                            root.siguiente();
+                            return accept;
+                        }
+                        reject
+                    }
+                }
+
+                if campo.text == "": Text {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    height: parent.height;
+                    text: "Buscar en esta conversación...";
+                    color: #8a97a8;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        if root.cuenta != "": Text {
+            text: root.cuenta;
+            color: Estilo.secundario;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        if root.servicio != "": VerticalLayout {
+            alignment: center;
+            BotonBarra {
+                texto: root.servicio;
+                clicked => {
+                    root.pedir-al-servicio();
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            BotonFlecha {
+                trazo: "M 2 8 L 6 4 L 10 8";
+                activo: root.hay-anterior;
+                clicked => {
+                    root.anterior();
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            BotonFlecha {
+                trazo: "M 2 4 L 6 8 L 10 4";
+                activo: root.hay-siguiente;
+                clicked => {
+                    root.siguiente();
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            BotonFlecha {
+                trazo: "M 2 2 L 10 10 M 10 2 L 2 10";
+                clicked => {
+                    root.cerrar();
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: #d5e1ef;
+    }
+}

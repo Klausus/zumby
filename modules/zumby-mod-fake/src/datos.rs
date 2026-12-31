@@ -9,8 +9,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use zumby_protocol::{
-    ChatKind, ChatMessage, ChatSummary, EntityKind, FormattedText, FoundChat, FoundPost, FoundPosts, LinkPreview,
-    MediaFile, MessageContent, MessageStatus, PostSearchLimits, PresenceEvent, PresenceStatus, Reaction, TextEntity,
+    ChatKind, ChatMessage, ChatSummary, EntityKind, FormattedText, FoundChat, FoundMessage, FoundMessages, FoundPost,
+    FoundPosts, LinkPreview, MediaFile, MessageContent, MessageStatus, PostSearchLimits, PresenceEvent, PresenceStatus,
+    Reaction, TextEntity,
 };
 
 pub const NOMBRE_PROPIO: &str = "Joan";
@@ -186,6 +187,24 @@ pub fn buscar_publicaciones(texto: &str, desde: &str) -> FoundPosts {
     let next_offset = (posts.len() > desde + 10).then(|| (desde + 10).to_string());
     let posts = posts.into_iter().skip(desde).take(10).collect();
     FoundPosts { posts, next_offset, limits, exceeded: false }
+}
+
+/// Busca en los mensajes de tus chats, como si preguntara al servidor: 20 por página.
+pub fn buscar_mensajes(texto: &str, chat: Option<&str>, desde: &str) -> FoundMessages {
+    let texto = texto.trim().to_lowercase();
+    if texto.is_empty() {
+        return FoundMessages::default();
+    }
+    let mut messages: Vec<FoundMessage> = Vec::new();
+    for c in todos().filter(|c| sigue(c.0) && chat.is_none_or(|x| x == c.0)) {
+        let suyos = (1..=total(c.0)).map(|n| mensaje(c.0, n));
+        let suyos = suyos.filter(|m| m.content.text().to_lowercase().contains(&texto));
+        messages.extend(suyos.map(|message| FoundMessage { chat: resumen(c), message }));
+    }
+    messages.sort_by_key(|f| std::cmp::Reverse(f.message.date));
+    let desde: usize = desde.parse().unwrap_or(0);
+    let next_offset = (messages.len() > desde + 20).then(|| (desde + 20).to_string());
+    FoundMessages { messages: messages.into_iter().skip(desde).take(20).collect(), next_offset }
 }
 
 /// ¿Está en la lista de chats?
@@ -507,7 +526,7 @@ fn resumen(&(id, titulo, tipo, no_leidos, participantes, _): &Chat) -> ChatSumma
 }
 
 /// Los `limite` mensajes anteriores a `antes` (o los últimos), en orden cronológico.
-pub fn historial(chat: &str, antes: Option<&str>, limite: u32) -> Vec<ChatMessage> {
+pub fn historial(chat: &str, antes: Option<&str>, alrededor: Option<&str>, limite: u32) -> Vec<ChatMessage> {
     if chat.contains('#') {
         let hasta = antes.and_then(|a| a.parse::<u64>().ok()).unwrap_or(u64::MAX);
         let mut suyos = crate::comentarios::mensajes(chat);
@@ -518,6 +537,11 @@ pub fn historial(chat: &str, antes: Option<&str>, limite: u32) -> Vec<ChatMessag
         return Vec::new();
     }
     let total = total(chat);
+    if let Some(n) = alrededor {
+        let Some(n) = n.parse::<u32>().ok().filter(|n| (1..=total).contains(n)) else { return Vec::new() };
+        let inicio = n.saturating_sub(limite / 2).max(1);
+        return (inicio..=(inicio + limite - 1).min(total)).map(|n| mensaje(chat, n)).collect();
+    }
     let fin = match antes {
         // Los ids del historial son números del 1 al total; uno nuevo (mayor) pide desde el final.
         Some(id) => id.parse::<u32>().map_or(total, |n| n.saturating_sub(1).min(total)),
@@ -924,13 +948,13 @@ mod tests {
 
     #[test]
     fn paginas_del_historial() {
-        let ultimos = historial("1", None, 50);
+        let ultimos = historial("1", None, None, 50);
         assert_eq!((ultimos.len(), ultimos[0].id.as_str(), ultimos[49].id.as_str()), (50, "351", "400"));
-        let anteriores = historial("1", Some("351"), 50);
+        let anteriores = historial("1", Some("351"), None, 50);
         assert_eq!((anteriores[0].id.as_str(), anteriores[49].id.as_str()), ("301", "350"));
-        assert_eq!(historial("1", Some("3"), 50).len(), 2);
-        assert!(historial("1", Some("1"), 50).is_empty());
-        assert!(historial("no-existe", None, 50).is_empty());
+        assert_eq!(historial("1", Some("3"), None, 50).len(), 2);
+        assert!(historial("1", Some("1"), None, 50).is_empty());
+        assert!(historial("no-existe", None, None, 50).is_empty());
         // En orden y con la fecha creciente.
         assert!(ultimos.windows(2).all(|p| p[0].date < p[1].date));
         assert!(ultimos[49].date <= base());

@@ -39,8 +39,9 @@ use zumby_protocol::{
     CloseWebAppParams, OpenWebAppParams, SendWebAppDataParams, WebApp, WebAppRequestParams, WebAppSource,
 };
 use zumby_protocol::{DeleteParams, EditParams, MessageActions, MessageReactionsEvent, MessageRef, ReactParams};
+use zumby_protocol::{FoundMessages, SearchMessagesParams};
 
-use crate::almacen::{Almacen, AlmacenError, Guardado, MensajeGuardado};
+use crate::almacen::{Almacen, AlmacenError, Encontrado, Guardado, MensajeGuardado};
 use crate::clave::Clave;
 use crate::modulo::ModuloError;
 use crate::supervisor::{ConfigCuenta, Cuenta, EstadoCuenta, Evento, EventoCuenta, Politica};
@@ -210,6 +211,25 @@ pub enum Aviso {
         cuenta: String,
         turno: u64,
         resultado: Result<FoundPosts, String>,
+    },
+    /// Mensajes guardados que se han encontrado ([`Nucleo::buscar_mensajes`]), con su cuenta.
+    MensajesEncontrados {
+        turno: u64,
+        resultados: Vec<(String, Encontrado)>,
+    },
+    /// Los que ha encontrado el servicio ([`Nucleo::buscar_mensajes_en_el_servicio`]).
+    MensajesDelServicio {
+        cuenta: String,
+        turno: u64,
+        resultado: Result<FoundMessages, String>,
+    },
+    /// Ya está guardado el historial de alrededor de un mensaje ([`Nucleo::pedir_alrededor`]), o no
+    /// se ha encontrado.
+    Alrededor {
+        cuenta: String,
+        chat: String,
+        id: String,
+        hay: bool,
     },
     /// Lo que contesta un bot al pulsar un botón suyo ([`Nucleo::pulsar_boton`]).
     Boton {
@@ -409,6 +429,8 @@ struct CuentaViva {
     historias: Mutex<HashMap<String, ChatStories>>,
     /// El servicio tiene estados y ya ha contestado con ellos.
     con_historias: AtomicBool,
+    /// El servicio sabe buscar en los mensajes que no están guardados.
+    busca_mensajes: AtomicBool,
 }
 
 struct Interno {
@@ -460,6 +482,7 @@ impl Interno {
             al_dia: Mutex::default(),
             historias: Mutex::default(),
             con_historias: AtomicBool::new(false),
+            busca_mensajes: AtomicBool::new(false),
         };
         self.cuentas.write().unwrap_or_else(|e| e.into_inner()).insert(d.id, Arc::new(viva));
         Ok(())
@@ -617,6 +640,135 @@ impl Nucleo {
         limite: u32,
     ) -> Result<Vec<MensajeGuardado>, NucleoError> {
         Ok(self.interno.cuenta(cuenta)?.almacen().historial(chat, antes, limite)?)
+    }
+
+    /// Los mensajes de alrededor de `id`, en orden cronológico (hasta `limite` por cada lado), y si
+    /// detrás ya no hay más. Vacío si `id` no está guardado.
+    pub fn historial_alrededor(
+        &self,
+        cuenta: &str,
+        chat: &str,
+        id: &str,
+        limite: u32,
+    ) -> Result<(Vec<MensajeGuardado>, bool), NucleoError> {
+        let viva = self.interno.cuenta(cuenta)?;
+        let almacen = viva.almacen();
+        let Some(centro) = almacen.mensaje(chat, id)? else { return Ok((Vec::new(), false)) };
+        let mut v = almacen.historial(chat, Some(id), limite)?;
+        v.push(centro);
+        let (detras, corte) = almacen.posteriores(chat, id, limite)?;
+        let fin = !corte && detras.len() < limite as usize;
+        v.extend(detras);
+        Ok((v, fin))
+    }
+
+    /// Los que van detrás de `id` y si ahí se corta (ver [`Almacen::posteriores`]).
+    pub fn posteriores(
+        &self,
+        cuenta: &str,
+        chat: &str,
+        id: &str,
+        limite: u32,
+    ) -> Result<(Vec<MensajeGuardado>, bool), NucleoError> {
+        Ok(self.interno.cuenta(cuenta)?.almacen().posteriores(chat, id, limite)?)
+    }
+
+    /// Pide al servicio lo de alrededor de un mensaje y lo guarda. Avisa con `Aviso::Alrededor`.
+    pub fn pedir_alrededor(&self, cuenta: &str, chat: &str, id: &str) {
+        let Some(runtime) = &self.runtime else { return };
+        let interno = self.interno.clone();
+        let (cuenta, chat, id) = (cuenta.to_string(), chat.to_string(), id.to_string());
+        runtime.spawn(async move {
+            let pedir = async {
+                let viva = interno.cuenta(&cuenta)?;
+                let params = GetHistoryParams {
+                    chat_id: chat.clone(),
+                    before: None,
+                    around: Some(id.clone()),
+                    limit: 2 * PAGINA_MODULO,
+                };
+                let valor = viva.cuenta.llamar(methods::GET_HISTORY, json!(params)).await?;
+                let mensajes: Vec<ChatMessage> = serde_json::from_value(valor).map_err(ModuloError::from)?;
+                let hay = mensajes.iter().any(|m| m.id == id);
+                if hay {
+                    viva.almacen().guardar_tramo(&chat, &mensajes)?;
+                }
+                Ok::<_, NucleoError>(hay)
+            };
+            let hay = pedir.await.unwrap_or_else(|e| {
+                eprintln!("[nucleo] {cuenta}: no se pudo pedir el historial de alrededor de un mensaje: {e}");
+                false
+            });
+            (interno.avisar)(Aviso::Alrededor { cuenta, chat, id, hay });
+        });
+    }
+
+    /// Busca en los mensajes guardados de todas las cuentas o, con `en`, en los de un chat (cuenta,
+    /// chat). No se manda nada a nadie. Llega con `Aviso::MensajesEncontrados`.
+    pub fn buscar_mensajes(&self, texto: &str, en: Option<(String, String)>, limite: u32, turno: u64) {
+        let Some(runtime) = &self.runtime else { return };
+        let (interno, texto) = (self.interno.clone(), texto.to_string());
+        // En otro hilo: con muchos mensajes tarda decenas de milisegundos.
+        runtime.spawn_blocking(move || {
+            let chat = en.as_ref().map(|(_, chat)| chat.as_str());
+            let mut resultados = Vec::new();
+            for (id, viva) in interno.todas() {
+                if en.as_ref().is_some_and(|(cuenta, _)| *cuenta != id) {
+                    continue;
+                }
+                match viva.almacen().buscar(&texto, chat, limite) {
+                    Ok(v) => resultados.extend(v.into_iter().map(|e| (id.clone(), e))),
+                    Err(e) => eprintln!("[nucleo] {id}: no se pudo buscar en los mensajes: {e}"),
+                }
+            }
+            resultados.sort_by_key(|(_, e)| std::cmp::Reverse(e.fecha));
+            resultados.truncate(limite as usize);
+            (interno.avisar)(Aviso::MensajesEncontrados { turno, resultados });
+        });
+    }
+
+    /// Las cuentas conectadas cuyo servicio sabe buscar en los mensajes que no están guardados.
+    pub fn cuentas_que_buscan(&self) -> Vec<String> {
+        let mut cuentas = self.interno.todas();
+        cuentas.retain(|(_, v)| v.busca_mensajes.load(Ordering::SeqCst));
+        let mut ids: Vec<String> = cuentas.into_iter().map(|(id, _)| id).collect();
+        ids.sort();
+        ids
+    }
+
+    /// Busca en los mensajes, preguntando al servicio (que recibe el texto). Llega con
+    /// `Aviso::MensajesDelServicio`.
+    pub fn buscar_mensajes_en_el_servicio(
+        &self,
+        cuenta: &str,
+        texto: &str,
+        chat: Option<&str>,
+        desde: &str,
+        turno: u64,
+    ) {
+        let Some(runtime) = &self.runtime else { return };
+        let (interno, cuenta) = (self.interno.clone(), cuenta.to_string());
+        let params =
+            SearchMessagesParams { query: texto.into(), chat_id: chat.map(str::to_string), offset: desde.into() };
+        runtime.spawn(async move {
+            let buscar = async {
+                let viva = interno.cuenta(&cuenta)?;
+                let valor = viva.cuenta.llamar(methods::SEARCH_MESSAGES, json!(params)).await?;
+                Ok::<_, NucleoError>(serde_json::from_value(valor).map_err(ModuloError::from)?)
+            };
+            let resultado = buscar.await.map_err(|e| e.to_string());
+            (interno.avisar)(Aviso::MensajesDelServicio { cuenta, turno, resultado });
+        });
+    }
+
+    /// Guarda el chat de un mensaje encontrado por el servicio, si aún no estaba, para abrirlo.
+    pub fn preparar_chat(&self, cuenta: &str, chat: &ChatSummary) -> Result<(), NucleoError> {
+        let viva = self.interno.cuenta(cuenta)?;
+        let mut almacen = viva.almacen();
+        if almacen.chat(&chat.id)?.is_none() {
+            almacen.guardar_chats(std::slice::from_ref(chat))?;
+        }
+        Ok(())
     }
 
     /// Nombre propio de la cuenta (cuando el módulo ya lo ha dicho).
@@ -1114,7 +1266,7 @@ impl Nucleo {
     /// Si `antes` es el de un hueco, lo que llega lo rellena: si enlaza con lo guardado (algún
     /// mensaje ya estaba), el hueco se cierra; si no, pasa al más antiguo de lo recibido.
     pub fn pedir_anteriores(&self, cuenta: &str, chat: &str, antes: Option<String>) {
-        let mut params = GetHistoryParams { chat_id: chat.into(), before: antes, limit: PAGINA_MODULO };
+        let mut params = GetHistoryParams { chat_id: chat.into(), before: antes, around: None, limit: PAGINA_MODULO };
         let interno = self.interno.clone();
         let id = cuenta.to_string();
         self.en_segundo_plano(cuenta, async move {
@@ -1623,7 +1775,9 @@ impl Drop for Nucleo {
 
 async fn capacidades(viva: &CuentaViva) -> Result<Capabilities, NucleoError> {
     let valor = viva.cuenta.llamar(methods::GET_CAPABILITIES, Value::Null).await?;
-    Ok(serde_json::from_value(valor).map_err(ModuloError::from)?)
+    let c: Capabilities = serde_json::from_value(valor).map_err(ModuloError::from)?;
+    viva.busca_mensajes.store(c.message_search, Ordering::SeqCst);
+    Ok(c)
 }
 
 /// Si falla, no importa: lo peor es no salir en línea.
@@ -1866,8 +2020,7 @@ fn guardar_y_avisar(
 async fn renovar_ids_de_ficheros(viva: &CuentaViva, cuenta: &str) -> Result<(), NucleoError> {
     const IDS: &str = "ids_ficheros_estables";
     const FORMATO: &str = "formato_mensajes";
-    let valor = viva.cuenta.llamar(methods::GET_CAPABILITIES, Value::Null).await?;
-    let capacidades: Capabilities = serde_json::from_value(valor).map_err(ModuloError::from)?;
+    let capacidades = capacidades(viva).await?;
     let almacen = viva.almacen();
     let ids_viejos = capacidades.stable_file_ids && almacen.ajuste(IDS)?.is_none();
     let formato: u32 = almacen.ajuste(FORMATO)?.and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -1904,7 +2057,7 @@ async fn al_dia(viva: &CuentaViva, chat: &str) -> Result<Option<usize>, NucleoEr
 
 async fn rellenar(viva: &CuentaViva, chat: &str) -> Result<usize, NucleoError> {
     let pedir = |before: Option<String>, limit: u32| async move {
-        let params = GetHistoryParams { chat_id: chat.to_string(), before, limit };
+        let params = GetHistoryParams { chat_id: chat.to_string(), before, around: None, limit };
         let valor = viva.cuenta.llamar(methods::GET_HISTORY, json!(params)).await?;
         let mensajes: Vec<ChatMessage> = serde_json::from_value(valor).map_err(ModuloError::from)?;
         Ok::<_, NucleoError>(mensajes)
@@ -1936,8 +2089,7 @@ async fn rellenar(viva: &CuentaViva, chat: &str) -> Result<usize, NucleoError> {
 async fn sincronizar_historias(interno: Arc<Interno>, cuenta: String) {
     let pedir = async {
         let viva = interno.cuenta(&cuenta)?;
-        let valor = viva.cuenta.llamar(methods::GET_CAPABILITIES, Value::Null).await?;
-        let capacidades: Capabilities = serde_json::from_value(valor).map_err(ModuloError::from)?;
+        let capacidades = capacidades(&viva).await?;
         if !capacidades.statuses {
             return Ok(());
         }

@@ -465,7 +465,7 @@ export component BotonBarra inherits Rectangle {
             stroke-width: 1.3px;
             fill: transparent;
         }
-        Text {
+        if root.texto != "": Text {
             text: root.texto;
             color: #1f4f8a;
             font-size: 12px;

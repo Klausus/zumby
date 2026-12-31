@@ -346,7 +346,7 @@ impl Descubrir {
             return self.fallo(&format!("No se pudo abrir: {e}"));
         }
         if let Some(c) = app.abrir_conversacion(&cuenta, &p.chat.chat.id) {
-            c.ir_a_publicacion(app, &p.message.id);
+            c.ir_a_mensaje(app, &p.message.id);
         }
     }
 

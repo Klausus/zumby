@@ -5,6 +5,7 @@
 // Es una vista "tonta": Rust le da las filas ya filtradas y agrupadas (`src/lista.rs`).
 
 import { FilaEstado, ListaEstados } from "estados.slint";
+import { ListaResultados, FilaResultado } from "busqueda.slint";
 import { ListView, Palette } from "std-widgets.slint";
 import { Avatar, Etiqueta, BarraTitulo, Foto, MarcoVentana, Estilo, Punto, IconoGrupo, IconoBot, IconoSilencio, Candado } from "comunes.slint";
 
@@ -261,6 +262,14 @@ export component MainWindow inherits Window {
     min-height: 420px;
     default-font-family: Estilo.fuente;
     default-font-size: 13px;
+
+    // Mensajes encontrados al buscar (debajo de los chats).
+    in property <[FilaResultado]> resultados;
+    callback pulsar-resultado(int);
+    in-out property <string> texto-busqueda <=> buscador.texto;
+    // Lo que ocupan las filas de la lista, con sus cabeceras.
+    in property <int> cabeceras;
+    property <length> alto-filas: root.cabeceras * 30px - 4px + (root.filas.length - root.cabeceras) * (root.imagenes-lista ? 46px : 38px);
 
     // Perfil.
     in property <string> nombre-propio;
@@ -585,7 +594,7 @@ export component MainWindow inherits Window {
 
                         buscador := Entrada {
                             horizontal-stretch: 1;
-                            aviso: root.pestana == 2 ? "Buscar canales..." : root.pestana == 1 ? "Buscar en los estados..." : "Buscar contactos o grupos...";
+                            aviso: root.pestana == 2 ? "Buscar canales..." : root.pestana == 1 ? "Buscar en los estados..." : "Buscar contactos, grupos o mensajes...";
                             editado(t) => {
                                 root.buscar(t);
                             }
@@ -668,6 +677,8 @@ export component MainWindow inherits Window {
             // La lista.
             if root.pestana != 1: Rectangle {
                 vertical-stretch: 1;
+                // Con mensajes encontrados, debajo, solo lo que ocupan los chats.
+                max-height: root.resultados.length == 0 ? 100000px : root.filas.length == 0 ? 44px : min(root.alto-filas, 260px);
                 if root.filas.length == 0: Text {
                     x: 20px;
                     width: parent.width - 40px;
@@ -874,6 +885,14 @@ export component MainWindow inherits Window {
                             }
                         }
                     }
+                }
+            }
+
+            if root.pestana != 1 && root.resultados.length > 0: ListaResultados {
+                vertical-stretch: 1;
+                filas: root.resultados;
+                pulsar(i) => {
+                    root.pulsar-resultado(i);
                 }
             }
 

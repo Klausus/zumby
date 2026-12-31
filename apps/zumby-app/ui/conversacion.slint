@@ -15,6 +15,7 @@ import { SelectorEmojis, FilaEmojis } from "emojis.slint";
 import { BotonVentana, Etiqueta, Avatar, BarraTitulo, Foto, MarcoVentana, Estilo, Punto, AvatarGrupo, Participante, BotonPrincipal, BotonBarra, BotonSecundario, Candado, IconoGrupo, IconoBot } from "comunes.slint";
 import { PanelLite, BarraPestanas, BarraCuentas, FilaLite, PestanaLite } from "lite.slint";
 import { EstadoModulo } from "principal.slint";
+import { BarraBusqueda, FilaResultado } from "busqueda.slint";
 export { FilaLite, PestanaLite }
 
 
@@ -1881,6 +1882,27 @@ export component VentanaConversacion inherits Window {
     in property <bool> buscando-bot;
     callback ver-encontrado(int);
     callback enviar-encontrado(int);
+    // Buscar en esta conversación (`busqueda.rs`) y, en el modo lite, en todas.
+    in-out property <bool> buscando;
+    in property <string> busqueda-cuenta;
+    in property <string> busqueda-servicio;
+    in property <bool> busqueda-anterior;
+    in property <bool> busqueda-siguiente;
+    callback buscar-en-chat(string);
+    callback mover-busqueda(int);
+    callback buscar-en-servicio();
+    callback cerrar-busqueda();
+    in property <[FilaResultado]> resultados;
+    callback pulsar-resultado(int);
+    // Se está viendo un trozo antiguo: por debajo falta historial hasta lo reciente.
+    in property <bool> lejos;
+    callback cargar-posteriores();
+    callback volver-al-final();
+    changed lejos => {
+        if (root.lejos) {
+            root.pegada = false;
+        }
+    }
     // Se ha pulsado un botón de un bot: lo siguiente que llegue se ve, aunque la lista no esté
     // abajo. Se quita si se vuelve a desplazar.
     in-out property <bool> seguir;
@@ -1961,6 +1983,9 @@ export component VentanaConversacion inherits Window {
     }
 
     public function ir-al-final() {
+        if (root.lejos) {
+            return;
+        }
         lista.content-y = min(0px, lista.visible-height - lista.content-height);
         root.pegada = true;
         root.nuevos-abajo = 0;
@@ -2024,6 +2049,10 @@ export component VentanaConversacion inherits Window {
                 mensaje-personal: root.mensaje-perfil;
                 chats: root.chats-lite;
                 busqueda <=> root.busqueda-lite;
+                resultados: root.resultados;
+                pulsar-resultado(i) => {
+                    root.pulsar-resultado(i);
+                }
                 buscar(t) => {
                     root.buscar-lite(t);
                 }
@@ -2178,6 +2207,20 @@ export component VentanaConversacion inherits Window {
                         }
                     }
 
+                    VerticalLayout {
+                        alignment: center;
+                        BotonBarra {
+                            icono: "M 11.5 7 A 4.5 4.5 0 1 1 2.5 7 A 4.5 4.5 0 1 1 11.5 7 M 10.5 10.5 L 14 14";
+                            marcado: root.buscando;
+                            clicked => {
+                                if (root.buscando) {
+                                    root.cerrar-busqueda();
+                                } else {
+                                    root.buscando = true;
+                                }
+                            }
+                        }
+                    }
                     if root.grupo && root.participantes.length > 0: VerticalLayout {
                         alignment: center;
                         BotonBarra {
@@ -2270,6 +2313,28 @@ export component VentanaConversacion inherits Window {
                 background: #d5e1ef;
             }
 
+            if root.buscando: BarraBusqueda {
+                cuenta: root.busqueda-cuenta;
+                servicio: root.busqueda-servicio;
+                hay-anterior: root.busqueda-anterior;
+                hay-siguiente: root.busqueda-siguiente;
+                cambia(t) => {
+                    root.buscar-en-chat(t);
+                }
+                anterior => {
+                    root.mover-busqueda(1);
+                }
+                siguiente => {
+                    root.mover-busqueda(-1);
+                }
+                pedir-al-servicio => {
+                    root.buscar-en-servicio();
+                }
+                cerrar => {
+                    root.cerrar-busqueda();
+                }
+            }
+
             HorizontalLayout {
                 vertical-stretch: 1;
 
@@ -2312,7 +2377,7 @@ export component VentanaConversacion inherits Window {
                         // «pegada» y, al recalcular su alto estimado con las filas nuevas de
                         // arriba, volvía a bajar sola.
                         scrolled => {
-                            root.pegada = self.content-y <= self.visible-height - self.content-height + 4px;
+                            root.pegada = !root.lejos && self.content-y <= self.visible-height - self.content-height + 4px;
                             root.seguir = false;
                             if (root.pegada) {
                                 root.nuevos-abajo = 0;
@@ -2321,6 +2386,9 @@ export component VentanaConversacion inherits Window {
                         changed content-y => {
                             if (root.hay-anteriores && self.content-y > -2 * self.visible-height) {
                                 root.cargar-anteriores();
+                            }
+                            if (root.lejos && self.content-y < 2 * self.visible-height - self.content-height + self.visible-height) {
+                                root.cargar-posteriores();
                             }
                         }
                         // Abajo del todo, sigue abajo cuando cambia el alto (un mensaje nuevo, una
@@ -2390,7 +2458,7 @@ export component VentanaConversacion inherits Window {
                             overflow: elide;
                         }
 
-                        if root.nuevos-abajo > 0: VerticalLayout {
+                        if root.nuevos-abajo > 0 || root.lejos: VerticalLayout {
                             alignment: center;
                             Rectangle {
                                 width: aviso-nuevos.preferred-width + 20px;
@@ -2398,7 +2466,7 @@ export component VentanaConversacion inherits Window {
                                 border-radius: 9px;
                                 background: zona-nuevos.has-hover ? #2477d9 : Estilo.acento;
                                 aviso-nuevos := Text {
-                                    text: root.nuevos-abajo == 1 ? "↓ 1 mensaje nuevo" : "↓ " + root.nuevos-abajo + " mensajes nuevos";
+                                    text: root.nuevos-abajo == 0 ? "↓ Ir a lo último" : root.nuevos-abajo == 1 ? "↓ 1 mensaje nuevo" : "↓ " + root.nuevos-abajo + " mensajes nuevos";
                                     color: #ffffff;
                                     font-size: 11px;
                                     font-weight: 600;
@@ -2407,7 +2475,11 @@ export component VentanaConversacion inherits Window {
                                 zona-nuevos := TouchArea {
                                     mouse-cursor: pointer;
                                     clicked => {
-                                        root.ir-al-final();
+                                        if (root.lejos) {
+                                            root.volver-al-final();
+                                        } else {
+                                            root.ir-al-final();
+                                        }
                                     }
                                 }
                             }
@@ -2974,6 +3046,10 @@ export component VentanaConversacion inherits Window {
                                                 root.texto-cambiado(texto);
                                             }
                                             key-pressed(evento) => {
+                                                if (evento.modifiers.control && evento.text == "f") {
+                                                    root.buscando = true;
+                                                    return accept;
+                                                }
                                                 if (evento.text == Key.Escape && root.eligiendo-emoji) {
                                                     root.eligiendo-emoji = false;
                                                     return accept;
