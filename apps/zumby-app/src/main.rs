@@ -2540,7 +2540,7 @@ pub fn abrir_web(cuenta: &str, url: &str) {
 /// Abre un enlace en el navegador del sistema. Solo http y https.
 pub fn abrir_enlace(url: &str) {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
-        eprintln!("[zumby] enlace no admitido: {url}");
+        eprintln!("[zumby] enlace no admitido (solo http y https)");
         return;
     }
     let resultado = if cfg!(target_os = "macos") {

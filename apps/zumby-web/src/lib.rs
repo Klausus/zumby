@@ -104,7 +104,7 @@ pub fn preparar<'a>(contenido: &Contenido, desde: f64) -> WebViewBuilder<'a> {
         .with_navigation_handler(|url| {
             let permitida = navegacion_permitida(&url);
             if !permitida {
-                eprintln!("[zumby-web] navegación bloqueada: {url}");
+                eprintln!("[zumby-web] navegación bloqueada");
             }
             permitida
         })
@@ -217,10 +217,10 @@ fn navegacion_permitida(url: &str) -> bool {
 /// Abre un enlace en el navegador del sistema (solo http y https).
 pub fn abrir_en_navegador(url: &str) {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
-        eprintln!("[zumby-web] enlace ignorado: {url}");
+        eprintln!("[zumby-web] enlace ignorado");
         return;
     }
-    eprintln!("[zumby-web] se abre en el navegador: {url}");
+    eprintln!("[zumby-web] un enlace se abre en el navegador");
     #[cfg(target_os = "macos")]
     let orden = std::process::Command::new("open").arg(url).spawn();
     #[cfg(target_os = "windows")]

@@ -410,7 +410,8 @@ impl Conversacion {
             }
             Err(e) => eprintln!("[zumby] no se pudo leer el historial: {e}"),
         }
-        eprintln!("[zumby] conversación «{}» abierta en {:.1?}", chat.title, t.elapsed());
+        // Sin el nombre del chat: el registro se puede enviar a otra persona.
+        eprintln!("[zumby] {cuenta}: conversación abierta en {:.1?}", t.elapsed());
 
         c.conectar(app);
         app.nucleo.chat_abierto(cuenta, &chat.id, true);
@@ -1741,7 +1742,12 @@ impl Conversacion {
                     let text = &crate::emoticonos::mostrar(text);
                     let md = crate::texto::para_mostrar(&a_markdown(text));
                     let cuerpo = StyledText::from_markdown(&md).unwrap_or_else(|e| {
-                        eprintln!("[zumby] markdown no válido ({e}): {md}");
+                        // El texto del mensaje, solo al desarrollar: nunca en el registro.
+                        if crate::sistema::DISTRIBUIDA {
+                            eprintln!("[zumby] un mensaje no se ha podido mostrar con su formato");
+                        } else {
+                            eprintln!("[zumby] markdown no válido ({e}): {md}");
+                        }
                         StyledText::from_plain_text(&text.text)
                     });
                     (TipoMensaje::Texto, cuerpo, es_solo_emojis(&text.text))
