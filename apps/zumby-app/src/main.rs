@@ -37,7 +37,7 @@
 //!                         sigue (`descubrir:ver-y-seguir`, las dos cosas); con `descubrir:publicaciones`,
 //!                         busca en las publicaciones (`descubrir:ver-publicacion`, y abre la primera); con --captura, la guarda (y la del canal, `RUTA-canal.png`)
 //!   --accion perfil:TEXTO cambia el mensaje personal, también en los servicios
-//!   --accion lista:QUE    «imagenes» (en lugar de iconos) o «silenciar=CUENTA/CHAT», separados por «+»; con --captura-lista
+//!   --accion lista:QUE    «imagenes» (en lugar de iconos) o «silenciar=CUENTA/CHAT» (o CHAT:SEGUNDOS), separados por «+»; con --captura-lista
 //!   --accion buscar:TEXTO+QUE  busca en los mensajes desde la lista; después, cada 1,2 s, «servicio»
 //!                         (pregunta también al servicio), «abrir» o «abrir-servicio» (el primero)
 //!   --accion en-chat:TEXTO+QUE  (con --abrir) lo mismo en la conversación: «anterior», «siguiente»,
@@ -489,7 +489,12 @@ fn conectar_principal(app: &Rc<App>) {
     });
     p.on_silenciar({
         let con = con.clone();
-        move |cuenta, chat, si| con(&|app| app.nucleo.silenciar(&cuenta, &chat, si))
+        move |cuenta, chat, segundos| {
+            con(&|app| {
+                let (si, cuanto) = lista::silencio(segundos);
+                app.nucleo.silenciar(&cuenta, &chat, si, cuanto);
+            })
+        }
     });
     p.on_cambiar_estado({
         let con = con.clone();
@@ -688,10 +693,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         if que == "imagenes" {
             app.principal.set_imagenes_lista(true);
         } else if let Some((cuenta, chat)) = que.strip_prefix("silenciar=").and_then(|c| c.split_once('/')) {
+            let (chat, segundos) = chat.split_once(':').unwrap_or((chat, "-1"));
+            let segundos = segundos.parse().unwrap_or(-1);
             let (p, cuenta, chat) = (app.principal.as_weak(), cuenta.to_string(), chat.to_string());
             Timer::single_shot(Duration::from_secs(4), move || {
                 if let Some(p) = p.upgrade() {
-                    p.invoke_silenciar(cuenta.into(), chat.into(), true);
+                    p.invoke_silenciar(cuenta.into(), chat.into(), segundos);
                 }
             });
         }
@@ -832,7 +839,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     Timer::single_shot(Duration::from_millis(1500), move || {
                         let Some(v) = v.upgrade() else { return };
                         match que.as_str() {
-                            "silenciar" => v.invoke_silenciar(true),
+                            "silenciar" => v.invoke_silenciar(-1),
                             "compartir" => v.invoke_compartir_canal(),
                             "dejar" => v.set_dejando_canal(true),
                             _ => v.invoke_dejar_canal(true),
@@ -1246,6 +1253,7 @@ impl App {
                 }
             }
             Aviso::Agenda { cuenta, contactos } => {
+                historias::con_publicar(|app, p, w| p.agenda(app, w, &cuenta, &contactos));
                 for c in self.conversaciones.borrow().values().filter(|c| c.cuenta == cuenta) {
                     c.agenda_recibida(&contactos);
                 }

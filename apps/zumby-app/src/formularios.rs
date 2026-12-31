@@ -160,7 +160,8 @@ impl Conversacion {
         }
         match contactos {
             Ok(c) => {
-                let mut c = c.clone();
+                // Sin teléfono no hay nada que mandar.
+                let mut c: Vec<_> = c.iter().filter(|c| !c.phones.is_empty()).cloned().collect();
                 c.sort_by_cached_key(|c| lista::normalizar(&c.name));
                 self.formularios.agenda.replace(c);
                 self.pintar_agenda();
@@ -306,6 +307,7 @@ fn revisar_contacto([nombre, telefono, correo, empresa]: &[&str; 4]) -> Result<C
         return Err(t!("El correo no parece válido.").into());
     }
     Ok(ContactCard {
+        id: None,
         name: nombre.into(),
         organization: Some(empresa.trim().to_string()).filter(|e| !e.is_empty()),
         phones: vec![telefono.into()],

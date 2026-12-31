@@ -2251,7 +2251,66 @@ msgstr "{n}%"
 msgid "{} %"
 msgstr "{}%"
 
+msgid "1 hora"
+msgstr "1 hour"
+
+msgid "8 horas"
+msgstr "8 hours"
+
+msgid "1 semana"
+msgstr "1 week"
+
+msgid "Para siempre"
+msgstr "Always"
+
+msgid "Excluir…"
+msgstr "Exclude…"
+
+msgid "Elegir…"
+msgstr "Choose…"
+
+msgid "Solo algunas personas"
+msgstr "Only some people"
+
+msgid "Aceptar ({})"
+msgstr "OK ({})"
+
+msgid "Menos 1 persona"
+msgstr "Except 1 person"
+
+msgid "Menos {n} personas"
+msgstr "Except {n} people"
+
+msgid "Eliges quién"
+msgstr "You choose who"
+
+msgid "1 persona"
+msgstr "1 person"
+
+msgid "{n} personas"
+msgstr "{n} people"
+
+msgid "Quién lo verá"
+msgstr "Who will see it"
+
+msgid "Quién no lo verá"
+msgstr "Who won't see it"
+
+msgid "Ya no está en tus contactos"
+msgstr "No longer in your contacts"
+
+msgid "No se pueden ver tus contactos: {e}"
+msgstr "Can't show your contacts: {e}"
+
 # Lo que escriben el núcleo y los módulos, que se traduce al mostrarlo.
+
+msgctxt "modulo"
+msgid "no se encuentra a alguien de los que has elegido; vuelve a elegir quién puede verlo"
+msgstr "someone you chose can't be found; choose again who can see it"
+
+msgctxt "modulo"
+msgid "no has elegido quién puede verlo"
+msgstr "you haven't chosen who can see it"
 
 msgctxt "modulo"
 msgid "error de SQLite: {0}"

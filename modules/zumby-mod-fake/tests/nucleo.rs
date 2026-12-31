@@ -740,14 +740,21 @@ fn canal_vistas_silenciar_y_dejar() {
     assert_eq!((vistas("29"), vistas("30")), (Some(antes + 1), Some(ultima + 6)));
 
     let silenciado = || nucleo.chat("fake-1", "7").unwrap().unwrap().muted;
-    for estado in [true, false] {
-        nucleo.silenciar("fake-1", "7", estado);
+    let esperar_silencio = |estado: bool| {
         let limite = Instant::now() + Duration::from_secs(5);
         while silenciado() != estado && Instant::now() < limite {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(silenciado(), estado);
+    };
+    for estado in [true, false] {
+        nucleo.silenciar("fake-1", "7", estado, None);
+        esperar_silencio(estado);
     }
+    // Un rato: vuelve solo.
+    nucleo.silenciar("fake-1", "7", true, Some(1));
+    esperar_silencio(true);
+    esperar_silencio(false);
 
     // Si el servicio no deja, el chat se queda como estaba.
     nucleo.dejar_chat("fake-1", "1");
@@ -820,7 +827,8 @@ fn estados() {
         video: false,
         duration_ms: 0,
         caption: FormattedText::plain("De paseo"),
-        audience: StoryAudience::CloseFriends,
+        audience: StoryAudience::Contacts,
+        people: vec!["2".into()],
         text: None,
     };
     nucleo.publicar_historia("fake-1", nueva);

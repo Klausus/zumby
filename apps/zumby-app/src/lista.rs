@@ -90,6 +90,31 @@ pub struct Preferencias {
     /// silenciadas: ni grupos, ni canales, ni bots). Se llama `contador` y no `contador_dock`
     /// porque este fue una casilla (sí o no) unas horas; su valor se ignora.
     pub contador: String,
+    /// Quién ve tus estados, por cuenta: lo último que se eligió.
+    pub estados_quien: BTreeMap<String, QuienVe>,
+}
+
+/// Quién ve los estados que publicas en una cuenta (`publicar.rs`). Las personas, por su id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuienVe {
+    /// Como en `publicar.slint`: 0 todo el mundo, 1 mis contactos, 2 amigos íntimos, 3 solo algunas.
+    pub quien: u8,
+    /// Los que no los ven, con «Todo el mundo» y con «Mis contactos».
+    pub menos_todos: Vec<String>,
+    pub menos_contactos: Vec<String>,
+    pub solo: Vec<String>,
+}
+
+impl Default for QuienVe {
+    fn default() -> Self {
+        Self { quien: 1, menos_todos: Vec::new(), menos_contactos: Vec::new(), solo: Vec::new() }
+    }
+}
+
+/// Lo que elige el menú de silenciar: segundos, 0 (dejar de silenciar) o -1 (para siempre).
+pub fn silencio(segundos: i32) -> (bool, Option<u32>) {
+    (segundos != 0, u32::try_from(segundos).ok().filter(|s| *s > 0))
 }
 
 impl Default for Preferencias {
@@ -128,6 +153,7 @@ impl Default for Preferencias {
             modo: "clasico".into(),
             visor_tamano_real: false,
             contador: "todos".into(),
+            estados_quien: BTreeMap::new(),
         }
     }
 }
@@ -386,6 +412,13 @@ mod tests {
 
     fn titulos(filas: &[FilaLista]) -> Vec<String> {
         filas.iter().map(|f| format!("{}{}", if f.cabecera { "# " } else { "" }, f.titulo)).collect()
+    }
+
+    #[test]
+    fn cuanto_se_silencia() {
+        assert_eq!(silencio(0), (false, None));
+        assert_eq!(silencio(-1), (true, None));
+        assert_eq!(silencio(3600), (true, Some(3600)));
     }
 
     #[test]

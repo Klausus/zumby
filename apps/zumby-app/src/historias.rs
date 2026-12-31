@@ -495,7 +495,13 @@ impl Visor {
         w.on_publicar(|| con(|app, _| publicar(app)));
         w.on_elegir_fichero(|| con_publicar(|_, p, w| p.elegir(w)));
         w.on_cambiar_cuenta(|i| con_publicar(|app, p, w| p.cambiar_cuenta(app, w, i)));
-        w.on_publicar_ya(|pie, quien| con_publicar(|app, p, w| p.publicar(app, w, &pie, quien)));
+        w.on_publicar_ya(|pie| con_publicar(|app, p, w| p.publicar(app, w, &pie)));
+        w.on_elegir_quien(|q| con_publicar(|app, p, w| p.elegir_quien(app, w, q)));
+        w.on_elegir_personas(|q| con_publicar(|app, p, w| p.elegir_personas(app, w, q)));
+        w.on_buscar_persona(|t| con_publicar(|app, p, w| p.buscar_persona(app, w, &t)));
+        w.on_marcar_persona(|id| con_publicar(|_, p, w| p.marcar_persona(w, &id)));
+        w.on_aceptar_personas(|| con_publicar(|app, p, w| p.aceptar_personas(app, w)));
+        w.on_cerrar_personas(|| con_publicar(|_, p, w| p.cerrar_personas(w)));
         w.on_solo_texto(|si| con_publicar(|app, p, w| p.solo_texto(app, w, si)));
         w.on_texto_nuevo(|t| con_publicar(|_, p, w| p.cambiar_texto(w, Some(&t), None)));
         w.on_fondo_nuevo(|f| con_publicar(|_, p, w| p.cambiar_texto(w, None, Some(f))));
@@ -1025,6 +1031,15 @@ pub fn probar(que: &str) {
             }
         }
         "responder" => v.responder(app, "¡Qué envidia!"),
+        "excluir" => v.ventana.invoke_elegir_personas(1),
+        "solo" => v.ventana.invoke_elegir_quien(3),
+        "marcar" => {
+            use slint::Model;
+            for p in v.ventana.get_personas().iter().skip(1).take(2) {
+                v.ventana.invoke_marcar_persona(p.id);
+            }
+        }
+        "aceptar" => v.ventana.invoke_aceptar_personas(),
         "publicar-ya" => {
             v.ventana.invoke_poner_pie("Desde Zumby 🎉".into());
             v.ventana.invoke_mandar();

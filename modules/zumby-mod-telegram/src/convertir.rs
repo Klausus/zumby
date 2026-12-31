@@ -817,6 +817,7 @@ mod tests {
     #[test]
     fn contactos_de_ida_y_vuelta() {
         let c = ContactCard {
+            id: None,
             name: "Lucía Ferrer Mas".into(),
             organization: Some("Taller, S; L".into()),
             phones: vec!["+34 600 000 000".into(), "+34 911".into()],

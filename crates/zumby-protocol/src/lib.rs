@@ -105,7 +105,7 @@ pub mod methods {
     pub const SEND_POLL: &str = "send_poll";
     /// Envía los datos de una persona (`SendContactParams`). Contesta con el `ChatMessage` enviado.
     pub const SEND_CONTACT: &str = "send_contact";
-    /// Los contactos de la cuenta de los que se sabe el teléfono: `Vec<ContactCard>`.
+    /// Los contactos de la cuenta, también los que no enseñan el teléfono: `Vec<ContactCard>`.
     pub const LIST_CONTACTS: &str = "list_contacts";
     /// Pulsa un botón de un bot (`PressButtonParams`). Contesta con `PressButtonResult` cuando
     /// contesta el bot.
@@ -998,6 +998,9 @@ pub struct SendPollParams {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ContactCard {
+    /// El chat individual con esa persona (solo en `list_contacts`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub name: String,
     pub organization: Option<String>,
     pub phones: Vec<String>,
@@ -1215,6 +1218,9 @@ pub struct MessageViewsEvent {
 pub struct SetMutedParams {
     pub chat_id: String,
     pub muted: bool,
+    /// Cuánto tiempo; sin él, para siempre. Al acabarse, el módulo avisa con `chat_updated`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<u32>,
 }
 
 /// Parámetros de `search_public`.
@@ -1462,6 +1468,8 @@ pub enum StoryAudience {
     #[default]
     Contacts,
     CloseFriends,
+    /// Solo las personas de `PostStoryParams.people`.
+    Selected,
 }
 
 /// Un estado de solo texto: letras blancas sobre un degradado de arriba a la izquierda a abajo a la
@@ -1486,6 +1494,10 @@ pub struct PostStoryParams {
     pub caption: FormattedText,
     #[serde(default)]
     pub audience: StoryAudience,
+    /// Los que no lo verán (con `Everyone` y `Contacts`) o los únicos que lo verán (`Selected`): sus
+    /// `ContactCard.id`. Si no se encuentra a alguno, no se publica.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<String>,
     /// Es de solo texto: la foto es un dibujo, para los servicios que no los tienen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<StoryText>,

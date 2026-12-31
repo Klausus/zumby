@@ -7,7 +7,7 @@
 import { FilaEstado, ListaEstados } from "estados.slint";
 import { ListaResultados, FilaResultado } from "busqueda.slint";
 import { ListView, Palette } from "std-widgets.slint";
-import { Avatar, Etiqueta, BarraTitulo, Foto, MarcoVentana, Estilo, Punto, IconoGrupo, IconoBot, IconoSilencio, Candado } from "comunes.slint";
+import { Avatar, Etiqueta, BarraTitulo, Foto, MarcoVentana, Entrada, Estilo, Punto, IconoGrupo, IconoBot, IconoSilencio, Candado } from "comunes.slint";
 
 // Una fila de la lista: cabecera de sección o chat.
 export struct FilaLista {
@@ -214,44 +214,6 @@ export component BotonDescubrir inherits Rectangle {
     }
 }
 
-// Cuadro de texto con el aspecto de los mockups (sin el estilo del sistema).
-export component Entrada inherits Rectangle {
-    public function enfocar() {
-        entrada.focus();
-    }
-    in property <string> aviso;
-    in-out property <string> texto <=> entrada.text;
-    in property <length> tamano-letra: 12px;
-    callback editado(string);
-    callback aceptado(string);
-    out property <bool> enfocada: entrada.has-focus;
-    entrada := TextInput {
-        x: 0;
-        width: parent.width;
-        vertical-alignment: center;
-        font-size: root.tamano-letra;
-        color: Estilo.texto;
-        single-line: true;
-        edited => {
-            root.editado(self.text);
-        }
-        accepted => {
-            root.aceptado(self.text);
-            self.clear-focus();
-        }
-    }
-
-    if entrada.text == "": Text {
-        x: 0;
-        width: parent.width;
-        text: root.aviso;
-        color: #8a97a8;
-        font-size: root.tamano-letra;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-}
-
 export component MainWindow inherits Window {
     title: "Zumby";
     no-frame: true;
@@ -313,7 +275,8 @@ export component MainWindow inherits Window {
     // Doble clic (o "Abrir conversación" en el menú): abrir la conversación.
     callback abrir(string, string);
     callback favorito(string, string);
-    callback silenciar(string, string, bool);
+    // Segundos, 0 (quitar el silencio) o -1 (para siempre).
+    callback silenciar(string, string, int);
     callback anadir-cuenta();
     callback ajustes();
     callback modo-lite();
@@ -876,12 +839,17 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                MenuItem {
-                                    title: fila.silenciado ? @tr("Quitar el silencio") : @tr("Silenciar");
-                                    activated => {
-                                        root.silenciar(fila.cuenta, fila.id, !fila.silenciado);
-                                    }
-                                }
+                                if fila.silenciado: MenuItem {
+    title: @tr("Quitar el silencio");
+    activated => { root.silenciar(fila.cuenta, fila.id, 0); }
+}
+if !fila.silenciado: Menu {
+    title: @tr("Silenciar");
+    MenuItem { title: @tr("1 hora"); activated => { root.silenciar(fila.cuenta, fila.id, 3600); } }
+    MenuItem { title: @tr("8 horas"); activated => { root.silenciar(fila.cuenta, fila.id, 28800); } }
+    MenuItem { title: @tr("1 semana"); activated => { root.silenciar(fila.cuenta, fila.id, 604800); } }
+    MenuItem { title: @tr("Para siempre"); activated => { root.silenciar(fila.cuenta, fila.id, -1); } }
+}
                             }
                         }
                     }

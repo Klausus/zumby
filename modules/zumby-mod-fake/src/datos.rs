@@ -282,8 +282,8 @@ pub fn vistas(chat: &str, id: &str) -> Option<u32> {
     (tipo(chat) == Some(ChatKind::Channel)).then(|| 2_140 + total(chat).saturating_sub(n) * 1_737)
 }
 
-/// Chats silenciados y dejados en esta sesión.
-pub static SILENCIADOS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Chats silenciados (y hasta cuándo, si no es para siempre) y dejados en esta sesión.
+pub static SILENCIADOS: Mutex<Vec<(String, Option<std::time::Instant>)>> = Mutex::new(Vec::new());
 static DEJADOS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// De los `PUBLICOS`, los que se han seguido.
 static SEGUIDOS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -506,7 +506,7 @@ fn resumen(&(id, titulo, tipo, no_leidos, participantes, _): &Chat) -> ChatSumma
         } else {
             zumby_protocol::Encryption::ClientServer
         }),
-        muted: SILENCIADOS.lock().unwrap().iter().any(|s| s == id),
+        muted: SILENCIADOS.lock().unwrap().iter().any(|(s, _)| s == id),
         // Los grupos, con el número que da `get_chat_info` (los participantes y tú); el
         // canal, uno grande.
         members: match tipo {
@@ -629,6 +629,7 @@ pub fn agenda() -> Vec<zumby_protocol::ContactCard> {
         .chain(mas)
         .zip(1..)
         .map(|(nombre, i)| zumby_protocol::ContactCard {
+            id: Some(CHATS.iter().find(|c| c.1 == nombre).map_or_else(|| format!("c{i}"), |c| c.0.into())),
             name: nombre.into(),
             phones: vec![format!("+34 600 000 0{i:02}")],
             ..Default::default()

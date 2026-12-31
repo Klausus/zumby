@@ -663,3 +663,41 @@ export component BotonSecundario inherits Rectangle {
         }
     }
 }
+
+// Cuadro de texto con el aspecto de los mockups (sin el estilo del sistema).
+export component Entrada inherits Rectangle {
+    public function enfocar() {
+        entrada.focus();
+    }
+    in property <string> aviso;
+    in-out property <string> texto <=> entrada.text;
+    in property <length> tamano-letra: 12px;
+    callback editado(string);
+    callback aceptado(string);
+    out property <bool> enfocada: entrada.has-focus;
+    entrada := TextInput {
+        x: 0;
+        width: parent.width;
+        vertical-alignment: center;
+        font-size: root.tamano-letra;
+        color: Estilo.texto;
+        single-line: true;
+        edited => {
+            root.editado(self.text);
+        }
+        accepted => {
+            root.aceptado(self.text);
+            self.clear-focus();
+        }
+    }
+
+    if entrada.text == "": Text {
+        x: 0;
+        width: parent.width;
+        text: root.aviso;
+        color: #8a97a8;
+        font-size: root.tamano-letra;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}

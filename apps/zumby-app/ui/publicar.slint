@@ -24,6 +24,12 @@ export struct EstadoNuevo {
     maximo: int,
     // Quién lo verá, si no se elige aquí.
     audiencia: string,
+    // Lo elegido: 0 todo el mundo, 1 mis contactos, 2 amigos íntimos, 3 solo algunas personas. Y lo
+    // que pone debajo de las que se pueden afinar por personas.
+    quien: int,
+    detalle-todos: string,
+    detalle-contactos: string,
+    detalle-solo: string,
 }
 
 // Botón redondeado sobre fondo oscuro.
@@ -60,7 +66,10 @@ component Quien inherits Rectangle {
     in property <string> titulo;
     in property <string> detalle;
     in property <bool> elegido;
+    // Botón de la derecha, solo en la elegida («Excluir…»).
+    in property <string> boton;
     callback clicked();
+    callback pulsar-boton();
     height: 40px;
     border-radius: 6px;
     background: root.elegido ? #ffffff26 : zona.has-hover ? #ffffff14 : transparent;
@@ -106,6 +115,10 @@ component Quien inherits Rectangle {
                 overflow: elide;
             }
         }
+
+        if root.elegido && root.boton != "": Rectangle {
+            width: enlace.preferred-width;
+        }
     }
 
     zona := TouchArea {
@@ -114,17 +127,37 @@ component Quien inherits Rectangle {
             root.clicked();
         }
     }
+
+    // Encima de la zona, para que el clic sea suyo.
+    if root.elegido && root.boton != "": TouchArea {
+        x: parent.width - self.width;
+        width: enlace.preferred-width + 16px;
+        mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: root.boton;
+        clicked => {
+            root.pulsar-boton();
+        }
+    }
+    enlace := Text {
+        visible: root.elegido && root.boton != "";
+        x: parent.width - self.width - 8px;
+        text: root.boton;
+        color: #8fc1ff;
+        font-size: 12px;
+        font-weight: 600;
+    }
 }
 
 export component PanelPublicar inherits Rectangle {
     in property <EstadoNuevo> nuevo;
-    // 0 todo el mundo, 1 mis contactos, 2 amigos íntimos.
-    property <int> quien: 1;
     property <bool> cabe: root.nuevo.maximo == 0 || pie.text.character-count <= root.nuevo.maximo;
     callback elegir-fichero();
     callback cambiar-cuenta(int);
-    // Pie y quién.
-    callback publicar(string, int);
+    callback publicar(string);
+    callback elegir-quien(int);
+    // Las personas de esa opción.
+    callback elegir-personas(int);
     callback solo-texto(bool);
     callback texto-nuevo(string);
     callback fondo-nuevo(int);
@@ -134,7 +167,7 @@ export component PanelPublicar inherits Rectangle {
         pie.text = texto;
     }
     public function mandar() {
-        root.publicar(pie.text, root.quien);
+        root.publicar(pie.text);
     }
 
     HorizontalLayout {
@@ -319,28 +352,49 @@ export component PanelPublicar inherits Rectangle {
                 spacing: 2px;
                 Quien {
                     titulo: @tr("Mis contactos");
-                    detalle: @tr("Los que tienes guardados");
-                    elegido: root.quien == 1;
+                    detalle: root.nuevo.detalle-contactos;
+                    boton: @tr("Excluir…");
+                    pulsar-boton => {
+                        root.elegir-personas(1);
+                    }
+                    elegido: root.nuevo.quien == 1;
                     clicked => {
-                        root.quien = 1;
+                        root.elegir-quien(1);
                     }
                 }
 
                 Quien {
                     titulo: @tr("Amigos íntimos");
                     detalle: @tr("La lista que tienes en el móvil");
-                    elegido: root.quien == 2;
+                    elegido: root.nuevo.quien == 2;
                     clicked => {
-                        root.quien = 2;
+                        root.elegir-quien(2);
                     }
                 }
 
                 Quien {
                     titulo: @tr("Todo el mundo");
-                    detalle: @tr("También quien no conoces");
-                    elegido: root.quien == 0;
+                    detalle: root.nuevo.detalle-todos;
+                    boton: @tr("Excluir…");
+                    pulsar-boton => {
+                        root.elegir-personas(0);
+                    }
+                    elegido: root.nuevo.quien == 0;
                     clicked => {
-                        root.quien = 0;
+                        root.elegir-quien(0);
+                    }
+                }
+
+                Quien {
+                    titulo: @tr("Solo algunas personas");
+                    detalle: root.nuevo.detalle-solo;
+                    boton: @tr("Elegir…");
+                    elegido: root.nuevo.quien == 3;
+                    pulsar-boton => {
+                        root.elegir-personas(3);
+                    }
+                    clicked => {
+                        root.elegir-quien(3);
                     }
                 }
             }

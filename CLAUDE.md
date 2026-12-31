@@ -388,6 +388,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
   - También cambian los nombres de los emojis (`emojis-en.tsv`), el corrector (en_US) y `zumby-web` (`ZUMBY_IDIOMA`).
   - Sin traducir: los errores que llegan en inglés del sistema, de Telegram o de Signal.
 - **Palabras elegidas en inglés:** Zumbido, *Nudge*; Estados, *Stories* (*status* es la presencia); Salas, *Rooms (large groups)*.
+- **Los menús de clic derecho son los nativos de macOS:** las capturas no los ven ni les llegan teclas simuladas.
 - Pruebas: `--idioma es|en` (no se guarda) y `--accion idioma:en` (el cambio en marcha).
 - **Dónde se usan:** en el historial y en las notificaciones del sistema se muestra la línea traducida, no el emoji.
 
@@ -555,7 +556,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - Fichas para filtrar por cuenta (con más de una). Las cuentas del mismo servicio se numeran («Telegram 2») hasta que el usuario les ponga nombre.
      - Secciones plegables: Favoritos, Grupos, **«Salas (grupos grandes)»**, una por cuenta (conversaciones individuales), **Bots** (21/12/2026: aparte de todo lo demás, también de «Sin conexión»; llevan un icono de robot, `IconoBot`, en lugar del punto de presencia, también en la conversación, su imagen, el modo lite y el aviso) y «Sin conexión» (ver «Presencia», más abajo). Clic derecho en un chat: abrir y añadir o quitar de favoritos.
      - **Salas (decidido el 21/12/2026):** así se llaman en Zumby los grupos de **más de 50 participantes** (`lista::es_sala`, con `ChatSummary.members`; un grupo de tamaño desconocido es un grupo normal). No se llaman «Comunidades» porque en WhatsApp las Comunidades son otra cosa (un conjunto de grupos). En la conversación, debajo del título, «Sala · 1340 participantes». **Avisos, sonidos y zumbidos: igual que los grupos.** En el contador del Dock, ver «Contador en el Dock». `zumby-mod-fake` tiene una sala, «Rust en español» (1340).
-     - **Silenciar (31/12/2026):** clic derecho en un chat, también en el modo lite; se cambia en el servicio, para siempre. Los silenciados llevan una campana tachada. Prueba: `--accion lista:silenciar=CUENTA/CHAT` (y `imagenes`), **nunca con la cuenta real**.
+     - **Silenciar (31/12/2026):** clic derecho en un chat, también en el modo lite, y el botón de los canales: 1 hora, 8 horas, 1 semana o para siempre; se cambia en el servicio (`SetMutedParams.seconds`). Cuando se acaba vuelve a avisar solo (Telegram lo dice TDLib; Signal, `caducar`). Los silenciados llevan una campana tachada. Prueba: `--accion lista:silenciar=CUENTA/CHAT` (o `CHAT:SEGUNDOS`; y `imagenes`), **nunca con la cuenta real**.
      - Abajo, un punto por cuenta (verde conectada, ámbar conectando o sin vincular, anillo pausada); al pasar el ratón dice qué le pasa y, si está sin vincular, al pulsar se abre el QR.
      - Estado, mensaje personal, favoritos y secciones plegadas se guardan en `<datos>/preferencias.json`.
      - Junto al botón de la persona, los del modo lite y Ajustes.
@@ -754,7 +755,9 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - **«Ver estado» en la conversación** de quien tenga alguno, también si no es contacto (`ChatStories.unlisted`: no sale en la lista; en Telegram se piden con `getChatActiveStories` al abrir el chat).
      - Pruebas: `--estados "" --accion estados:publicar=RUTA,publicar-ya`, y con `--estados yo`, `quien`, `mas` y `eliminar`. Comprobado con Telegram real, solo leyendo: el permiso para publicar y la lista de quién lo ha visto. **Sin probar:** publicar, eliminar y ocultar (a la cuenta del propietario, Telegram le pide Premium para publicar).
      - **De solo texto (25/12/2026):** Telegram no los tiene, así que se dibujan sobre un color (8 fondos) y van como una foto (`src/estado_texto.rs`, con `resvg` y las fuentes de los paquetes de emojis). Hasta 500 letras; la letra se ajusta al hueco. Cada palabra y cada emoji van en su propio `<text>`: `usvg` mezcla mal varias fuentes en uno y con algunos emojis falla. Prueba: `--estados "" --accion estados:texto=TEXTO`. En Signal van como texto (fase 8).
-     - Pendiente: privacidad por personas.
+     - **Quién los ve, persona a persona (31/12/2026), en Telegram:** «Excluir…» en «Mis contactos» y en «Todo el mundo», y «Solo algunas personas». Se recuerda por cuenta (`estados_quien` en `preferencias.json`). `PostStoryParams.people` y `ContactCard.id`; `list_contacts` da ahora también a quien no enseña el teléfono.
+       - TDLib se salta sin avisar a quien no conoce, y entonces lo vería alguien excluido: el módulo los comprueba antes y, si falta alguno, no publica.
+       - En Signal se elige en el móvil. **Sin probar con Telegram real** (pide Premium). Pruebas: `estados:publicar=RUTA,excluir,marcar,aceptar` (o `solo`).
 8. **Módulo Signal.**
    - **Librería (decidido el 25/12/2026): presage** y, si diera problemas, **signalmeow** (Go, la del puente mautrix-signal; AGPL). **signal-cli, descartado**: obligaría a instalar Java.
    - **Prueba de concepto (25/12/2026, macOS, cuenta real):** `spikes/poc-signal`, un workspace aparte porque el `libsqlite3-sys` de presage choca con el del núcleo. Vincula con QR, sincroniza en ~0,9 s, recibe y envía a «Notas personales» (0,18 s). Recibiendo: **14 MB** y 0 % de CPU en reposo.

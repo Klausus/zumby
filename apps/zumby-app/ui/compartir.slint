@@ -1,8 +1,7 @@
 // Elegir a quién: para reenviar un mensaje (uno o varios chats) o para el botón de un bot que pide
 // elegir un chat (uno, y se abre).
 import { ListView } from "std-widgets.slint";
-import { BotonSecundario, Estilo, Foto, IconoBot, IconoGrupo } from "comunes.slint";
-import { Entrada } from "principal.slint";
+import { BotonSecundario, Estilo, Foto, IconoBot, IconoGrupo, Entrada } from "comunes.slint";
 
 export struct Destino {
     id: string,
@@ -24,6 +23,11 @@ export component DialogoCompartir inherits Rectangle {
     // Se elige uno y ya está; si no, se marcan y se envía con el botón.
     in property <bool> uno;
     in property <int> elegidos;
+    // Lo que pone; por defecto, lo de reenviar.
+    in property <string> busca: @tr("Buscar un chat...");
+    in property <string> nadie: @tr("Ningún chat con ese nombre.");
+    in property <string> boton: root.elegidos > 1 ? @tr("Reenviar a {}", root.elegidos) : @tr("Reenviar");
+    in property <bool> puede-enviar: root.elegidos > 0;
     callback buscar(string);
     callback elegir(string);
     callback enviar();
@@ -86,7 +90,7 @@ export component DialogoCompartir inherits Rectangle {
                             x: 10px;
                             width: parent.width - 20px;
                             height: parent.height;
-                            aviso: @tr("Buscar un chat...");
+                            aviso: root.busca;
                             editado(t) => {
                                 root.buscar(t);
                             }
@@ -97,7 +101,7 @@ export component DialogoCompartir inherits Rectangle {
                 Rectangle {
                     vertical-stretch: 1;
                     if root.destinos.length == 0: Text {
-                        text: @tr("Ningún chat con ese nombre.");
+                        text: root.nadie;
                         color: Estilo.secundario-2;
                         font-size: 12px;
                     }
@@ -181,8 +185,8 @@ export component DialogoCompartir inherits Rectangle {
                     }
 
                     if !root.uno: BotonSecundario {
-                        texto: root.elegidos > 1 ? @tr("Reenviar a {}", root.elegidos) : @tr("Reenviar");
-                        habilitado: root.elegidos > 0;
+                        texto: root.boton;
+                        habilitado: root.puede-enviar;
                         clicked => {
                             root.enviar();
                         }

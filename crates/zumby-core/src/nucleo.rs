@@ -920,13 +920,14 @@ impl Nucleo {
         });
     }
 
-    /// Silencia un chat en el servicio, o deja de silenciarlo. El cambio llega con `Aviso::Chats`.
-    pub fn silenciar(&self, cuenta: &str, chat: &str, silenciado: bool) {
+    /// Silencia un chat en el servicio, los `segundos` que sean o para siempre, o deja de
+    /// silenciarlo. El cambio llega con `Aviso::Chats`.
+    pub fn silenciar(&self, cuenta: &str, chat: &str, silenciado: bool, segundos: Option<u32>) {
         let Some(runtime) = &self.runtime else { return };
         let interno = self.interno.clone();
         let (cuenta, chat) = (cuenta.to_string(), chat.to_string());
         runtime.spawn(async move {
-            let params = SetMutedParams { chat_id: chat.clone(), muted: silenciado };
+            let params = SetMutedParams { chat_id: chat.clone(), muted: silenciado, seconds: segundos };
             let hecho = async {
                 interno.cuenta(&cuenta)?.cuenta.llamar(methods::SET_MUTED, json!(params)).await?;
                 Ok::<_, NucleoError>(())
@@ -1506,7 +1507,7 @@ impl Nucleo {
         });
     }
 
-    /// Los contactos de la cuenta de los que se sabe el teléfono: `Aviso::Agenda`.
+    /// Los contactos de la cuenta: `Aviso::Agenda`.
     pub fn agenda(&self, cuenta: &str) {
         let Some(runtime) = &self.runtime else { return };
         let (interno, cuenta) = (self.interno.clone(), cuenta.to_string());

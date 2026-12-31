@@ -866,6 +866,7 @@ async fn contactos_para_enviar() {
     assert_eq!(agenda.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Ana", "Marc"]);
     assert_eq!(agenda[0].phones, ["+34 600 00 00 02"]);
     let c = ContactCard {
+        id: None,
         name: "Lucía Ferrer Mas".into(),
         organization: Some("Taller".into()),
         phones: vec!["+34600000000".into()],
@@ -873,7 +874,7 @@ async fn contactos_para_enviar() {
     };
     let d = DataMessage { contact: vec![convertir::contacto_signal(&c)], ..Default::default() };
     let v = convertir::contenidos(&d, &Nombres::new(), "");
-    let ContactCard { name, organization, phones, emails } = c;
+    let ContactCard { name, organization, phones, emails, .. } = c;
     assert_eq!(v, [MessageContent::Contact { name, organization, phones, emails }]);
 
     // Solo se cierra una encuesta propia.

@@ -114,6 +114,7 @@ pub fn permiso() -> StoryPermission {
 pub fn publicar(p: PostStoryParams) {
     let mut publicados = PUBLICADOS.lock().unwrap_or_else(|e| e.into_inner());
     let id = (100 + publicados.len()).to_string();
+    eprintln!("[mod-fake] estado {id} para {:?}, con {:?}", p.audience, p.people);
     publicados.push((id, crate::ahora(), p));
 }
 

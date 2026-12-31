@@ -595,9 +595,26 @@ fn atender(
         }
         methods::SET_MUTED => {
             let p: SetMutedParams = parametros(params)?;
-            datos::SILENCIADOS.lock().unwrap().retain(|c| *c != p.chat_id);
+            eprintln!("[mod-fake] silenciar {}: {} {:?}", p.chat_id, p.muted, p.seconds);
+            datos::SILENCIADOS.lock().unwrap().retain(|(c, _)| *c != p.chat_id);
             if p.muted {
-                datos::SILENCIADOS.lock().unwrap().push(p.chat_id.clone());
+                let dura = p.seconds.map(|s| Duration::from_secs(s.into()));
+                let hasta = dura.map(|d| std::time::Instant::now() + d);
+                datos::SILENCIADOS.lock().unwrap().push((p.chat_id.clone(), hasta));
+                if let Some(dura) = dura {
+                    let (salida, chat) = (salida.clone(), p.chat_id.clone());
+                    std::thread::spawn(move || {
+                        std::thread::sleep(dura);
+                        let mut silenciados = datos::SILENCIADOS.lock().unwrap();
+                        let antes = silenciados.len();
+                        silenciados.retain(|s| *s != (chat.clone(), hasta));
+                        let se_acaba = silenciados.len() < antes;
+                        drop(silenciados);
+                        if let Some(c) = datos::chats().into_iter().find(|c| c.id == chat && se_acaba) {
+                            salida.evento(events::CHAT_UPDATED, json!(c));
+                        }
+                    });
+                }
             }
             if let Some(c) = datos::chats().into_iter().find(|c| c.id == p.chat_id) {
                 despues.push((events::CHAT_UPDATED, json!(c)));

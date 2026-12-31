@@ -2,6 +2,7 @@
 // pestaña de la lista de contactos y en la ventana) y el visor.
 import { ListView, Palette } from "std-widgets.slint";
 import { BarraTitulo, Estilo, Etiqueta, Foto, MarcoVentana } from "comunes.slint";
+import { Destino, DialogoCompartir } from "compartir.slint";
 import { EstadoNuevo, PanelPublicar, Pildora } from "publicar.slint";
 
 export struct FilaEstado {
@@ -366,7 +367,19 @@ export component VentanaEstados inherits Window {
     callback publicar();
     callback elegir-fichero();
     callback cambiar-cuenta(int);
-    callback publicar-ya(string, int);
+    callback publicar-ya(string);
+    callback elegir-quien(int);
+    callback elegir-personas(int);
+    // El diálogo de las personas.
+    in property <bool> eligiendo-personas;
+    in property <string> personas-titulo;
+    in property <[Destino]> personas;
+    in property <int> personas-elegidas;
+    in property <string> personas-aviso;
+    callback buscar-persona(string);
+    callback marcar-persona(string);
+    callback aceptar-personas();
+    callback cerrar-personas();
     callback solo-texto(bool);
     callback texto-nuevo(string);
     callback fondo-nuevo(int);
@@ -476,8 +489,14 @@ export component VentanaEstados inherits Window {
                             cambiar-cuenta(i) => {
                                 root.cambiar-cuenta(i);
                             }
-                            publicar(pie, quien) => {
-                                root.publicar-ya(pie, quien);
+                            publicar(pie) => {
+                                root.publicar-ya(pie);
+                            }
+                            elegir-quien(q) => {
+                                root.elegir-quien(q);
+                            }
+                            elegir-personas(q) => {
+                                root.elegir-personas(q);
                             }
                             solo-texto(si) => {
                                 root.solo-texto(si);
@@ -936,6 +955,28 @@ export component VentanaEstados inherits Window {
                         }
                     }
                 }
+            }
+        }
+
+        if root.eligiendo-personas: DialogoCompartir {
+            titulo: root.personas-titulo;
+            destinos: root.personas;
+            elegidos: root.personas-elegidas;
+            busca: @tr("Buscar en tus contactos...");
+            nadie: root.personas-aviso;
+            boton: root.personas-elegidas == 0 ? @tr("Aceptar") : @tr("Aceptar ({})", root.personas-elegidas);
+            puede-enviar: true;
+            buscar(t) => {
+                root.buscar-persona(t);
+            }
+            elegir(id) => {
+                root.marcar-persona(id);
+            }
+            enviar => {
+                root.aceptar-personas();
+            }
+            cerrar => {
+                root.cerrar-personas();
             }
         }
     }

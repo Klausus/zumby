@@ -13,9 +13,13 @@ use std::time::Duration;
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, RgbImage};
 use slint::{Brush, Color, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
-use zumby_core::protocolo::{FormattedText, PostStoryParams, StoryAudience, StoryPermission, StoryText};
+use zumby_core::protocolo::{
+    ChatKind, ContactCard, FormattedText, PostStoryParams, StoryAudience, StoryPermission, StoryText,
+};
 
-use crate::{App, EstadoNuevo, VentanaEstados, cuentas, estado_texto, fotograma, historias, visor, webm};
+use crate::conversacion::{colores_avatar, iniciales};
+use crate::lista::{self, QuienVe};
+use crate::{App, Destino, EstadoNuevo, VentanaEstados, cuentas, estado_texto, fotograma, historias, visor, webm};
 use zumby_i18n::t;
 
 const FOTO: (u32, u32) = (1080, 1920);
@@ -51,6 +55,18 @@ impl Drop for Listo {
     }
 }
 
+/// El diálogo de las personas que no lo verán, o de las únicas que lo verán.
+struct Personas {
+    quien: i32,
+    /// En el orden en que se han marcado.
+    marcadas: Vec<String>,
+    /// Las que ya lo estaban al abrirlo: salen primero.
+    antes: Vec<String>,
+    busqueda: String,
+    /// (id, nombre, foto); `None`, todavía no se sabe.
+    conocidas: Option<Vec<(String, String, String)>>,
+}
+
 type Preparado = (Listo, SharedPixelBuffer<Rgba8Pixel>);
 
 #[derive(Default)]
@@ -58,6 +74,9 @@ pub struct Publicar {
     cuentas: RefCell<Vec<String>>,
     cuenta: Cell<usize>,
     permiso: RefCell<Option<StoryPermission>>,
+    /// Quién lo verá, en la cuenta elegida.
+    quien: RefCell<QuienVe>,
+    personas: RefCell<Option<Personas>>,
     fichero: RefCell<Option<Listo>>,
     /// El vídeo elegido y cómo se ha preparado: puede haber que repetirlo para otra cuenta.
     video: RefCell<Option<(PathBuf, Formato)>>,
@@ -116,6 +135,7 @@ impl Publicar {
     fn pedir_permiso(&self, app: &App) {
         self.permiso.borrow_mut().take();
         if let Some(c) = self.cuenta_elegida() {
+            *self.quien.borrow_mut() = app.prefs().estados_quien.get(&c).cloned().unwrap_or_default();
             app.nucleo.permiso_historia(&c);
         }
     }
@@ -259,9 +279,10 @@ impl Publicar {
         self.pintar(w);
     }
 
-    pub fn publicar(&self, app: &App, w: &VentanaEstados, pie: &str, quien: i32) {
+    pub fn publicar(&self, app: &App, w: &VentanaEstados, pie: &str) {
         let (Some(cuenta), fichero) = (self.cuenta_elegida(), self.fichero.borrow()) else { return };
         let Some(f) = fichero.as_ref().filter(|_| self.se_puede()) else { return };
+        let (audience, people) = a_quien(&self.quien.borrow());
         let texto = self.texto.borrow().as_ref().map(|(t, f)| StoryText {
             text: t.trim().to_string(),
             colors: estado_texto::FONDOS[f % estado_texto::FONDOS.len()],
@@ -274,16 +295,167 @@ impl Publicar {
             // En los de solo texto, lo escrito ya está en la imagen.
             caption: FormattedText::plain(if texto.is_some() { "" } else { pie.trim() }),
             text: texto,
-            audience: match quien {
-                0 => StoryAudience::Everyone,
-                2 => StoryAudience::CloseFriends,
-                _ => StoryAudience::Contacts,
-            },
+            audience,
+            people,
         };
         app.nucleo.publicar_historia(&cuenta, nueva);
         self.publicando.set(true);
         self.avisar(t!("Publicando…"), false);
         self.pintar(w);
+    }
+
+    pub fn elegir_quien(&self, app: &App, w: &VentanaEstados, quien: i32) {
+        if quien == 3 && self.quien.borrow().solo.is_empty() {
+            return self.elegir_personas(app, w, 3);
+        }
+        self.quien.borrow_mut().quien = quien as u8;
+        self.recordar_quien(app);
+        self.pintar(w);
+    }
+
+    fn recordar_quien(&self, app: &App) {
+        if let Some(c) = self.cuenta_elegida() {
+            app.prefs.borrow_mut().estados_quien.insert(c, self.quien.borrow().clone());
+            app.guardar_preferencias();
+        }
+    }
+
+    /// Abre el diálogo de las personas de esa opción.
+    pub fn elegir_personas(&self, app: &App, w: &VentanaEstados, quien: i32) {
+        let Some(cuenta) = self.cuenta_elegida() else { return };
+        let marcadas = lista_de(&mut self.quien.borrow_mut(), quien).clone();
+        w.set_personas_titulo(if quien == 3 { t!("Quién lo verá") } else { t!("Quién no lo verá") }.into());
+        w.set_personas_aviso(t!("Cargando…").into());
+        *self.personas.borrow_mut() =
+            Some(Personas { quien, antes: marcadas.clone(), marcadas, busqueda: String::new(), conocidas: None });
+        self.pintar_personas(w);
+        w.set_eligiendo_personas(true);
+        app.nucleo.agenda(&cuenta);
+    }
+
+    /// Han llegado los contactos.
+    pub fn agenda(&self, app: &App, w: &VentanaEstados, cuenta: &str, contactos: &Result<Vec<ContactCard>, String>) {
+        if self.cuenta_elegida().as_deref() != Some(cuenta) {
+            return;
+        }
+        if let Some(p) = self.personas.borrow_mut().as_mut() {
+            match contactos {
+                Ok(c) => {
+                    let chats = app.nucleo.chats().unwrap_or_default();
+                    let chats: Vec<_> =
+                        chats.into_iter().filter(|(c, ch)| c == cuenta && ch.kind == ChatKind::Direct).collect();
+                    let yo = app.nombres.borrow().get(cuenta).cloned().unwrap_or_default();
+                    let foto = |id: &str| {
+                        let chat = chats.iter().find(|(_, ch)| ch.id == id);
+                        crate::fotos::clave(cuenta, chat.and_then(|(_, ch)| ch.photo.as_deref())).to_string()
+                    };
+                    let mut v: Vec<(String, String, String)> = c
+                        .iter()
+                        .filter_map(|c| c.id.clone().map(|id| (id.clone(), c.name.clone(), foto(&id))))
+                        .collect();
+                    // De quien no es un contacto solo tiene sentido con «Todo el mundo».
+                    for (_, ch) in chats.iter().filter(|(_, ch)| p.quien == 0 && ch.title != yo) {
+                        if !v.iter().any(|(id, ..)| *id == ch.id) {
+                            v.push((ch.id.clone(), ch.title.clone(), foto(&ch.id)));
+                        }
+                    }
+                    // Que se vea a quién se eligió, aunque ya no esté.
+                    for id in &p.antes {
+                        if !v.iter().any(|(i, ..)| i == id) {
+                            v.push((id.clone(), t!("Ya no está en tus contactos").into(), String::new()));
+                        }
+                    }
+                    p.conocidas = Some(v);
+                    w.set_personas_aviso(t!("Ningún contacto con ese nombre.").into());
+                }
+                Err(e) => w.set_personas_aviso(t!("No se pueden ver tus contactos: {e}").into()),
+            }
+        }
+        self.pintar_personas(w);
+    }
+
+    pub fn buscar_persona(&self, _app: &App, w: &VentanaEstados, texto: &str) {
+        if let Some(p) = self.personas.borrow_mut().as_mut() {
+            p.busqueda = lista::normalizar(texto.trim());
+        }
+        self.pintar_personas(w);
+    }
+
+    pub fn marcar_persona(&self, w: &VentanaEstados, id: &str) {
+        if let Some(p) = self.personas.borrow_mut().as_mut() {
+            match p.marcadas.iter().position(|m| m == id) {
+                Some(i) => drop(p.marcadas.remove(i)),
+                None => p.marcadas.push(id.into()),
+            }
+        }
+        self.pintar_personas(w);
+    }
+
+    pub fn aceptar_personas(&self, app: &App, w: &VentanaEstados) {
+        let Some(p) = self.personas.borrow_mut().take() else { return };
+        {
+            let mut quien = self.quien.borrow_mut();
+            // Sin nadie, «Solo algunas personas» no vale: se queda la opción que había.
+            if p.quien != 3 || !p.marcadas.is_empty() {
+                quien.quien = p.quien as u8;
+            } else if quien.quien == 3 {
+                quien.quien = 1;
+            }
+            *lista_de(&mut quien, p.quien) = p.marcadas;
+        }
+        self.recordar_quien(app);
+        self.cerrar_personas(w);
+        self.pintar(w);
+    }
+
+    pub fn cerrar_personas(&self, w: &VentanaEstados) {
+        self.personas.borrow_mut().take();
+        w.set_eligiendo_personas(false);
+        w.set_personas(ModelRc::default());
+        w.invoke_enfocar();
+    }
+
+    fn pintar_personas(&self, w: &VentanaEstados) {
+        use slint::Model;
+        let personas = self.personas.borrow();
+        let Some(p) = personas.as_ref() else { return };
+        let mut v: Vec<_> = p
+            .conocidas
+            .iter()
+            .flatten()
+            .map(|(id, nombre, foto)| (id, crate::texto::una_linea(nombre), foto))
+            .map(|(id, nombre, foto)| (!p.antes.contains(id), lista::normalizar(&nombre), id, nombre, foto))
+            .filter(|(_, n, ..)| n.contains(&p.busqueda))
+            .collect();
+        v.sort();
+        let filas: Vec<Destino> = v
+            .into_iter()
+            .map(|(_, _, id, nombre, foto)| {
+                let (fondo, tinta) = colores_avatar(&nombre);
+                Destino {
+                    id: id.into(),
+                    iniciales: iniciales(&nombre).into(),
+                    titulo: nombre.into(),
+                    foto: foto.into(),
+                    fondo,
+                    tinta,
+                    elegido: p.marcadas.contains(id),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        w.set_personas_elegidas(p.marcadas.len() as i32);
+        // Al marcar una, las mismas filas: que la lista no se mueva.
+        let actuales = w.get_personas();
+        if actuales.row_count() == filas.len() && actuales.iter().zip(&filas).all(|(a, b)| a.id == b.id) {
+            for (i, f) in filas.into_iter().enumerate() {
+                if actuales.row_data(i).is_some_and(|a| a.elegido != f.elegido) {
+                    actuales.set_row_data(i, f);
+                }
+            }
+        } else {
+            w.set_personas(ModelRc::new(VecModel::from(filas)));
+        }
     }
 
     /// Ha terminado. Devuelve si se ha publicado.
@@ -301,6 +473,7 @@ impl Publicar {
         self.fichero.borrow().is_some()
             && self.texto.borrow().as_ref().is_none_or(|(t, _)| !t.trim().is_empty())
             && !self.publicando.get()
+            && !matches!(&*self.quien.borrow(), QuienVe { quien: 3, solo, .. } if solo.is_empty())
             && self.permiso.borrow().as_ref().is_some_and(|p| p.allowed)
     }
 
@@ -310,6 +483,12 @@ impl Publicar {
         let fichero = self.fichero.borrow();
         let (aviso, error) = self.aviso.borrow().clone();
         let texto = self.texto.borrow();
+        let quien = self.quien.borrow();
+        let menos = |v: &[String], nadie: &'static str| match v.len() {
+            0 => nadie.to_string(),
+            1 => t!("Menos 1 persona").into(),
+            n => t!("Menos {n} personas"),
+        };
         let color = |c: u32| Color::from_argb_encoded(0xFF00_0000 | c);
         let fondos: Vec<Brush> = estado_texto::FONDOS.iter().map(|(a, _)| Brush::from(color(*a))).collect();
         let maximo = match texto.is_some() {
@@ -330,6 +509,14 @@ impl Publicar {
             cuentas: ModelRc::new(VecModel::from(nombres)),
             cuenta: self.cuenta.get() as i32,
             maximo: maximo as i32,
+            quien: quien.quien.into(),
+            detalle_todos: menos(&quien.menos_todos, t!("También quien no conoces")).into(),
+            detalle_contactos: menos(&quien.menos_contactos, t!("Los que tienes guardados")).into(),
+            detalle_solo: match quien.solo.len() {
+                0 => t!("Eliges quién").into(),
+                1 => t!("1 persona").into(),
+                n => t!("{n} personas").into(),
+            },
             audiencia: self
                 .permiso
                 .borrow()
@@ -338,6 +525,25 @@ impl Publicar {
                 .unwrap_or_default()
                 .into(),
         });
+    }
+}
+
+/// Las personas de una opción.
+fn lista_de(q: &mut QuienVe, quien: i32) -> &mut Vec<String> {
+    match quien {
+        0 => &mut q.menos_todos,
+        3 => &mut q.solo,
+        _ => &mut q.menos_contactos,
+    }
+}
+
+/// Lo elegido, como lo pide el protocolo.
+fn a_quien(q: &QuienVe) -> (StoryAudience, Vec<String>) {
+    match q.quien {
+        0 => (StoryAudience::Everyone, q.menos_todos.clone()),
+        2 => (StoryAudience::CloseFriends, Vec::new()),
+        3 => (StoryAudience::Selected, q.solo.clone()),
+        _ => (StoryAudience::Contacts, q.menos_contactos.clone()),
     }
 }
 
@@ -441,6 +647,23 @@ fn duracion_ms(progreso: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cada_opcion_con_sus_personas() {
+        let v = |s: &str| vec![s.to_string()];
+        let mut q = QuienVe { quien: 0, menos_todos: v("a"), menos_contactos: v("b"), solo: v("c") };
+        assert_eq!(a_quien(&q), (StoryAudience::Everyone, v("a")));
+        q.quien = 1;
+        assert_eq!(a_quien(&q), (StoryAudience::Contacts, v("b")));
+        // Los amigos íntimos se eligen en el móvil: no se manda a nadie más.
+        q.quien = 2;
+        assert_eq!(a_quien(&q), (StoryAudience::CloseFriends, vec![]));
+        q.quien = 3;
+        assert_eq!(a_quien(&q), (StoryAudience::Selected, v("c")));
+        lista_de(&mut q, 3).clear();
+        assert_eq!(a_quien(&q).1, Vec::<String>::new());
+        assert_eq!(a_quien(&QuienVe::default()), (StoryAudience::Contacts, vec![]));
+    }
 
     #[test]
     fn la_foto_va_entera_sobre_un_fondo() {

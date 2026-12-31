@@ -429,7 +429,7 @@ async fn atender(m: &Rc<Modulo>, metodo: &str, params: Value) -> Result<Value, R
         methods::SET_CHAT_OPEN => Ok(Value::Null),
         methods::SET_MUTED => {
             let p: SetMutedParams = parametros(params)?;
-            m.silenciar(&p.chat_id, p.muted).await?;
+            m.silenciar(&p.chat_id, p.muted, p.seconds).await?;
             Ok(Value::Null)
         }
         otro => Err(RpcError::method_not_found(otro)),
@@ -944,13 +944,18 @@ impl Modulo {
         Ok(())
     }
 
-    /// Silencia un chat para siempre, o deja de silenciarlo, en todos tus dispositivos.
-    async fn silenciar(&self, chat: &str, silenciado: bool) -> Result<(), RpcError> {
+    /// Silencia un chat (los `segundos` que sean o para siempre), o deja de silenciarlo, en todos
+    /// tus dispositivos. Cuando se acaba lo ve `caducar`.
+    async fn silenciar(&self, chat: &str, silenciado: bool, segundos: Option<u32>) -> Result<(), RpcError> {
         let hilo = self.hilo(chat).await?;
         // De uno en uno: cada cambio parte de lo que dejó el anterior.
         let _turno = self.silencios.lock().await;
         // Lo mismo que ponen sus apps.
-        let hasta = if silenciado { i64::MAX as u64 } else { 0 };
+        let hasta = match segundos {
+            _ if !silenciado => 0,
+            Some(s) => ahora_ms() + u64::from(s) * 1000,
+            None => i64::MAX as u64,
+        };
         let mut cuenta = self.cuenta()?;
         if !Box::pin(cuenta.set_muted_until(&hilo, hasta)).await.map_err(error_signal)? {
             return Err(error("este chat solo se puede silenciar desde el móvil"));
@@ -1222,7 +1227,8 @@ impl Modulo {
         };
         if let Some(video) = convertir::llamada(c) {
             self.nombre(c.metadata.sender.raw_uuid(), None).await;
-            let description = format!("{e}; se contesta en el móvil", e = if video { "videollamada" } else { "llamada" });
+            let description =
+                format!("{e}; se contesta en el móvil", e = if video { "videollamada" } else { "llamada" });
             return vec![base(c.metadata.sender, convertir::marca(c), MessageContent::Unsupported { description })];
         }
         let Some(e) = convertir::escrito(c, yo).filter(|e| e.edita.is_none()) else { return Vec::new() };

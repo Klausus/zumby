@@ -79,7 +79,8 @@ export component PanelLite inherits Rectangle {
     in property <[FilaResultado]> resultados;
     callback pulsar-resultado(int);
     callback elegir(string, string);
-    callback silenciar(string, string, bool);
+    // Segundos, 0 (quitar el silencio) o -1 (para siempre).
+    callback silenciar(string, string, int);
     callback modo-clasico();
     callback ajustes();
     callback descubrir(string);
@@ -329,12 +330,17 @@ export component PanelLite inherits Rectangle {
                             }
                         }
 
-                        MenuItem {
-                            title: c.silenciado ? @tr("Quitar el silencio") : @tr("Silenciar");
-                            activated => {
-                                root.silenciar(c.cuenta, c.id, !c.silenciado);
-                            }
-                        }
+                        if c.silenciado: MenuItem {
+    title: @tr("Quitar el silencio");
+    activated => { root.silenciar(c.cuenta, c.id, 0); }
+}
+if !c.silenciado: Menu {
+    title: @tr("Silenciar");
+    MenuItem { title: @tr("1 hora"); activated => { root.silenciar(c.cuenta, c.id, 3600); } }
+    MenuItem { title: @tr("8 horas"); activated => { root.silenciar(c.cuenta, c.id, 28800); } }
+    MenuItem { title: @tr("1 semana"); activated => { root.silenciar(c.cuenta, c.id, 604800); } }
+    MenuItem { title: @tr("Para siempre"); activated => { root.silenciar(c.cuenta, c.id, -1); } }
+}
                     }
                 }
             }

@@ -10,7 +10,7 @@ use slint::{SharedString, Timer, TimerMode};
 use zumby_core::protocolo::{ChatInfo, ChatKind, ChatSummary};
 
 use crate::conversacion::Conversacion;
-use crate::{App, VentanaConversacion};
+use crate::{App, VentanaConversacion, lista};
 use zumby_i18n::t;
 
 /// Las publicaciones que se van viendo se mandan juntas, pasado este rato.
@@ -98,7 +98,12 @@ impl Conversacion {
         });
         v.on_silenciar({
             let con = con.clone();
-            move |silenciar| con(&|c, app| app.nucleo.silenciar(&c.cuenta, &c.chat, silenciar))
+            move |segundos| {
+                con(&|c, app| {
+                    let (si, cuanto) = lista::silencio(segundos);
+                    app.nucleo.silenciar(&c.cuenta, &c.chat, si, cuanto);
+                })
+            }
         });
         v.on_unirse({
             let con = con.clone();

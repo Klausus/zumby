@@ -704,7 +704,7 @@ async fn atender_chat(m: &Arc<Modulo>, metodo: &str, params: Value, hilo: Option
         }
         methods::SET_MUTED => {
             let p: SetMutedParams = parametros(params)?;
-            silenciar(m, id_numerico(&p.chat_id)?, p.muted).await?;
+            silenciar(m, id_numerico(&p.chat_id)?, p.muted, p.seconds).await?;
             Ok(Value::Null)
         }
         methods::SEARCH_PUBLIC => {
@@ -1548,8 +1548,36 @@ async fn permiso_historia(m: &Arc<Modulo>) -> Result<StoryPermission, RpcError> 
 }
 
 /// Publica un estado de 24 horas y espera a que Telegram lo tenga.
+/// Quién no puede ver el estado, o los únicos que pueden. TDLib se salta en silencio a quien no
+/// conoce, y entonces lo vería alguien a quien se había quitado: antes se comprueban todos.
+async fn personas(m: &Modulo, p: &PostStoryParams) -> Result<Vec<i64>, RpcError> {
+    if p.audience == StoryAudience::Selected && p.people.is_empty() {
+        return Err(RpcError::new(1000, "no has elegido quién puede verlo"));
+    }
+    if p.people.is_empty() || p.audience == StoryAudience::CloseFriends {
+        return Ok(Vec::new());
+    }
+    // Para que TDLib los tenga a todos.
+    functions::get_contacts(m.cliente()).await.map_err(error_td)?;
+    let mut ids = Vec::new();
+    for persona in &p.people {
+        let id = id_numerico(persona)?;
+        match functions::get_user(id, m.cliente()).await {
+            Ok(enums::User::User(u)) if u.have_access => ids.push(id),
+            _ => {
+                return Err(RpcError::new(
+                    1000,
+                    "no se encuentra a alguien de los que has elegido; vuelve a elegir quién puede verlo",
+                ));
+            }
+        }
+    }
+    Ok(ids)
+}
+
 async fn publicar_historia(m: &Arc<Modulo>, p: PostStoryParams) -> Result<(), RpcError> {
     let chat = chat_propio(m).await?;
+    let personas = personas(m, &p).await?;
     let fichero = enums::InputFile::Local(types::InputFileLocal { path: p.path });
     let contenido = if p.video {
         enums::InputStoryContent::Video(types::InputStoryContentVideo {
@@ -1567,12 +1595,15 @@ async fn publicar_historia(m: &Arc<Modulo>, p: PostStoryParams) -> Result<(), Rp
     };
     let quien = match p.audience {
         StoryAudience::Everyone => {
-            enums::StoryPrivacySettings::Everyone(types::StoryPrivacySettingsEveryone { except_user_ids: Vec::new() })
+            enums::StoryPrivacySettings::Everyone(types::StoryPrivacySettingsEveryone { except_user_ids: personas })
         }
         StoryAudience::Contacts => {
-            enums::StoryPrivacySettings::Contacts(types::StoryPrivacySettingsContacts { except_user_ids: Vec::new() })
+            enums::StoryPrivacySettings::Contacts(types::StoryPrivacySettingsContacts { except_user_ids: personas })
         }
         StoryAudience::CloseFriends => enums::StoryPrivacySettings::CloseFriends,
+        StoryAudience::Selected => {
+            enums::StoryPrivacySettings::SelectedUsers(types::StoryPrivacySettingsSelectedUsers { user_ids: personas })
+        }
     };
     let pie = (!p.caption.text.is_empty()).then(|| convertir::texto_tdlib(&p.caption));
     let enums::Story::Story(temporal) =
@@ -1933,18 +1964,19 @@ async fn ver_publicaciones(m: &Modulo, p: &ViewMessagesParams) -> Result<Vec<Mes
         .collect())
 }
 
-/// Silencia un chat (para siempre) o deja de silenciarlo; el resto de sus ajustes no cambia.
-async fn silenciar(m: &Modulo, chat: i64, silenciado: bool) -> Result<(), RpcError> {
+/// Silencia un chat (para siempre o los `segundos` que sean) o deja de silenciarlo; el resto de sus
+/// ajustes no cambia. TDLib avisa cuando se acaba.
+async fn silenciar(m: &Modulo, chat: i64, silenciado: bool, segundos: Option<u32>) -> Result<(), RpcError> {
     let enums::Chat::Chat(c) = functions::get_chat(chat, m.cliente()).await.map_err(error_td)?;
     let ajustes = types::ChatNotificationSettings {
         use_default_mute_for: false,
-        mute_for: if silenciado { i32::MAX } else { 0 },
+        mute_for: if silenciado { segundos.map_or(i32::MAX, |s| s.min(i32::MAX as u32) as i32) } else { 0 },
         ..c.notification_settings
     };
     functions::set_chat_notification_settings(chat, ajustes, m.cliente()).await.map_err(error_td)
 }
 
-/// Tus contactos de Telegram de los que se ve el teléfono.
+/// Tus contactos de Telegram. El chat con cada uno tiene su mismo id.
 async fn agenda(m: &Modulo) -> Result<Vec<ContactCard>, RpcError> {
     let enums::Users::Users(u) = functions::get_contacts(m.cliente()).await.map_err(error_td)?;
     let mut lista = Vec::new();
@@ -1952,10 +1984,16 @@ async fn agenda(m: &Modulo) -> Result<Vec<ContactCard>, RpcError> {
         // TDLib ya los tiene: no pregunta al servidor.
         let Ok(enums::User::User(u)) = functions::get_user(id, m.cliente()).await else { continue };
         let name = format!("{} {}", u.first_name, u.last_name).trim().to_string();
-        if u.phone_number.is_empty() || name.is_empty() {
+        if name.is_empty() {
             continue;
         }
-        lista.push(ContactCard { name, phones: vec![convertir::telefono(&u.phone_number)], ..Default::default() });
+        let phones = Some(&u.phone_number).filter(|t| !t.is_empty()).map(|t| convertir::telefono(t));
+        lista.push(ContactCard {
+            id: Some(id.to_string()),
+            name,
+            phones: phones.into_iter().collect(),
+            ..Default::default()
+        });
     }
     Ok(lista)
 }

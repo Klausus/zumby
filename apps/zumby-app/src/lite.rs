@@ -16,7 +16,7 @@ use slint::{Color, ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
 use zumby_core::protocolo::{ChatKind, ChatSummary};
 
 use crate::conversacion::{self, Conversacion};
-use crate::{App, EstadoModulo, FilaLite, PestanaLite, VentanaConversacion};
+use crate::{App, EstadoModulo, FilaLite, PestanaLite, VentanaConversacion, lista};
 use zumby_i18n::t;
 
 /// Veces que cambia de color una pestaña con mensajes nuevos antes de quedarse naranja.
@@ -102,7 +102,12 @@ impl Lite {
         });
         v.on_silenciar_chat({
             let con = con.clone();
-            move |cuenta, chat, si| con(&|_, app| app.nucleo.silenciar(&cuenta, &chat, si))
+            move |cuenta, chat, segundos| {
+                con(&|_, app| {
+                    let (si, cuanto) = lista::silencio(segundos);
+                    app.nucleo.silenciar(&cuenta, &chat, si, cuanto);
+                })
+            }
         });
         v.on_elegir_pestana({
             let con = con.clone();
