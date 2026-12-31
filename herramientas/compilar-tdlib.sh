@@ -36,8 +36,10 @@ CARPETA=build
 if [ "$(uname)" = Darwin ]; then
     export MACOSX_DEPLOYMENT_TARGET=13.0
     CARPETA=build-macos13
-    SSL="$FUENTES-openssl/$OPENSSL_VERSION"
-    if [ ! -f "$SSL/lib/libssl.a" ]; then
+    # Se configura para /usr y se instala aparte (DESTDIR): esa ruta queda escrita dentro de la
+    # librería, y así no es la carpeta de quien compila ni una en la que pueda escribir cualquiera.
+    SSL="$FUENTES-openssl/$OPENSSL_VERSION-usr"
+    if [ ! -f "$SSL/instalada/usr/lib/libssl.a" ]; then
         mkdir -p "$SSL"
         cd "$SSL"
         curl -fsSL -o fuentes.tar.gz \
@@ -47,20 +49,20 @@ if [ "$(uname)" = Darwin ]; then
         cd "openssl-$OPENSSL_VERSION"
         # Los certificados, los del sistema.
         ./Configure "darwin64-$(uname -m)-cc" no-shared no-tests no-docs no-apps no-module \
-            --prefix="$SSL" --openssldir=/etc/ssl >/dev/null
+            --prefix=/usr --libdir=lib --openssldir=/etc/ssl >/dev/null
         make -j "$TRABAJOS" >/dev/null 2>&1
-        make install_dev >/dev/null
+        make install_dev DESTDIR="$SSL/instalada" >/dev/null
     fi
-    OPENSSL="-DOPENSSL_ROOT_DIR=$SSL"
+    OPENSSL="-DOPENSSL_ROOT_DIR=$SSL/instalada/usr"
     cd "$FUENTES"
 fi
 
-# Sin las carpetas de quien compila en los mensajes de error.
-export CXXFLAGS="-ffile-prefix-map=$FUENTES=td"
-export CFLAGS="$CXXFLAGS"
+# Sin las carpetas de quien compila en los mensajes de error. Va como opción de cmake: las
+# variables de entorno solo las mira la primera vez.
+SIN_RUTAS="-ffile-prefix-map=$FUENTES=td"
 mkdir -p "$CARPETA"
 cd "$CARPETA"
-cmake -DCMAKE_BUILD_TYPE=Release $OPENSSL -DOPENSSL_USE_STATIC_LIBS=TRUE \
+cmake -UOPENSSL_* -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="$SIN_RUTAS" -DCMAKE_CXX_FLAGS="$SIN_RUTAS" $OPENSSL -DOPENSSL_USE_STATIC_LIBS=TRUE \
     -DCMAKE_INSTALL_PREFIX:PATH="$DESTINO" ..
 cmake --build . --target install -j "$TRABAJOS"
 echo "TDLib $VERSION instalada en $DESTINO"
