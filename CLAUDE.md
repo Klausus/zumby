@@ -899,7 +899,7 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
   - Ajustes › General › «Abrir Zumby al iniciar sesión» (`SMAppService`). Sí por defecto (31/12/2026): se pone sola una vez, con la primera cuenta y fuera del `.dmg`; si se quita, no vuelve (`al_iniciar_puesto`).
   - La versión está en el `Cargo.toml` del workspace y en el del módulo de Signal.
   - **Antes de dársela a otras personas:** publicar el código (lo piden la AGPL y la LGPL de ffmpeg y LAME).
-- **Web (`zumby.klausus.dev`), en `web/` (31/12/2026):** HTML, CSS y JavaScript a mano, sin framework ni compilación, para Cloudflare Pages (carpeta de salida `web`, sin orden de compilación). Sin conectar todavía. El botón y las capturas cambian según el sistema de quien entra; Windows y Linux, «próximamente».
+- **Web (`zumby.klausus.dev`), en `web/` (31/12/2026):** HTML, CSS y JavaScript a mano, sin framework ni compilación, en Cloudflare Pages (proyecto `zumby`, también en `zumby.pages.dev`; carpeta de salida `web`, sin orden de compilación). Solo se publica al subir a `main` cambios dentro de `web/` (*Build watch paths*: `web/*`); las demás ramas, nunca. Para que se publique sola, la app «Cloudflare Workers and Pages» de GitHub tiene que tener acceso a este repositorio. El botón y las capturas cambian según el sistema de quien entra; Windows y Linux, «próximamente».
   - **No carga nada de fuera** (la fuente, Figtree, OFL-1.1, va en `web/fuentes`) y `web/_headers` lo impide: nada de estilos ni scripts en línea.
   - **Con cada versión**, cambiar en `index.html` el número, el tamaño y los dos enlaces al `.dmg`, que apuntan a `releases/download/vX.Y.Z/Zumby-X.Y.Z-arm64.dmg`.
   - Todo lo que haya en `web/` queda público: no dejar ahí notas ni borradores.
