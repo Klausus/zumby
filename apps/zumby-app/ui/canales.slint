@@ -12,7 +12,7 @@ export component BotonReaccionar inherits Rectangle {
     border-color: zona.has-hover ? Estilo.acento : #b9cbe2;
     background: zona.has-hover ? #eef5fd : #ffffff;
     accessible-role: button;
-    accessible-label: "Reaccionar";
+    accessible-label: @tr("Reaccionar");
     Path {
         width: 9px;
         height: 9px;
@@ -99,7 +99,7 @@ export component VistasYHora inherits HorizontalLayout {
         fill: transparent;
     }
     Text {
-        text: (root.vistas != "" ? root.vistas + " · " : "") + (root.editado ? "editado " : "") + root.hora;
+        text: (root.vistas != "" ? root.vistas + " · " : "") + (root.editado ? @tr("editado") + " " : "") + root.hora;
         color: Estilo.secundario;
         font-size: 11px;
         vertical-alignment: center;
@@ -133,7 +133,7 @@ export component DialogoDejar inherits Rectangle {
             padding: 16px;
             spacing: 8px;
             Text {
-                text: (root.grupo ? "¿Salir de «" : "¿Dejar de seguir «") + root.titulo + "»?";
+                text: root.grupo ? @tr("¿Salir de «{}»?", root.titulo) : @tr("¿Dejar de seguir «{}»?", root.titulo);
                 color: Estilo.titulo;
                 font-size: 14px;
                 font-weight: 600;
@@ -141,11 +141,10 @@ export component DialogoDejar inherits Rectangle {
             }
 
             Text {
-                text: (root.grupo ? "El grupo" : "El canal")
-                    + " se quita de Zumby y de tus demás dispositivos, y se borra lo que hay guardado aquí."
-                    + (root.grupo ? " Los demás pueden ver que has salido." : "")
-                    + (root.privado ? " Es privado: para volver puedes necesitar otra invitación." : "")
-                    + (root.tuyo ? " Lo creaste tú: si no vuelves en unos días, puede pasar a ser de otra persona." : "");
+                text: (root.grupo ? @tr("El grupo se quita de Zumby y de tus demás dispositivos, y se borra lo que hay guardado aquí.") : @tr("El canal se quita de Zumby y de tus demás dispositivos, y se borra lo que hay guardado aquí."))
+                    + (root.grupo ? " " + @tr("Los demás pueden ver que has salido.") : "")
+                    + (root.privado ? " " + @tr("Es privado: para volver puedes necesitar otra invitación.") : "")
+                    + (root.tuyo ? " " + @tr("Lo creaste tú: si no vuelves en unos días, puede pasar a ser de otra persona.") : "");
                 color: Estilo.secundario;
                 font-size: 12px;
                 wrap: word-wrap;
@@ -156,14 +155,14 @@ export component DialogoDejar inherits Rectangle {
                 spacing: 8px;
                 alignment: end;
                 BotonSecundario {
-                    texto: "Cancelar";
+                    texto: @tr("Cancelar");
                     clicked => {
                         root.cerrar(false);
                     }
                 }
 
                 BotonSecundario {
-                    texto: root.grupo ? "Salir del grupo" : "Dejar de seguir";
+                    texto: root.grupo ? @tr("Salir del grupo") : @tr("Dejar de seguir");
                     peligro: true;
                     clicked => {
                         root.cerrar(true);

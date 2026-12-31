@@ -43,14 +43,14 @@ export component EntradaTexto inherits Rectangle {
     ContextMenuArea {
         Menu {
             MenuItem {
-                title: "Deshacer";
+                title: @tr("Deshacer");
                 activated => {
                     texto.undo();
                 }
             }
 
             MenuItem {
-                title: "Rehacer";
+                title: @tr("Rehacer");
                 activated => {
                     texto.redo();
                 }
@@ -59,7 +59,7 @@ export component EntradaTexto inherits Rectangle {
             MenuSeparator { }
 
             MenuItem {
-                title: "Cortar";
+                title: @tr("Cortar");
                 enabled: texto.has-selection;
                 activated => {
                     texto.cut();
@@ -67,7 +67,7 @@ export component EntradaTexto inherits Rectangle {
             }
 
             MenuItem {
-                title: "Copiar";
+                title: @tr("Copiar");
                 enabled: texto.has-selection;
                 activated => {
                     texto.copy();
@@ -75,14 +75,14 @@ export component EntradaTexto inherits Rectangle {
             }
 
             MenuItem {
-                title: "Pegar";
+                title: @tr("Pegar");
                 activated => {
                     texto.paste();
                 }
             }
 
             MenuItem {
-                title: "Seleccionar todo";
+                title: @tr("Seleccionar todo");
                 enabled: root.text != "";
                 activated => {
                     texto.select-all();
@@ -92,58 +92,58 @@ export component EntradaTexto inherits Rectangle {
             MenuSeparator { }
 
             Menu {
-                title: "Formato";
+                title: @tr("Formato");
                 MenuItem {
-                    title: "Negrita";
+                    title: @tr("Negrita");
                     activated => {
                         root.formato("negrita");
                     }
                 }
 
                 MenuItem {
-                    title: "Cursiva";
+                    title: @tr("Cursiva");
                     activated => {
                         root.formato("cursiva");
                     }
                 }
 
                 MenuItem {
-                    title: "Subrayado";
+                    title: @tr("Subrayado");
                     activated => {
                         root.formato("subrayado");
                     }
                 }
 
                 MenuItem {
-                    title: "Tachado";
+                    title: @tr("Tachado");
                     activated => {
                         root.formato("tachado");
                     }
                 }
 
                 MenuItem {
-                    title: "Código";
+                    title: @tr("Código");
                     activated => {
                         root.formato("codigo");
                     }
                 }
 
                 MenuItem {
-                    title: "Oculto";
+                    title: @tr("Oculto");
                     activated => {
                         root.formato("spoiler");
                     }
                 }
 
                 MenuItem {
-                    title: "Cita";
+                    title: @tr("Cita");
                     activated => {
                         root.formato("cita");
                     }
                 }
 
                 MenuItem {
-                    title: "Enlace";
+                    title: @tr("Enlace");
                     activated => {
                         root.formato("enlace");
                     }

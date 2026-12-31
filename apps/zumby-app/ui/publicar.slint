@@ -156,7 +156,7 @@ export component PanelPublicar inherits Rectangle {
                 }
                 if !root.nuevo.hay-vista: Text {
                     width: parent.width - 24px;
-                    text: root.nuevo.ocupado ? "Preparando…" : "Elige una foto o un vídeo, o escribe un texto";
+                    text: root.nuevo.ocupado ? @tr("Preparando…") : @tr("Elige una foto o un vídeo, o escribe un texto");
                     color: #b8c4d2;
                     horizontal-alignment: center;
                     wrap: word-wrap;
@@ -169,7 +169,7 @@ export component PanelPublicar inherits Rectangle {
                     border-radius: 4px;
                     background: #00000099;
                     Text {
-                        text: "Vídeo";
+                        text: @tr("Vídeo");
                         color: #ffffff;
                         font-size: 11px;
                     }
@@ -197,7 +197,7 @@ export component PanelPublicar inherits Rectangle {
             width: 230px;
             spacing: 10px;
             Text {
-                text: "Publicar un estado";
+                text: @tr("Publicar un estado");
                 color: #ffffff;
                 font-size: 15px;
                 font-weight: 600;
@@ -207,7 +207,7 @@ export component PanelPublicar inherits Rectangle {
                 alignment: start;
                 spacing: 6px;
                 Pildora {
-                    texto: root.nuevo.hay-vista && !root.nuevo.solo-texto ? "Cambiar…" : "Foto o vídeo…";
+                    texto: root.nuevo.hay-vista && !root.nuevo.solo-texto ? @tr("Cambiar…") : @tr("Foto o vídeo…");
                     activa: !root.nuevo.ocupado;
                     clicked => {
                         root.elegir-fichero();
@@ -215,7 +215,7 @@ export component PanelPublicar inherits Rectangle {
                 }
 
                 Pildora {
-                    texto: "Solo texto";
+                    texto: @tr("Solo texto");
                     elegida: root.nuevo.solo-texto;
                     activa: !root.nuevo.ocupado;
                     clicked => {
@@ -235,7 +235,7 @@ export component PanelPublicar inherits Rectangle {
                     border-width: i == root.nuevo.fondo ? 2px : 0px;
                     border-color: #ffffff;
                     accessible-role: radio-button;
-                    accessible-label: "Fondo " + (i + 1);
+                    accessible-label: @tr("Fondo {}", i + 1);
                     accessible-checked: i == root.nuevo.fondo;
                     TouchArea {
                         enabled: !root.nuevo.ocupado;
@@ -286,18 +286,18 @@ export component PanelPublicar inherits Rectangle {
                 if pie.text == "": Text {
                     x: 10px;
                     y: 8px;
-                    text: root.nuevo.solo-texto ? "Escribe tu estado" : "Pie (opcional)";
+                    text: root.nuevo.solo-texto ? @tr("Escribe tu estado") : @tr("Pie (opcional)");
                     color: #ffffff99;
                 }
             }
 
             if !root.cabe: Text {
-                text: "Sobran " + (pie.text.character-count - root.nuevo.maximo) + " letras.";
+                text: @tr("Sobran {} letras.", pie.text.character-count - root.nuevo.maximo);
                 color: #ffb3ad;
                 font-size: 11px;
             }
             Text {
-                text: "Quién lo puede ver";
+                text: @tr("Quién lo puede ver");
                 color: #b8c4d2;
                 font-size: 11px;
             }
@@ -310,7 +310,7 @@ export component PanelPublicar inherits Rectangle {
                 wrap: word-wrap;
             }
             if root.nuevo.audiencia != "": Text {
-                text: "Se elige en el móvil, en los ajustes de historias.";
+                text: @tr("Se elige en el móvil, en los ajustes de historias.");
                 color: #b8c4d2;
                 font-size: 11px;
                 wrap: word-wrap;
@@ -318,8 +318,8 @@ export component PanelPublicar inherits Rectangle {
             if root.nuevo.audiencia == "": VerticalLayout {
                 spacing: 2px;
                 Quien {
-                    titulo: "Mis contactos";
-                    detalle: "Los que tienes guardados";
+                    titulo: @tr("Mis contactos");
+                    detalle: @tr("Los que tienes guardados");
                     elegido: root.quien == 1;
                     clicked => {
                         root.quien = 1;
@@ -327,8 +327,8 @@ export component PanelPublicar inherits Rectangle {
                 }
 
                 Quien {
-                    titulo: "Amigos íntimos";
-                    detalle: "La lista que tienes en el móvil";
+                    titulo: @tr("Amigos íntimos");
+                    detalle: @tr("La lista que tienes en el móvil");
                     elegido: root.quien == 2;
                     clicked => {
                         root.quien = 2;
@@ -336,8 +336,8 @@ export component PanelPublicar inherits Rectangle {
                 }
 
                 Quien {
-                    titulo: "Todo el mundo";
-                    detalle: "También quien no conoces";
+                    titulo: @tr("Todo el mundo");
+                    detalle: @tr("También quien no conoces");
                     elegido: root.quien == 0;
                     clicked => {
                         root.quien = 0;
@@ -351,7 +351,7 @@ export component PanelPublicar inherits Rectangle {
                 Text {
                     width: parent.width;
                     height: parent.height;
-                    text: root.nuevo.aviso != "" ? root.nuevo.aviso : "Se verá durante 24 horas.";
+                    text: root.nuevo.aviso != "" ? root.nuevo.aviso : @tr("Se verá durante 24 horas.");
                     color: root.nuevo.error ? #ffb3ad : #b8c4d2;
                     font-size: 12px;
                     wrap: word-wrap;
@@ -364,14 +364,14 @@ export component PanelPublicar inherits Rectangle {
                 spacing: 8px;
                 alignment: end;
                 Pildora {
-                    texto: "Cancelar";
+                    texto: @tr("Cancelar");
                     clicked => {
                         root.cancelar();
                     }
                 }
 
                 Pildora {
-                    texto: "Publicar";
+                    texto: @tr("Publicar");
                     elegida: true;
                     activa: root.nuevo.listo && root.cabe;
                     clicked => {

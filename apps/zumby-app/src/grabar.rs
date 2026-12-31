@@ -17,6 +17,7 @@ use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
+use zumby_i18n::t;
 
 /// Frecuencia de Opus.
 const FRECUENCIA: u32 = 48_000;
@@ -49,9 +50,8 @@ pub struct Nota {
 impl Grabacion {
     /// Empieza a grabar del micrófono por defecto.
     pub fn empezar() -> Result<Self, String> {
-        // TODO(i18n): con Fluent (§9).
-        let dispositivo = cpal::default_host().default_input_device().ok_or("No se encuentra ningún micrófono.")?;
-        let config = dispositivo.default_input_config().map_err(|e| format!("El micrófono no responde: {e}"))?;
+        let dispositivo = cpal::default_host().default_input_device().ok_or(t!("No se encuentra ningún micrófono."))?;
+        let config = dispositivo.default_input_config().map_err(|e| t!("El micrófono no responde: {e}"))?;
         let frecuencia = config.sample_rate();
         let canales = usize::from(config.channels()).max(1);
         let muestras = Arc::new(Mutex::new(Vec::with_capacity(frecuencia as usize * 30)));
@@ -74,10 +74,10 @@ impl Grabacion {
             SampleFormat::U16 => {
                 dispositivo.build_input_stream(config, captar::<u16>(m, n, canales, tope), error, None)
             }
-            otro => return Err(format!("El micrófono usa un formato que Zumby no sabe leer ({otro}).")),
+            otro => return Err(t!("El micrófono usa un formato que Zumby no sabe leer ({otro}).")),
         }
-        .map_err(|e| format!("No se puede abrir el micrófono: {e}"))?;
-        stream.play().map_err(|e| format!("No se puede abrir el micrófono: {e}"))?;
+        .map_err(|e| t!("No se puede abrir el micrófono: {e}"))?;
+        stream.play().map_err(|e| t!("No se puede abrir el micrófono: {e}"))?;
         Ok(Self { _stream: stream, muestras, frecuencia, nivel, inicio: Instant::now() })
     }
 
@@ -125,14 +125,12 @@ where
 
 /// Codifica la grabación a OGG Opus en `ruta`.
 pub fn codificar(muestras: &[f32], frecuencia: u32, ruta: &Path) -> Result<Nota, String> {
-    // TODO(i18n): con Fluent (§9).
     if muestras.len() < frecuencia as usize / 2 {
-        return Err("La nota es demasiado corta.".into());
+        return Err(t!("La nota es demasiado corta.").into());
     }
     if muestras.iter().all(|s| *s == 0.0) {
-        return Err("No llega sonido del micrófono. Revisa que Zumby (o el terminal) tenga permiso en \
-                    Ajustes del Sistema › Privacidad y seguridad › Micrófono."
-            .into());
+        return Err(t!("No llega sonido del micrófono. Revisa que Zumby (o el terminal) tenga permiso en Ajustes del Sistema › Privacidad y seguridad › Micrófono.")
+        .into());
     }
     let audio = a_48khz(muestras, frecuencia);
     let segundos = (audio.len() as f32 / FRECUENCIA as f32).round().max(1.0) as u32;
@@ -168,17 +166,17 @@ pub fn onda(audio: &[f32]) -> Vec<u8> {
 
 /// OGG Opus (RFC 7845): OpusHead, OpusTags y una trama de 20 ms por paquete.
 fn escribir_ogg(audio: &[f32], ruta: &Path) -> Result<(), String> {
-    let error = |e: opus::Error| format!("No se pudo codificar la nota: {e}");
+    let error = |e: opus::Error| t!("No se pudo codificar la nota: {e}");
     let mut codificador =
         opus::Encoder::new(FRECUENCIA, opus::Channels::Mono, opus::Application::Voip).map_err(error)?;
     codificador.set_bitrate(opus::Bitrate::Bits(32_000)).map_err(error)?;
     let previo = codificador.get_lookahead().map_err(error)?.max(0) as u16;
 
-    let fichero = File::create(ruta).map_err(|e| format!("No se pudo guardar la nota: {e}"))?;
+    let fichero = File::create(ruta).map_err(|e| t!("No se pudo guardar la nota: {e}"))?;
     let mut ogg = ogg::PacketWriter::new(BufWriter::new(fichero));
     let serie = 0x5a75_6d62; // "Zumb"
     let escribir = |ogg: &mut ogg::PacketWriter<'_, BufWriter<File>>, datos: Vec<u8>, fin, posicion| {
-        ogg.write_packet(datos, serie, fin, posicion).map_err(|e| format!("No se pudo guardar la nota: {e}"))
+        ogg.write_packet(datos, serie, fin, posicion).map_err(|e| t!("No se pudo guardar la nota: {e}"))
     };
 
     let mut cabecera = b"OpusHead".to_vec();

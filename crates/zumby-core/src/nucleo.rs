@@ -932,7 +932,6 @@ impl Nucleo {
                 Ok::<_, NucleoError>(())
             };
             if let Err(e) = hecho.await {
-                // TODO(i18n): con Fluent (§9).
                 (interno.avisar)(Aviso::Fallo { cuenta, chat, error: format!("No se pudo cambiar: {e}") });
             }
         });
@@ -1193,7 +1192,6 @@ impl Nucleo {
                 let valor = viva.cuenta.llamar(methods::OPEN_COMMENTS, json!(params)).await?;
                 let resumen: ChatSummary = serde_json::from_value(valor).map_err(ModuloError::from)?;
                 let hilo = resumen.id.clone();
-                // TODO(i18n): con Fluent (§9).
                 let title = format!("Comentarios · {}", resumen.title);
                 // Silenciado: no se avisa de lo que comentan otros.
                 let resumen = ChatSummary { title, not_joined: true, comments: true, muted: true, ..resumen };
@@ -1201,7 +1199,6 @@ impl Nucleo {
                 viva.al_dia.lock().unwrap_or_else(|e| e.into_inner()).remove(&hilo);
                 Ok::<_, NucleoError>(hilo)
             };
-            // TODO(i18n): con Fluent (§9).
             (interno.avisar)(match hecho.await {
                 Ok(hilo) => Aviso::ComentariosListos { cuenta, hilo },
                 Err(e) => Aviso::Fallo { cuenta, chat, error: format!("No se pudieron abrir los comentarios: {e}") },
@@ -1244,7 +1241,6 @@ impl Nucleo {
                 viva.almacen().guardar_chats(std::slice::from_ref(&resumen))?;
                 Ok::<_, NucleoError>(Some(resumen))
             };
-            // TODO(i18n): con Fluent (§9).
             let error = match hecho.await {
                 Ok(Some(resumen)) => {
                     (interno.avisar)(Aviso::Chats { cuenta: cuenta.clone() });
@@ -1461,7 +1457,6 @@ impl Nucleo {
                     (interno.avisar)(Aviso::Editado { cuenta: cuenta.clone(), evento });
                     (interno.avisar)(Aviso::Chats { cuenta });
                 }
-                // TODO(i18n): con Fluent (§9).
                 Err(e) => (interno.avisar)(Aviso::Fallo { cuenta, chat, error: format!("No se pudo editar: {e}") }),
             }
         });
@@ -1481,7 +1476,6 @@ impl Nucleo {
                 Ok::<_, NucleoError>(())
             };
             if let Err(e) = reaccionar.await {
-                // TODO(i18n): con Fluent (§9).
                 (interno.avisar)(Aviso::Fallo { cuenta, chat, error: format!("No se pudo reaccionar: {e}") });
             }
         });
@@ -1537,7 +1531,6 @@ impl Nucleo {
                 Ok::<_, NucleoError>(())
             };
             if let Err(e) = cerrar.await {
-                // TODO(i18n): con Fluent (§9).
                 (interno.avisar)(Aviso::Fallo { cuenta, chat, error: format!("No se pudo cerrar la encuesta: {e}") });
             }
         });
@@ -1595,7 +1588,6 @@ impl Nucleo {
                 Ok::<_, NucleoError>(())
             };
             if let Err(e) = votar.await {
-                // TODO(i18n): con Fluent (§9).
                 (interno.avisar)(Aviso::Fallo { cuenta, chat, error: format!("No se pudo votar: {e}") });
             }
         });
@@ -1710,7 +1702,6 @@ impl Nucleo {
                 guardar_y_avisar(&interno, &cuenta, mensaje, false)
             };
             if let Err(e) = enviar.await {
-                // TODO(i18n): con Fluent (§9).
                 (interno.avisar)(Aviso::Fallo { cuenta, chat, error: format!("No se pudo enviar: {e}") });
             }
         });

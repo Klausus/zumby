@@ -85,6 +85,7 @@ pub fn abrir_ventana(video: &Video, desde: f64) {
     let visor = crate::carpeta_binarios().join(if cfg!(windows) { "zumby-web.exe" } else { "zumby-web" });
     let resultado = if visor.exists() {
         let mut orden = Command::new(&visor);
+        orden.env(zumby_i18n::VARIABLE, zumby_i18n::actual().codigo());
         match video {
             Video::Fichero(ruta) => orden.arg("video").arg(ruta),
             Video::YouTube { id, .. } => orden.args(["youtube", id, "directa"]),
@@ -241,7 +242,7 @@ pub fn vlc() -> Option<PathBuf> {
 
 /// Opción 3: VLC, empezando en el segundo `desde`.
 pub fn abrir_vlc(video: &Video, desde: f64) -> Result<(), String> {
-    let vlc = vlc().ok_or("VLC no está instalado")?;
+    let vlc = vlc().ok_or(zumby_i18n::t!("VLC no está instalado"))?;
     // En macOS se lanza el ejecutable de dentro del .app: con `open -a` los argumentos
     // (como --start-time) se pierden si VLC ya estaba abierto.
     let ejecutable = if cfg!(target_os = "macos") { vlc.join("Contents/MacOS/VLC") } else { vlc };

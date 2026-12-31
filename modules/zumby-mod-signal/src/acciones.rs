@@ -53,7 +53,6 @@ impl Modulo {
 
     /// Un mensaje de los que se ven, con sus ediciones.
     async fn versiones(&self, hilo: &Thread, ts: u64) -> Result<Versiones, RpcError> {
-        // TODO(i18n): con Fluent (§9).
         let ya_no = || error("el mensaje ya no está");
         let yo = self.yo()?;
         let guardados: Vec<Content> = self.almacen()?.messages(hilo, ts..).await.map_err(error)?.flatten().collect();
@@ -143,7 +142,6 @@ impl Modulo {
     // ───────────────────────────── Editar y borrar ─────────────────────────────
 
     pub(super) async fn editar(&self, p: EditParams) -> Result<ChatMessage, RpcError> {
-        // TODO(i18n): con Fluent (§9).
         if !self.acciones(&p.chat_id, &p.message_id).await?.can_edit {
             return Err(error("este mensaje ya no se puede editar"));
         }
@@ -178,7 +176,6 @@ impl Modulo {
         marcas.dedup();
         if p.for_all {
             for ts in marcas {
-                // TODO(i18n): con Fluent (§9).
                 if !self.acciones(&p.chat_id, &convertir::id_mensaje(ts, 0)).await?.can_delete_for_all {
                     return Err(error("este mensaje ya no se puede borrar para todos"));
                 }
@@ -271,7 +268,6 @@ impl Modulo {
 
     /// Signal no dice de quién es lo reenviado: sale como un mensaje tuyo.
     pub(super) async fn reenviar(&self, p: ForwardParams) -> Result<Vec<ChatMessage>, RpcError> {
-        // TODO(i18n): con Fluent (§9).
         let de = self.hilo(&p.chat_id).await?;
         let a = self.hilo(&p.to_chat_id).await?;
         let yo = self.yo()?;
@@ -350,7 +346,6 @@ impl Modulo {
         let subido = Box::pin(cuenta.upload_attachment(spec, bytes.clone())).await.map_err(error_signal)?;
         let mut subido = subido.map_err(|e| {
             eprintln!("[mod-signal] no se pudo subir un fichero: {e}");
-            // TODO(i18n): con Fluent (§9).
             error("no se pudo subir el fichero")
         })?;
         // Si es una nota de voz, un GIF…

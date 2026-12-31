@@ -14,6 +14,7 @@ use slint::winit_030::{WinitWindowAccessor, winit::event::WindowEvent};
 use zumby_core::protocolo::OwnProfile;
 
 use crate::App;
+use zumby_i18n::t;
 
 /// Sin tocar nada este rato, ya no estás en línea.
 const INACTIVO: Duration = Duration::from_secs(60);
@@ -108,12 +109,11 @@ fn adoptar(anterior: Option<&str>, nuevo: &str, aqui: &str) -> bool {
 
 /// Cómo ha ido el cambio del mensaje personal en una cuenta.
 pub fn mensaje_cambiado(app: &std::rc::Rc<App>, cuenta: &str, error: Option<String>) {
-    // TODO(i18n): con Fluent (§9).
     let texto = match &error {
-        Some(e) => format!("No se ha cambiado: {e}"),
+        Some(e) => t!("No se ha cambiado: {e}"),
         None => match app.sobre_mi_antes.borrow_mut().remove(cuenta).filter(|a| !a.is_empty()) {
-            Some(antes) => format!("mensaje personal cambiado (antes: «{antes}»)"),
-            None => "mensaje personal cambiado".to_string(),
+            Some(antes) => t!("mensaje personal cambiado (antes: «{antes}»)"),
+            None => t!("mensaje personal cambiado").to_string(),
         },
     };
     app.contar(cuenta, &texto, Some(if error.is_some() { 30 } else { 10 }));

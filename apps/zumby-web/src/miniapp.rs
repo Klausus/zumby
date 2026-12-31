@@ -9,6 +9,7 @@
 //! - Los botones y los avisos que pide se dibujan en otra vista, la barra, que ella no puede tocar.
 
 use std::time::{Duration, Instant};
+use zumby_i18n::t;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -194,7 +195,6 @@ impl Puente {
         let id = v["req_id"].clone();
         let no_se_puede = || json!({ "req_id": id, "error": "UNSUPPORTED" });
         let avisar = |nombre, datos| vec![Efecto::Avisar(nombre, datos)];
-        // TODO(i18n): con Fluent (§9).
         match evento {
             "web_app_close" => vec![Efecto::Cerrar],
             "web_app_request_viewport" => vec![Efecto::Medidas],
@@ -225,9 +225,9 @@ impl Puente {
                     .take(3)
                     .map(|b| {
                         let nombre = match b["type"].as_str().unwrap_or_default() {
-                            "ok" => "Aceptar".into(),
-                            "close" => "Cerrar".into(),
-                            "cancel" => "Cancelar".into(),
+                            "ok" => t!("Aceptar").into(),
+                            "close" => t!("Cerrar").into(),
+                            "cancel" => t!("Cancelar").into(),
                             _ => texto(b, "text", 64),
                         };
                         let peligro = if b["type"] == "destructive" { "peligro" } else { "" };
@@ -266,8 +266,13 @@ impl Puente {
             "web_app_open_invoice" => {
                 let mut v = avisar("invoice_closed", json!({ "slug": v["slug"], "status": "cancelled" }));
                 if self.pregunta.is_none() {
-                    let cerrar = vec![(String::new(), "Cerrar".into(), String::new())];
-                    self.preguntar(Pregunta::Aviso, "Pagos", "Zumby no hace pagos. Hazlo desde el móvil.", cerrar);
+                    let cerrar = vec![(String::new(), t!("Cerrar").into(), String::new())];
+                    self.preguntar(
+                        Pregunta::Aviso,
+                        t!("Pagos"),
+                        t!("Zumby no hace pagos. Hazlo desde el móvil."),
+                        cerrar,
+                    );
                     v.push(Efecto::Barra);
                 }
                 v
@@ -329,10 +334,16 @@ impl Puente {
         if !self.confirmar_cierre || self.pregunta == Some(Pregunta::Cerrar) {
             return vec![Efecto::Cerrar];
         }
-        // TODO(i18n): con Fluent (§9).
-        let botones =
-            vec![("no".into(), "Seguir aquí".into(), String::new()), ("si".into(), "Cerrar".into(), "peligro".into())];
-        self.preguntar(Pregunta::Cerrar, "¿Cerrar la mini app?", "Puede que lo que has hecho no se guarde.", botones);
+        let botones = vec![
+            ("no".into(), t!("Seguir aquí").into(), String::new()),
+            ("si".into(), t!("Cerrar").into(), "peligro".into()),
+        ];
+        self.preguntar(
+            Pregunta::Cerrar,
+            t!("¿Cerrar la mini app?"),
+            t!("Puede que lo que has hecho no se guarde."),
+            botones,
+        );
         vec![Efecto::Barra]
     }
 

@@ -47,7 +47,7 @@ component Pestanas inherits Rectangle {
                 horizontal-stretch: 1;
                 background: p.clave == root.elegida ? Estilo.acento : p.disponible ? #ffffff : #f3f5f8;
                 Text {
-                    text: p.disponible ? p.nombre : p.nombre + " (pronto)";
+                    text: p.disponible ? p.nombre : @tr("{} (pronto)", p.nombre);
                     font-size: 12px;
                     font-weight: p.clave == root.elegida ? 600 : 400;
                     color: p.clave == root.elegida ? #ffffff : p.disponible ? Estilo.icono : Estilo.secundario-2;
@@ -66,7 +66,7 @@ component Pestanas inherits Rectangle {
 }
 
 export component VentanaVincular inherits Window {
-    title: "Zumby · Añadir cuenta";
+    title: "Zumby · " + @tr("Añadir cuenta");
     width: 440px;
     height: 600px;
     no-frame: true;
@@ -91,7 +91,7 @@ export component VentanaVincular inherits Window {
     in property <string> donde-codigo;
     in property <string> pista;
     // Línea de estado de abajo: "espera" (ámbar), "error" (rojo) u "ok" (verde).
-    in property <string> estado: "Preparando…";
+    in property <string> estado: @tr("Preparando…");
     in property <string> tipo-estado: "espera";
     callback elegir-servicio(string);
     callback nombre-editado(string);
@@ -111,7 +111,7 @@ export component VentanaVincular inherits Window {
         VerticalLayout {
             padding: 1px;
             BarraTitulo {
-                titulo: root.nueva ? "Añadir cuenta" : "Vincular de nuevo · " + root.nombre-servicio;
+                titulo: root.nueva ? @tr("Añadir cuenta") : @tr("Vincular de nuevo · {}", root.nombre-servicio);
                 minimizar: false;
                 arrastrar => {
                     root.arrastrar();
@@ -140,14 +140,14 @@ export component VentanaVincular inherits Window {
                 VerticalLayout {
                     spacing: 4px;
                     Text {
-                        text: "Nombre para esta cuenta";
+                        text: @tr("Nombre para esta cuenta");
                         font-size: 12px;
                         color: Estilo.secundario;
                     }
 
                     LineEdit {
                         text <=> root.nombre-cuenta;
-                        placeholder-text: "Por ejemplo: Personal o Trabajo";
+                        placeholder-text: @tr("Por ejemplo: Personal o Trabajo");
                         edited(texto) => {
                             root.nombre-editado(texto);
                         }
@@ -176,7 +176,7 @@ export component VentanaVincular inherits Window {
                                 image-rendering: pixelated;
                             }
                             if !root.hay-qr: Text {
-                                text: "Generando el código…";
+                                text: @tr("Generando el código…");
                                 color: Estilo.secundario-2;
                             }
                         }
@@ -193,7 +193,7 @@ export component VentanaVincular inherits Window {
                 if root.paso == "numero": VerticalLayout {
                     spacing: 10px;
                     Text {
-                        text: "Escribe el número de teléfono de tu cuenta de " + root.nombre-servicio + ", con el prefijo del país.";
+                        text: @tr("Escribe el número de teléfono de tu cuenta de {}, con el prefijo del país.", root.nombre-servicio);
                         color: Estilo.texto;
                         wrap: word-wrap;
                     }
@@ -209,7 +209,7 @@ export component VentanaVincular inherits Window {
                         }
 
                         BotonPrincipal {
-                            texto: "Siguiente";
+                            texto: @tr("Siguiente");
                             clicked => {
                                 root.enviar-numero(numero.text);
                             }
@@ -217,7 +217,7 @@ export component VentanaVincular inherits Window {
                     }
 
                     Text {
-                        text: root.nombre-servicio + " te mandará un código para comprobar que es tuyo.";
+                        text: @tr("{} te mandará un código para comprobar que es tuyo.", root.nombre-servicio);
                         font-size: 12px;
                         color: Estilo.secundario-2;
                         wrap: word-wrap;
@@ -228,7 +228,7 @@ export component VentanaVincular inherits Window {
                 if root.paso == "codigo": VerticalLayout {
                     spacing: 10px;
                     Text {
-                        text: "Escribe el código que te ha llegado " + root.donde-codigo + ".";
+                        text: @tr("Escribe el código que te ha llegado {}.", root.donde-codigo);
                         color: Estilo.texto;
                         wrap: word-wrap;
                     }
@@ -237,14 +237,14 @@ export component VentanaVincular inherits Window {
                         spacing: 8px;
                         codigo := LineEdit {
                             input-type: InputType.number;
-                            placeholder-text: "Código";
+                            placeholder-text: @tr("Código");
                             accepted(texto) => {
                                 root.enviar-codigo(texto);
                             }
                         }
 
                         BotonPrincipal {
-                            texto: "Siguiente";
+                            texto: @tr("Siguiente");
                             clicked => {
                                 root.enviar-codigo(codigo.text);
                             }
@@ -256,13 +256,13 @@ export component VentanaVincular inherits Window {
                 if root.paso == "contrasena": VerticalLayout {
                     spacing: 10px;
                     Text {
-                        text: "Esta cuenta tiene verificación en dos pasos. Escribe tu contraseña de " + root.nombre-servicio + ".";
+                        text: @tr("Esta cuenta tiene verificación en dos pasos. Escribe tu contraseña de {}.", root.nombre-servicio);
                         color: Estilo.texto;
                         wrap: word-wrap;
                     }
 
                     if root.pista != "": Text {
-                        text: "Pista: " + root.pista;
+                        text: @tr("Pista: {}", root.pista);
                         color: Estilo.secundario-2;
                         font-size: 12px;
                     }
@@ -271,14 +271,14 @@ export component VentanaVincular inherits Window {
                         spacing: 8px;
                         contrasena := LineEdit {
                             input-type: password;
-                            placeholder-text: "Contraseña";
+                            placeholder-text: @tr("Contraseña");
                             accepted(texto) => {
                                 root.enviar-contrasena(texto);
                             }
                         }
 
                         BotonPrincipal {
-                            texto: "Continuar";
+                            texto: @tr("Continuar");
                             clicked => {
                                 root.enviar-contrasena(contrasena.text);
                             }
@@ -309,21 +309,21 @@ export component VentanaVincular inherits Window {
                     }
 
                     if root.paso == "qr" && root.numero-disponible: Enlace {
-                        text: "Usar número";
+                        text: @tr("Usar número");
                         vertical-alignment: center;
                         pulsado => {
                             root.usar-numero();
                         }
                     }
                     if root.paso == "codigo": Enlace {
-                        text: "Cambiar número";
+                        text: @tr("Cambiar número");
                         vertical-alignment: center;
                         pulsado => {
                             root.paso = "numero";
                         }
                     }
                     if root.paso == "numero" || root.paso == "codigo": Enlace {
-                        text: "Usar el código QR";
+                        text: @tr("Usar el código QR");
                         vertical-alignment: center;
                         pulsado => {
                             root.usar-qr();
@@ -338,7 +338,7 @@ export component VentanaVincular inherits Window {
                 HorizontalLayout {
                     alignment: end;
                     BotonSecundario {
-                        texto: "Cancelar";
+                        texto: @tr("Cancelar");
                         clicked => {
                             root.cancelar();
                         }

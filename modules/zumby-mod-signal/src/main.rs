@@ -240,12 +240,11 @@ fn parametros<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, RpcErr
     serde_json::from_value(params).map_err(|e| RpcError::new(RpcError::INVALID_PARAMS, e.to_string()))
 }
 
-fn error(texto: impl std::fmt::Display) -> RpcError {
-    RpcError::new(1000, format!("Signal: {texto}"))
+fn error(e: impl std::fmt::Display) -> RpcError {
+    RpcError::new(1000, format!("Signal: {e}"))
 }
 
 fn error_signal(e: Fallo) -> RpcError {
-    // TODO(i18n): con Fluent (§9).
     let texto = format!("{e:?}");
     if texto.contains("ProofRequired") {
         return error("pide comprobar que no eres un robot; envía un mensaje desde el móvil y vuelve a probar");
@@ -426,7 +425,6 @@ async fn atender(m: &Rc<Modulo>, metodo: &str, params: Value) -> Result<Value, R
             Ok(Value::Null)
         }
         methods::STORY_VIEWERS => Ok(json!(m.espectadores(parametros(params)?).await?)),
-        // TODO(i18n): con Fluent (§9).
         methods::HIDE_STORIES => Err(error("los estados de alguien se ocultan desde el móvil")),
         methods::SET_CHAT_OPEN => Ok(Value::Null),
         methods::SET_MUTED => {
@@ -808,7 +806,6 @@ impl Modulo {
             return Ok(None);
         }
         let ultimo = self.mensajes(hilo, None, 1, Some(RECIENTES)).await?.pop();
-        // TODO(i18n): con Fluent (§9).
         let mut c = match hilo {
             Thread::Group(clave) => {
                 if almacen.is_group_left(*clave).await.map_err(error)? {
@@ -949,7 +946,6 @@ impl Modulo {
 
     /// Silencia un chat para siempre, o deja de silenciarlo, en todos tus dispositivos.
     async fn silenciar(&self, chat: &str, silenciado: bool) -> Result<(), RpcError> {
-        // TODO(i18n): con Fluent (§9).
         let hilo = self.hilo(chat).await?;
         // De uno en uno: cada cambio parte de lo que dejó el anterior.
         let _turno = self.silencios.lock().await;
@@ -1226,8 +1222,7 @@ impl Modulo {
         };
         if let Some(video) = convertir::llamada(c) {
             self.nombre(c.metadata.sender.raw_uuid(), None).await;
-            // TODO(i18n): con Fluent (§9).
-            let description = format!("{}; se contesta en el móvil", if video { "videollamada" } else { "llamada" });
+            let description = format!("{e}; se contesta en el móvil", e = if video { "videollamada" } else { "llamada" });
             return vec![base(c.metadata.sender, convertir::marca(c), MessageContent::Unsupported { description })];
         }
         let Some(e) = convertir::escrito(c, yo).filter(|e| e.edita.is_none()) else { return Vec::new() };
@@ -1347,7 +1342,6 @@ impl Modulo {
     async fn enviar_medio(&self, p: SendMediaParams) -> Result<ChatMessage, RpcError> {
         let hilo = self.hilo(&p.chat_id).await?;
         let yo = self.yo()?;
-        // TODO(i18n): con Fluent (§9).
         let origen = PathBuf::from(&p.path);
         if tokio::fs::metadata(&origen).await.map_err(error)?.len() > ficheros::MAX_FICHERO {
             return Err(error("no admite ficheros de más de 100 MB"));
@@ -1459,7 +1453,6 @@ impl Modulo {
     }
 
     async fn votar(&self, p: VoteParams) -> Result<(), RpcError> {
-        // TODO(i18n): con Fluent (§9).
         let _turno = self.voto.lock().await;
         let hilo = self.hilo(&p.chat_id).await?;
         let yo = self.yo()?;
@@ -1506,7 +1499,6 @@ impl Modulo {
             .as_ref()
             .and_then(|c| convertir::escrito(c, &yo))
             .is_some_and(|e| e.propio && e.datos.poll_create.is_some());
-        // TODO(i18n): con Fluent (§9).
         if !es_mia {
             return Err(error("no es una encuesta tuya"));
         }
@@ -1562,7 +1554,6 @@ impl Modulo {
 
     /// Baja un fichero (`chat/marca/parte`), si no está ya, y dice dónde ha quedado.
     async fn descargar(&self, id: &str) -> Result<PathBuf, RpcError> {
-        // TODO(i18n): con Fluent (§9).
         if let Some(id) = id.strip_prefix(historias::ORIGEN) {
             return self.bajar_estado(id).await;
         }

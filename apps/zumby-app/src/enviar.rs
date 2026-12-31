@@ -25,6 +25,7 @@ use crate::conversacion::Conversacion;
 use crate::grabar::{self, Grabacion};
 use crate::medios::{Decodificada, Peticion};
 use crate::{Adjunto, App};
+use zumby_i18n::t;
 
 /// Telegram no admite ficheros más grandes (4 GB con Premium).
 const MAXIMO_FICHERO: u64 = 2 * 1024 * 1024 * 1024;
@@ -66,8 +67,7 @@ pub struct Envio {
 impl Envio {
     /// «Adjuntar»: el selector de ficheros del sistema (se pueden elegir varios).
     pub fn elegir(&self, c: &Conversacion, app: &App) {
-        // TODO(i18n): con Fluent (§9).
-        let Some(rutas) = rfd::FileDialog::new().set_title("Adjuntar").pick_files() else { return };
+        let Some(rutas) = rfd::FileDialog::new().set_title(t!("Adjuntar")).pick_files() else { return };
         for ruta in rutas {
             self.anadir(c, app, &ruta);
         }
@@ -75,7 +75,6 @@ impl Envio {
 
     /// Prepara un fichero (elegido o soltado sobre la ventana).
     pub fn anadir(&self, c: &Conversacion, app: &App, ruta: &Path) {
-        // TODO(i18n): con Fluent (§9).
         if self.grabacion.borrow().is_some() {
             return;
         }
@@ -83,18 +82,18 @@ impl Envio {
         let tamano = match std::fs::metadata(ruta) {
             Ok(m) if m.is_file() => m.len(),
             Ok(_) => {
-                return self.avisar(c, format!("«{nombre}» es una carpeta: solo se pueden enviar ficheros."), true);
+                return self.avisar(c, t!("«{nombre}» es una carpeta: solo se pueden enviar ficheros."), true);
             }
-            Err(e) => return self.avisar(c, format!("No se puede leer «{nombre}»: {e}"), true),
+            Err(e) => return self.avisar(c, t!("No se puede leer «{nombre}»: {e}"), true),
         };
         if tamano == 0 {
-            return self.avisar(c, format!("«{nombre}» está vacío."), true);
+            return self.avisar(c, t!("«{nombre}» está vacío."), true);
         }
         if tamano > MAXIMO_FICHERO {
-            return self.avisar(c, format!("«{nombre}» es demasiado grande (el máximo son 2 GB)."), true);
+            return self.avisar(c, t!("«{nombre}» es demasiado grande (el máximo son 2 GB)."), true);
         }
         if self.adjuntos.borrow().len() >= MAXIMO_ADJUNTOS {
-            return self.avisar(c, format!("Como mucho {MAXIMO_ADJUNTOS} ficheros a la vez."), true);
+            return self.avisar(c, t!("Como mucho {MAXIMO_ADJUNTOS} ficheros a la vez."), true);
         }
         if self.adjuntos.borrow().iter().any(|a| a.ruta == ruta) {
             return;
@@ -250,16 +249,15 @@ impl Envio {
         let marca = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let ruta = carpeta.join(format!("nota-{marca}.ogg"));
         let (cuenta, chat) = (c.cuenta.clone(), c.chat.clone());
-        // TODO(i18n): con Fluent (§9).
-        self.avisar(c, "Preparando la nota de voz…".into(), false);
+        self.avisar(c, t!("Preparando la nota de voz…").into(), false);
         let hilo = std::thread::Builder::new().name("zumby-nota".into()).spawn(move || {
             let nota = std::fs::create_dir_all(&carpeta)
-                .map_err(|e| format!("No se pudo guardar la nota: {e}"))
+                .map_err(|e| t!("No se pudo guardar la nota: {e}"))
                 .and_then(|()| grabar::codificar(&muestras, frecuencia, &ruta));
             let _ = slint::invoke_from_event_loop(move || nota_lista(&cuenta, &chat, nota));
         });
         if let Err(e) = hilo {
-            self.avisar(c, format!("No se pudo preparar la nota: {e}"), true);
+            self.avisar(c, t!("No se pudo preparar la nota: {e}"), true);
         }
     }
 
@@ -275,8 +273,7 @@ impl Envio {
     pub fn terminado(&self, c: &Conversacion, error: Option<&str>) {
         self.en_marcha.set(self.en_marcha.get().saturating_sub(1));
         match error {
-            // TODO(i18n): con Fluent (§9).
-            Some(e) => self.avisar(c, format!("No se pudo enviar: {e}"), true),
+            Some(e) => self.avisar(c, t!("No se pudo enviar: {e}"), true),
             None if self.en_marcha.get() == 0 => self.limpiar_aviso(c),
             None => self.pintar_en_marcha(c, None),
         }
@@ -288,12 +285,11 @@ impl Envio {
     }
 
     fn pintar_en_marcha(&self, c: &Conversacion, nombre: Option<&str>) {
-        // TODO(i18n): con Fluent (§9).
         let texto = match (self.en_marcha.get(), nombre) {
             (0, _) => return,
-            (1, Some(n)) => format!("Enviando «{n}»…"),
-            (1, None) => "Enviando 1 fichero…".into(),
-            (n, _) => format!("Enviando {n} ficheros…"),
+            (1, Some(n)) => t!("Enviando «{n}»…"),
+            (1, None) => t!("Enviando 1 fichero…").into(),
+            (n, _) => t!("Enviando {n} ficheros…"),
         };
         self.borrar_aviso.stop();
         c.ventana.set_error_envio(false);
@@ -377,7 +373,7 @@ fn nota_lista(cuenta: &str, chat: &str, nota: Result<grabar::Nota, String>) {
             };
             app.nucleo.enviar_medio(cuenta, chat, saliente);
             if let Some(c) = c {
-                c.envio.empieza(&c, Some("nota de voz"));
+                c.envio.empieza(&c, Some(t!("nota de voz")));
             }
         }
         Err(e) => match c {
@@ -442,15 +438,13 @@ fn clasificar(ruta: &Path, tamano: u64) -> (MediaKind, Option<String>) {
 fn id_miniatura(ruta: &Path) -> String {
     format!("adjunto:{}", ruta.display())
 }
-
-/// TODO(i18n): con Fluent (§9).
 fn tipo_texto(tipo: MediaKind) -> &'static str {
     match tipo {
-        MediaKind::Photo => "foto",
-        MediaKind::Video => "vídeo",
-        MediaKind::Voice => "nota de voz",
-        MediaKind::Audio => "audio",
-        MediaKind::Document => "documento",
+        MediaKind::Photo => t!("foto"),
+        MediaKind::Video => t!("vídeo"),
+        MediaKind::Voice => t!("nota de voz"),
+        MediaKind::Audio => t!("audio"),
+        MediaKind::Document => t!("documento"),
         MediaKind::Animation => "GIF",
     }
 }

@@ -116,6 +116,7 @@ Si la prueba de la fase 0 (§13) sale mal con Slint y con iced, se vuelve a este
   - `zumby-core`: **librería** con el estado, el modelo, SQLite, el supervisor, i18n, zumbidos y emojis. **No depende de ninguna librería de interfaz.**
   - `zumby-app`: binario con la interfaz en Slint. Usa `zumby-core`.
   - `zumby-protocol`: crate compartido con los tipos de los mensajes RPC.
+  - `zumby-i18n` y `zumby-i18n-macro`: traducciones (§9).
   - `zumby-previas`: vistas previas de enlaces leyendo la web, para los módulos que las necesitan (§13, fase 5).
   - `zumby-web`: binario con el webview (`wry` + `tao`).
   - Un binario por módulo: `zumby-mod-whatsapp`, `zumby-mod-telegram`, `zumby-mod-signal`.
@@ -172,7 +173,7 @@ Si la prueba de la fase 0 (§13) sale mal con Slint y con iced, se vuelve a este
 | Grabar notas de voz | `cpal` + **`opus`** 0.4 (libopus, BSD-3, compilada estática desde su código con `opusic-sys`; sin dependencia del sistema) + `ogg` |
 | Corrector ortográfico | `spellbook` (compatible con Hunspell) + diccionarios de LibreOffice (revisar licencias) |
 | Grafemas y emojis | `unicode-segmentation` + datos de emojis de Unicode |
-| Traducciones | `fluent-rs` |
+| Traducciones | `zumby-i18n` (propio, catálogo `.po`; §9) |
 | Bandeja del sistema | la de Slint (feature `system-tray`) o `tray-icon` |
 | Renderizado | Slint: **software** (modo CPU, por defecto) o **femtovg/OpenGL** (modo GPU), a elección del usuario (§2) |
 | Notificaciones del sistema | `notify-rust` o la API nativa de cada sistema |
@@ -376,13 +377,18 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
 ## 9. Traducciones
 
 - **Nombre de la función:** se traduce según la tabla de §0; el nombre de la app (Zumby) no se traduce nunca.
-- **Herramienta:** Fluent con `fluent-rs`. Con la interfaz nativa todo se traduce en Rust; no hace falta una segunda librería para el frontend.
-- **Textos de ejemplo:**
-  ```
-  zumbido-recibido = { $nombre } te ha enviado un zumbido.
-  zumbido-enviado = Has enviado un zumbido.
-  zumbido-varios = { $nombre } te ha enviado { $n } zumbidos.
-  ```
+- **Idiomas (31/12/2026): español e inglés.** Ajustes › General › Idioma: el del sistema (por defecto; en inglés si no es español, catalán, gallego ni euskera), español o inglés. Se cambia en marcha (`App::cambiar_idioma`, que vuelve a abrir las conversaciones donde estaban).
+- **Herramienta: catálogo gettext (`.po`) propio, en lugar de Fluent.** El compilador de Slint traduce sus textos solo con ese formato; con Fluent harían falta dos sistemas. `crates/zumby-i18n`, sin dependencias salvo `sys-locale`.
+  - **El texto en español es la clave y se queda en el código:** `t!("Hola, {nombre}")` en Rust y `@tr("Hola")` en los `.slint`; `marca!` para los que van en constantes. `t!` no admite formatos como `{:.1}`.
+  - **Un fichero por idioma:** `crates/zumby-i18n/idiomas/en/LC_MESSAGES/zumby-app.po`, para los dos. Una línea por texto. Lo que no esté sale en español.
+  - **Singular y plural, con dos textos** («1 mensaje», «{n} mensajes»).
+  - **El núcleo y los módulos escriben siempre en español** y se traduce al mostrarlo (`traducir`): exacto o por plantillas («No se pudo enviar: {e}», donde `{e}` se traduce también). En el catálogo, `msgctxt "modulo"`, o `"previa"` si puede ser el último mensaje de un chat: ahí solo va lo que nadie escribiría (`traducir_previa`), porque el resto es lo que ha escrito la gente. Tienen que mandar la frase entera, no por piezas.
+  - **No comparar nunca con un texto visible** en el código: cambia con el idioma.
+  - **Al añadir o cambiar un texto:** `ZUMBY_FALTAN=fichero cargo test -p zumby-i18n --test catalogo` escribe las entradas que faltan. El test falla si falta, sobra o no cuadran los huecos.
+  - También cambian los nombres de los emojis (`emojis-en.tsv`), el corrector (en_US) y `zumby-web` (`ZUMBY_IDIOMA`).
+  - Sin traducir: los errores que llegan en inglés del sistema, de Telegram o de Signal.
+- **Palabras elegidas en inglés:** Zumbido, *Nudge*; Estados, *Stories* (*status* es la presencia); Salas, *Rooms (large groups)*.
+- Pruebas: `--idioma es|en` (no se guarda) y `--accion idioma:en` (el cambio en marcha).
 - **Dónde se usan:** en el historial y en las notificaciones del sistema se muestra la línea traducida, no el emoji.
 
 ## 10. Paquetes de emojis y emoticonos

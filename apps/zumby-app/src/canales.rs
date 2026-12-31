@@ -11,6 +11,7 @@ use zumby_core::protocolo::{ChatInfo, ChatKind, ChatSummary};
 
 use crate::conversacion::Conversacion;
 use crate::{App, VentanaConversacion};
+use zumby_i18n::t;
 
 /// Las publicaciones que se van viendo se mandan juntas, pasado este rato.
 const RETARDO_VISTAS: Duration = Duration::from_millis(400);
@@ -70,8 +71,7 @@ impl Conversacion {
     fn compartir_canal(&self) {
         let Some(enlace) = self.canal.enlace.borrow().clone() else { return };
         self.ventana.invoke_copiar_texto(enlace.as_str().into());
-        // TODO(i18n): con Fluent (§9).
-        self.envio.avisar_un_rato(self, format!("Enlace del canal copiado: {enlace}"), Duration::from_secs(6));
+        self.envio.avisar_un_rato(self, t!("Enlace del canal copiado: {enlace}"), Duration::from_secs(6));
     }
 
     /// Deja la ventana sin nada de otro canal (en el modo lite se reutiliza).
@@ -80,8 +80,7 @@ impl Conversacion {
         v.set_canal(canal);
         v.set_comentarios(chat.comments);
         if chat.comments {
-            // TODO(i18n): con Fluent (§9).
-            v.set_subtitulo("Los puede leer cualquiera que vea el canal".into());
+            v.set_subtitulo(t!("Los puede leer cualquiera que vea el canal").into());
         }
         v.set_canal_con_enlace(false);
         v.set_es_tuyo(false);
@@ -122,13 +121,12 @@ impl Conversacion {
 
 /// «Canal · 48,2 mil seguidores · La actualidad de la tecnología».
 fn subtitulo(seguidores: Option<u32>, descripcion: Option<&str>) -> String {
-    // TODO(i18n): con Fluent (§9).
-    let mut partes = vec!["Canal".to_string()];
+    let mut partes = vec![t!("Canal").to_string()];
     match seguidores {
-        Some(1) => partes.push("1 seguidor".into()),
+        Some(1) => partes.push(t!("1 seguidor").into()),
         // «1,2 M de seguidores».
-        Some(n) if n >= 1_000_000 => partes.push(format!("{} de seguidores", compacto(n))),
-        Some(n) => partes.push(format!("{} seguidores", compacto(n))),
+        Some(n) if n >= 1_000_000 => partes.push(t!("{} de seguidores", compacto(n))),
+        Some(n) => partes.push(t!("{} seguidores", compacto(n))),
         None => {}
     }
     if let Some(d) = descripcion {
@@ -139,26 +137,30 @@ fn subtitulo(seguidores: Option<u32>, descripcion: Option<&str>) -> String {
 
 /// El botón de los comentarios; vacío si no se puede comentar.
 pub fn comentarios(cuantos: Option<u32>) -> String {
-    // TODO(i18n): con Fluent (§9).
     match cuantos {
         None => String::new(),
-        Some(0) => "Comentar".into(),
-        Some(1) => "1 comentario".into(),
-        Some(n) if n >= 1_000_000 => format!("{} de comentarios", compacto(n)),
-        Some(n) => format!("{} comentarios", compacto(n)),
+        Some(0) => t!("Comentar").into(),
+        Some(1) => t!("1 comentario").into(),
+        Some(n) if n >= 1_000_000 => t!("{} de comentarios", compacto(n)),
+        Some(n) => t!("{} comentarios", compacto(n)),
     }
 }
 
 /// Un número en poco sitio: 8312, «48,2 mil», «1,2 M». Recortado, no redondeado: no dice más de lo
 /// que hay.
 pub fn compacto(n: u32) -> String {
-    let (divisor, unidad) = match n {
+    let (divisor, millones) = match n {
         0..10_000 => return n.to_string(),
-        10_000..1_000_000 => (1_000, "mil"),
-        _ => (1_000_000, "M"),
+        10_000..1_000_000 => (1_000, false),
+        _ => (1_000_000, true),
     };
     let (entero, decima) = (n / divisor, n % divisor / (divisor / 10));
-    if decima == 0 || entero >= 100 { format!("{entero} {unidad}") } else { format!("{entero},{decima} {unidad}") }
+    let n = if decima == 0 || entero >= 100 {
+        entero.to_string()
+    } else {
+        format!("{entero}{}{decima}", zumby_i18n::coma())
+    };
+    if millones { t!("{n} M") } else { t!("{n} mil") }
 }
 
 #[cfg(test)]

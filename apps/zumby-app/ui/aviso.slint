@@ -20,7 +20,7 @@ export component VentanaAviso inherits Window {
     callback abrir();
     callback cerrar();
 
-    title: "Zumby · aviso";
+    title: "Zumby · " + @tr("aviso");
     no-frame: true;
     always-on-top: true;
     background: transparent;
@@ -179,7 +179,7 @@ export component VentanaAviso inherits Window {
                     }
 
                     Text {
-                        text: "Abrir conversación";
+                        text: @tr("Abrir conversación");
                         color: zona.has-hover ? #123f7d : #1f5fb8;
                         font-size: 11px;
                         font-weight: 600;

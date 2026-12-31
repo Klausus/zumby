@@ -16,6 +16,7 @@ use write_fonts::read::{FileRef, FontRef, TableProvider};
 use write_fonts::types::Tag;
 
 use crate::fuente_emojis::{self, LADO};
+use zumby_i18n::t;
 
 const MAX_ENTRADAS: usize = 60_000;
 const MAX_IMAGEN: u64 = 2 << 20;
@@ -79,8 +80,7 @@ struct EmoticonoManifiesto {
 /// Lee `origen`. `libre` es el primer número de emoticono sin usar y `avance` recibe cuántas
 /// imágenes van y cuántas son.
 pub fn leer(origen: &Path, libre: u32, avance: &(dyn Fn(usize, usize) + Sync)) -> Result<Importado, String> {
-    // TODO(i18n): con Fluent (§9).
-    let base = origen.file_stem().map_or("Paquete".into(), |s| s.to_string_lossy().into_owned());
+    let base = origen.file_stem().map_or(t!("Paquete").into(), |s| s.to_string_lossy().into_owned());
     let extension = origen.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if matches!(extension.as_str(), "ttf" | "otf" | "ttc") {
         return fuente(origen, base);
@@ -95,19 +95,19 @@ pub fn leer(origen: &Path, libre: u32, avance: &(dyn Fn(usize, usize) + Sync)) -
         None => (base, String::new(), por_nombres(&mut ficheros), Vec::new()),
     };
     if imagenes.is_empty() {
-        return Err("No hay emojis en ese paquete: las imágenes deben llamarse como su código (1f600.png) o llevar un manifest.json.".into());
+        return Err(t!("No hay emojis en ese paquete: las imágenes deben llamarse como su código (1f600.png) o llevar un manifest.json.").into());
     }
     let mut pngs = convertir(&mut ficheros, &imagenes, avance)?;
     let emoticonos: Vec<Emoticono> =
         emoticonos.into_iter().filter(|e| pngs.contains_key(&secuencia_de(e.numero))).collect();
     let emojis = pngs.keys().filter(|s| !(s.len() > 1 && s[0] == BASE)).count();
     if pngs.is_empty() {
-        return Err("No se pudo leer ninguna imagen del paquete.".into());
+        return Err(t!("No se pudo leer ninguna imagen del paquete.").into());
     }
     if !emoticonos.is_empty()
         && let std::collections::btree_map::Entry::Vacant(e) = pngs.entry(vec![BASE])
     {
-        e.insert(a_png(CUADRADO).ok_or("No se pudo dibujar el paquete.")?);
+        e.insert(a_png(CUADRADO).ok_or(t!("No se pudo dibujar el paquete."))?);
     }
     let fuente = fuente_emojis::crear(&completas(pngs), &nombre)?;
     Ok(Importado { nombre, autor, fuente, emojis, emoticonos })
@@ -133,7 +133,7 @@ fn completas(mut pngs: BTreeMap<Vec<char>, Vec<u8>>) -> BTreeMap<Vec<char>, Vec<
 fn fuente(origen: &Path, nombre: String) -> Result<Importado, String> {
     let bytes = leer_fichero(origen, MAX_FUENTE)?;
     let emojis = {
-        let no_vale = |_| "Ese fichero no es una fuente válida.".to_string();
+        let no_vale = |_| t!("Ese fichero no es una fuente válida.").to_string();
         let f: FontRef = match FileRef::new(&bytes).map_err(no_vale)? {
             FileRef::Font(f) => f,
             FileRef::Collection(c) => c.get(0).map_err(no_vale)?,
@@ -142,9 +142,9 @@ fn fuente(origen: &Path, nombre: String) -> Result<Importado, String> {
         let capas = f.colr().is_ok_and(|c| c.num_base_glyph_records() > 0);
         if !(tiene(b"sbix") || (tiene(b"CBDT") && tiene(b"CBLC")) || capas) {
             return Err(if tiene(b"COLR") || tiene(b"SVG ") {
-                "Esa fuente usa un formato de emojis (COLRv1 o SVG) que Zumby no sabe dibujar. Busca la versión CBDT o sbix."
+                t!("Esa fuente usa un formato de emojis (COLRv1 o SVG) que Zumby no sabe dibujar. Busca la versión CBDT o sbix.")
             } else {
-                "Esa fuente no tiene emojis en color."
+                t!("Esa fuente no tiene emojis en color.")
             }
             .into());
         }
@@ -154,22 +154,22 @@ fn fuente(origen: &Path, nombre: String) -> Result<Importado, String> {
             let mut imagenes = sbix.strikes().iter().flatten().filter_map(|s| s.glyph_data(g).ok().flatten());
             if !imagenes.any(|i| i.graphic_type() == Tag::new(b"png ")) {
                 return Err(
-                    "Las imágenes de esa fuente están en un formato que Zumby no sabe leer (no son PNG).".into()
+                    t!("Las imágenes de esa fuente están en un formato que Zumby no sabe leer (no son PNG).").into()
                 );
             }
         }
         crate::emojis::sencillos().filter(|c| cmap.map_codepoint(*c).is_some_and(|g| g.to_u32() != 0)).count()
     };
     if emojis == 0 {
-        return Err("Esa fuente no tiene emojis en color.".into());
+        return Err(t!("Esa fuente no tiene emojis en color.").into());
     }
     Ok(Importado { nombre, autor: String::new(), fuente: bytes, emojis, emoticonos: Vec::new() })
 }
 
 fn leer_fichero(ruta: &Path, maximo: u64) -> Result<Vec<u8>, String> {
-    let error = |e: std::io::Error| format!("No se puede leer el fichero: {e}");
+    let error = |e: std::io::Error| t!("No se puede leer el fichero: {e}");
     if std::fs::metadata(ruta).map_err(error)?.len() > maximo {
-        return Err("El fichero es demasiado grande.".into());
+        return Err(t!("El fichero es demasiado grande.").into());
     }
     std::fs::read(ruta).map_err(error)
 }
@@ -183,10 +183,10 @@ enum Ficheros {
 
 impl Ficheros {
     fn zip(origen: &Path) -> Result<Self, String> {
-        let f = std::fs::File::open(origen).map_err(|e| format!("No se puede leer el fichero: {e}"))?;
-        let zip = zip::ZipArchive::new(f).map_err(|_| "Ese fichero no es un zip válido.".to_string())?;
+        let f = std::fs::File::open(origen).map_err(|e| t!("No se puede leer el fichero: {e}"))?;
+        let zip = zip::ZipArchive::new(f).map_err(|_| t!("Ese fichero no es un zip válido.").to_string())?;
         if zip.len() > MAX_ENTRADAS {
-            return Err("El zip tiene demasiados ficheros.".into());
+            return Err(t!("El zip tiene demasiados ficheros.").into());
         }
         let rutas = (0..zip.len())
             .map(|i| zip.name_for_index(i).and_then(Result::ok).map(|n| n.into_owned()).unwrap_or_default())
@@ -198,7 +198,7 @@ impl Ficheros {
         let mut rutas = Vec::new();
         let mut pendientes = vec![raiz.to_path_buf()];
         while let Some(c) = pendientes.pop() {
-            for e in std::fs::read_dir(&c).map_err(|e| format!("No se puede leer la carpeta: {e}"))?.flatten() {
+            for e in std::fs::read_dir(&c).map_err(|e| t!("No se puede leer la carpeta: {e}"))?.flatten() {
                 // Sin seguir enlaces.
                 match e.file_type() {
                     Ok(t) if t.is_dir() => pendientes.push(e.path()),
@@ -210,7 +210,7 @@ impl Ficheros {
                     _ => {}
                 }
                 if rutas.len() > MAX_ENTRADAS {
-                    return Err("La carpeta tiene demasiados ficheros.".into());
+                    return Err(t!("La carpeta tiene demasiados ficheros.").into());
                 }
             }
         }
@@ -397,7 +397,7 @@ fn convertir(
         let datos: Vec<(&Vec<char>, Option<Vec<u8>>)> = tanda.iter().map(|(s, i)| (*s, f.leer(*i))).collect();
         leidos += datos.iter().filter_map(|(_, d)| d.as_ref()).map(|d| d.len() as u64).sum::<u64>();
         if leidos > MAX_TOTAL {
-            return Err("El paquete ocupa demasiado.".into());
+            return Err(t!("El paquete ocupa demasiado.").into());
         }
         let trozo = datos.len().div_ceil(hilos);
         let parte: Vec<(Vec<char>, Vec<u8>)> = std::thread::scope(|h| {

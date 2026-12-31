@@ -1,0 +1,9 @@
+[package]
+name = "zumby-i18n-macro"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "La macro t! de zumby-i18n"
+
+[lib]
+proc-macro = true

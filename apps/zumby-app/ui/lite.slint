@@ -183,7 +183,7 @@ export component PanelLite inherits Rectangle {
             padding-bottom: 10px;
             LineEdit {
                 text <=> root.busqueda;
-                placeholder-text: "Buscar en todas las cuentas...";
+                placeholder-text: @tr("Buscar en todas las cuentas...");
                 edited(texto) => {
                     root.buscar(texto);
                 }
@@ -323,14 +323,14 @@ export component PanelLite inherits Rectangle {
                 ContextMenuArea {
                     Menu {
                         MenuItem {
-                            title: "Abrir conversación";
+                            title: @tr("Abrir conversación");
                             activated => {
                                 root.elegir(c.cuenta, c.id);
                             }
                         }
 
                         MenuItem {
-                            title: c.silenciado ? "Quitar el silencio" : "Silenciar";
+                            title: c.silenciado ? @tr("Quitar el silencio") : @tr("Silenciar");
                             activated => {
                                 root.silenciar(c.cuenta, c.id, !c.silenciado);
                             }

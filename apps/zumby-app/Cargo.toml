@@ -34,6 +34,7 @@ write-fonts = { version = "0.50.0", features = ["read"] }
 wry = "0.58.2"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 zumby-core = { version = "0.0.1", path = "../../crates/zumby-core" }
+zumby-i18n = { path = "../../crates/zumby-i18n" }
 zumby-web = { path = "../zumby-web" }
 
 [target.'cfg(target_os = "linux")'.dependencies]

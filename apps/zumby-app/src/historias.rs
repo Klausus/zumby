@@ -21,6 +21,7 @@ use zumby_core::protocolo::{ChatStories, FormattedText, Story, StoryContent, Sto
 use crate::publicar::Publicar;
 use crate::video::{Integrado, Video};
 use crate::{App, FilaEspectador, FilaEstado, ReaccionEstado, VentanaEstados, conversacion, cuentas, lista, visor};
+use zumby_i18n::t;
 
 /// Lo que se ve una foto o un texto.
 const SEGUNDOS: f32 = 6.0;
@@ -105,6 +106,11 @@ fn ultima(h: &ChatStories) -> i64 {
     h.stories.last().map_or(0, |s| s.date)
 }
 
+/// Cierra la ventana, si está abierta.
+pub fn cerrar() {
+    con(|_, v| v.ventana.invoke_cerrar());
+}
+
 /// Por secciones y, dentro de cada una, primero lo último publicado.
 fn ordenar(todas: &mut [(String, ChatStories)]) {
     todas.sort_by_key(|(_, h)| (seccion(h), std::cmp::Reverse(ultima(h))));
@@ -112,11 +118,10 @@ fn ordenar(todas: &mut [(String, ChatStories)]) {
 
 /// «hace 20 min», «hace 3 h», «ayer».
 fn hace(fecha: i64, ahora: i64) -> String {
-    // TODO(i18n): con Fluent (§9).
     match (ahora - fecha).max(0) {
-        s if s < 60 => "ahora mismo".into(),
-        s if s < 3600 => format!("hace {} min", s / 60),
-        s if s < 86_400 => format!("hace {} h", s / 3600),
+        s if s < 60 => t!("ahora mismo").into(),
+        s if s < 3600 => t!("hace {} min", s / 60),
+        s if s < 86_400 => t!("hace {} h", s / 3600),
         _ => conversacion::hora_corta(fecha),
     }
 }
@@ -152,7 +157,6 @@ fn cabecera(titulo: &str, detalle: String, plegable: bool, plegada: bool) -> Fil
 }
 
 fn filas(todas: &[(String, ChatStories)], activa: Option<(&str, &str)>, ocultos: bool, ahora: i64) -> Vec<FilaEstado> {
-    // TODO(i18n): con Fluent (§9).
     let mut filas = Vec::new();
     let mut anterior = Seccion::Propios;
     for (cuenta, h) in todas {
@@ -160,12 +164,12 @@ fn filas(todas: &[(String, ChatStories)], activa: Option<(&str, &str)>, ocultos:
         if de != anterior {
             anterior = de;
             filas.push(match de {
-                Seccion::Recientes => cabecera("Recientes", String::new(), false, false),
+                Seccion::Recientes => cabecera(t!("Recientes"), String::new(), false, false),
                 Seccion::Ocultos => {
                     let n = todas.iter().filter(|(_, h)| seccion(h) == de).count();
-                    cabecera("Ocultos", format!("({n})"), true, !ocultos)
+                    cabecera(t!("Ocultos"), format!("({n})"), true, !ocultos)
                 }
-                _ => cabecera("Vistos", String::new(), false, false),
+                _ => cabecera(t!("Vistos"), String::new(), false, false),
             });
         }
         if de == Seccion::Ocultos && !ocultos {
@@ -177,12 +181,12 @@ fn filas(todas: &[(String, ChatStories)], activa: Option<(&str, &str)>, ocultos:
         let (etiqueta, color_etiqueta) = cuentas::etiqueta(cuenta);
         let mut detalle = hace(ultima(h), ahora);
         if h.stories.len() > 1 {
-            detalle = format!("{detalle} · {} estados", h.stories.len());
+            detalle = t!("{detalle} · {} estados", h.stories.len());
         }
         filas.push(FilaEstado {
             cuenta: cuenta.as_str().into(),
             id: h.chat_id.as_str().into(),
-            titulo: if h.is_self { "Mi estado".into() } else { crate::texto::una_linea(&h.title).into() },
+            titulo: if h.is_self { t!("Mi estado").into() } else { crate::texto::titulo(&h.title).into() },
             detalle: detalle.into(),
             iniciales: conversacion::iniciales(&h.title).into(),
             fondo,
@@ -258,11 +262,10 @@ pub fn pintar(app: &App) {
         filtro.as_ref().is_none_or(|f| f == c)
             && (busqueda.is_empty() || lista::normalizar(&h.title).contains(&busqueda))
     });
-    // TODO(i18n): con Fluent (§9).
     let vacio = if habia && !busqueda.is_empty() {
-        "No hay estados de nadie que se llame así."
+        t!("No hay estados de nadie que se llame así.")
     } else {
-        "No hay estados recientes."
+        t!("No hay estados recientes.")
     };
     app.principal.set_estados(ModelRc::new(VecModel::from(con_fotos(app, filas(&todas, None, ocultos, ahora)))));
     app.principal.set_estados_vacio(vacio.into());
@@ -326,8 +329,7 @@ pub fn publicada(app: &Rc<App>, error: Option<String>) {
     let Some(v) = visor else { return app.historias.publicar.soltar() };
     let bien = app.historias.publicar.terminado(&v.ventana, error);
     if bien && v.ventana.get_tipo() == 5 {
-        // TODO(i18n): con Fluent (§9).
-        v.avisar_en_grande("Estado publicado. Lo tienes en «Mi estado».");
+        v.avisar_en_grande(t!("Estado publicado. Lo tienes en «Mi estado»."));
     } else if !bien && v.ventana.get_tipo() != 5 {
         v.dejar(app);
         v.ventana.set_tipo(5);
@@ -344,12 +346,12 @@ pub fn espectadores(cuenta: &str, historia: &StoryRef, primera: bool, resultado:
         if primera {
             v.espectadores.set_vec(Vec::new());
         }
-        // TODO(i18n): con Fluent (§9).
         match resultado {
             Ok(p) => {
                 let ahora = crate::ahora();
                 v.espectadores.extend(p.viewers.iter().map(|q| {
-                    let nombre = if q.name.is_empty() { "Alguien".into() } else { crate::texto::una_linea(&q.name) };
+                    let nombre =
+                        if q.name.is_empty() { t!("Alguien").into() } else { crate::texto::una_linea(&q.name) };
                     let (fondo, tinta) = conversacion::colores_avatar(&nombre);
                     FilaEspectador {
                         detalle: hace(q.date, ahora).into(),
@@ -360,12 +362,12 @@ pub fn espectadores(cuenta: &str, historia: &StoryRef, primera: bool, resultado:
                         tinta,
                     }
                 }));
-                v.ventana.set_espectadores_aviso("Todavía no lo ha visto nadie.".into());
+                v.ventana.set_espectadores_aviso(t!("Todavía no lo ha visto nadie.").into());
                 v.ventana.set_mas_espectadores(!p.next_offset.is_empty());
                 *v.mas_espectadores.borrow_mut() = p.next_offset;
             }
             Err(e) => {
-                v.ventana.set_espectadores_aviso(format!("No se puede saber: {e}").into());
+                v.ventana.set_espectadores_aviso(t!("No se puede saber: {e}").into());
                 v.ventana.set_mas_espectadores(false);
             }
         }
@@ -400,7 +402,7 @@ pub fn recibida(app: &Rc<App>, cuenta: &str, historia: &StoryRef, resultado: Res
             }
             Err(e) if es_la_actual => {
                 eprintln!("[zumby] {cuenta}: no se pudo pedir un estado: {e}");
-                v.avisar_en_grande("No se puede ver: quizá ya ha caducado.");
+                v.avisar_en_grande(t!("No se puede ver: quizá ya ha caducado."));
             }
             Err(_) => {}
         }
@@ -426,7 +428,7 @@ pub fn descargado(app: &Rc<App>, cuenta: &str, fichero: &str, ruta: &Result<Path
         }
         match ruta {
             Ok(_) => v.mostrar(app),
-            Err(_) => v.avisar_en_grande("No se pudo descargar."),
+            Err(_) => v.avisar_en_grande(t!("No se pudo descargar.")),
         }
     });
 }
@@ -435,9 +437,8 @@ pub fn descargado(app: &Rc<App>, cuenta: &str, fichero: &str, ruta: &Result<Path
 pub fn hecho(cuenta: &str, historia: &StoryRef, resultado: Result<HechoHistoria, String>) {
     con(|app, v| {
         let es_la_actual = v.actual.borrow().as_ref().is_some_and(|a| a.cuenta == cuenta && a.historia() == *historia);
-        // TODO(i18n): con Fluent (§9).
         match resultado {
-            Ok(HechoHistoria::Respondida) => v.avisar("Respuesta enviada"),
+            Ok(HechoHistoria::Respondida) => v.avisar(t!("Respuesta enviada")),
             Ok(HechoHistoria::Reaccion(emoji)) if es_la_actual => {
                 if let Some(h) = v.pedidas.borrow_mut().get_mut(&historia.story_id) {
                     h.chosen_reaction = emoji;
@@ -448,7 +449,7 @@ pub fn hecho(cuenta: &str, historia: &StoryRef, resultado: Result<HechoHistoria,
             Ok(HechoHistoria::Eliminada) => {
                 if es_la_actual {
                     v.dejar(app);
-                    v.avisar_en_grande("Estado eliminado.");
+                    v.avisar_en_grande(t!("Estado eliminado."));
                     pintar(app);
                 }
             }
@@ -456,13 +457,13 @@ pub fn hecho(cuenta: &str, historia: &StoryRef, resultado: Result<HechoHistoria,
                 if es_la_actual {
                     v.ventana.set_oculto(si);
                     v.avisar(if si {
-                        "Ahora está en «Ocultos», también en el móvil"
+                        t!("Ahora está en «Ocultos», también en el móvil")
                     } else {
-                        "Vuelve a salir con los demás"
+                        t!("Vuelve a salir con los demás")
                     });
                 }
             }
-            Err(e) => v.avisar(&format!("No se ha podido: {e}")),
+            Err(e) => v.avisar(&t!("No se ha podido: {e}")),
         }
     });
 }
@@ -599,13 +600,13 @@ impl Visor {
         let indice = de.stories.iter().position(|s| !s.seen).unwrap_or(0);
         let w = &self.ventana;
         let (fondo, tinta) = conversacion::colores_avatar(&de.title);
-        let nombre = crate::texto::una_linea(&de.title);
+        let nombre = crate::texto::titulo(&de.title);
         w.set_iniciales(conversacion::iniciales(&de.title).into());
         w.set_foto_perfil(foto_de(app, cuenta, &de.chat_id, de.is_self));
         w.set_fondo(fondo);
         w.set_tinta(tinta);
         w.set_nombre_corto(nombre.split(' ').next().unwrap_or_default().into());
-        w.set_titulo(if de.is_self { "Mi estado".into() } else { nombre.into() });
+        w.set_titulo(if de.is_self { t!("Mi estado").into() } else { nombre.into() });
         w.set_total(de.stories.len() as i32);
         w.set_propio(de.is_self);
         w.set_oculto(de.hidden);
@@ -698,10 +699,10 @@ impl Visor {
         w.set_pie(SharedString::new());
         w.set_puede_responder(false);
         w.set_reacciones(ModelRc::default());
-        w.set_visualizaciones("Visualizaciones".into());
+        w.set_visualizaciones(t!("Visualizaciones").into());
         w.set_puede_ver_quien(false);
         w.set_detalle(format!("{} · {}", hace(fecha, crate::ahora()), cuentas::nombre(&cuenta)).into());
-        self.avisar_en_grande("Cargando…");
+        self.avisar_en_grande(t!("Cargando…"));
         if self.pedidas.borrow().contains_key(&historia.story_id) {
             self.mostrar(app);
         } else {
@@ -739,12 +740,11 @@ impl Visor {
         w.set_pie(crate::texto::para_mostrar(&h.caption.text).into());
         w.set_puede_responder(h.can_reply);
         self.pintar_reacciones(&h);
-        // TODO(i18n): con Fluent (§9).
         w.set_visualizaciones(match h.views {
             // El servicio no lo dice (en Signal, con las confirmaciones desactivadas).
-            None if !h.can_see_viewers => "Visualizaciones: no se sabe".into(),
-            Some(1) => "1 visualización".into(),
-            n => format!("{} visualizaciones", n.unwrap_or(0)).into(),
+            None if !h.can_see_viewers => t!("Visualizaciones: no se sabe").into(),
+            Some(1) => t!("1 visualización").into(),
+            n => t!("{} visualizaciones", n.unwrap_or(0)).into(),
         });
         w.set_puede_ver_quien(h.can_see_viewers);
         match &h.content {
@@ -759,7 +759,7 @@ impl Visor {
                 // No se contesta a algo que no se ha visto.
                 w.set_puede_responder(false);
                 w.set_reacciones(ModelRc::default());
-                self.avisar_en_grande("Zumby todavía no sabe enseñar este estado. Ábrelo en el móvil.");
+                self.avisar_en_grande(t!("Zumby todavía no sabe enseñar este estado. Ábrelo en el móvil."));
             }
             StoryContent::Photo { file } => match &file.path {
                 Some(ruta) => decodificar(ruta.into(), self.turno.get()),
@@ -893,7 +893,7 @@ impl Visor {
         self.ventana.set_viendo_quien(si);
         self.ventana.set_mas_espectadores(false);
         if si {
-            self.ventana.set_espectadores_aviso("Cargando…".into());
+            self.ventana.set_espectadores_aviso(t!("Cargando…").into());
             self.pedir_espectadores(app);
         }
         self.aplicar_pausa();
@@ -963,7 +963,7 @@ impl Visor {
         app.nucleo.responder_historia(&a.cuenta, a.historia(), FormattedText::plain(texto));
         self.ventana.invoke_vaciar_respuesta();
         self.ventana.invoke_enfocar();
-        self.avisar("Enviando…");
+        self.avisar(t!("Enviando…"));
     }
 }
 
@@ -990,7 +990,7 @@ fn foto_lista(app: &Rc<App>, v: &Visor, turno: u64, foto: Result<SharedPixelBuff
         }
         Err(e) => {
             eprintln!("[zumby] no se pudo abrir la foto de un estado: {e}");
-            v.avisar_en_grande("No se pudo abrir la foto.");
+            v.avisar_en_grande(t!("No se pudo abrir la foto."));
         }
     }
 }

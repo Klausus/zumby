@@ -4,6 +4,7 @@ use slint::{ModelRc, SharedString, VecModel};
 use zumby_core::protocolo::Poll;
 
 use crate::{Contacto, Encuesta, OpcionEncuesta};
+use zumby_i18n::t;
 
 pub fn de(p: &Poll) -> Encuesta {
     // El 100 % es la gente que ha votado, no la suma: se puede votar más de una.
@@ -30,16 +31,15 @@ pub fn de(p: &Poll) -> Encuesta {
 }
 
 fn detalle(p: &Poll) -> String {
-    // TODO(i18n): con Fluent (§9).
     let tipo = match (p.closed, p.multiple) {
-        (true, _) => "Encuesta cerrada",
-        (false, true) => "Encuesta · puedes elegir varias",
-        (false, false) => "Encuesta · elige una",
+        (true, _) => t!("Encuesta cerrada"),
+        (false, true) => t!("Encuesta · puedes elegir varias"),
+        (false, false) => t!("Encuesta · elige una"),
     };
     match p.voters {
-        0 => format!("{tipo} · sin votos"),
-        1 => format!("{tipo} · 1 persona ha votado"),
-        n => format!("{tipo} · {} personas han votado", crate::canales::compacto(n)),
+        0 => t!("{tipo} · sin votos"),
+        1 => t!("{tipo} · 1 persona ha votado"),
+        n => t!("{tipo} · {} personas han votado", crate::canales::compacto(n)),
     }
 }
 

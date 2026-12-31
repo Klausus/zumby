@@ -4,6 +4,8 @@ members = [
     "crates/zumby-protocol",
     "crates/zumby-core",
     "crates/zumby-previas",
+    "crates/zumby-i18n",
+    "crates/zumby-i18n-macro",
     "apps/zumby-app",
     "apps/zumby-web",
     "modules/zumby-mod-fake",

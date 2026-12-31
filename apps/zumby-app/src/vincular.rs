@@ -10,6 +10,7 @@ use zumby_core::protocolo::CodeNeededEvent;
 
 use crate::cuentas::{self, Servicio};
 use crate::{App, PestanaServicio, VentanaVincular};
+use zumby_i18n::t;
 
 pub struct Vinculacion {
     pub ventana: VentanaVincular,
@@ -85,7 +86,7 @@ impl Vinculacion {
                 con(&|app, v, cuenta| {
                     v.ventana.set_paso("qr".into());
                     v.ventana.set_hay_qr(false);
-                    v.estado("Pidiendo el código…", "espera");
+                    v.estado(t!("Pidiendo el código…"), "espera");
                     app.nucleo.vincular(cuenta);
                 })
             }
@@ -95,11 +96,11 @@ impl Vinculacion {
             move |texto| {
                 con(&|app, v, cuenta| match normalizar_numero(&texto) {
                     Some(numero) => {
-                        v.estado("Pidiendo el código…", "espera");
+                        v.estado(t!("Pidiendo el código…"), "espera");
                         app.nucleo.vincular_con_numero(cuenta, numero);
                     }
                     None => {
-                        v.estado("Escribe el número con el prefijo del país, por ejemplo +34 600 000 000.", "error")
+                        v.estado(t!("Escribe el número con el prefijo del país, por ejemplo +34 600 000 000."), "error")
                     }
                 })
             }
@@ -112,7 +113,7 @@ impl Vinculacion {
                     return;
                 }
                 con(&|app, v, cuenta| {
-                    v.estado("Comprobando el código…", "espera");
+                    v.estado(t!("Comprobando el código…"), "espera");
                     app.nucleo.enviar_codigo(cuenta, codigo.clone());
                 })
             }
@@ -124,7 +125,7 @@ impl Vinculacion {
                     return;
                 }
                 con(&|app, v, cuenta| {
-                    v.estado("Comprobando la contraseña…", "espera");
+                    v.estado(t!("Comprobando la contraseña…"), "espera");
                     app.nucleo.enviar_contrasena(cuenta, contrasena.to_string());
                 })
             }
@@ -146,10 +147,9 @@ impl Vinculacion {
         w.set_nombre_servicio(cuentas::servicio(cuenta).into());
         w.set_pasos_qr(
             match servicio {
-                Servicio::Pruebas => "Es el módulo de pruebas: este código no se puede escanear. Usa «Usar número» con cualquier número (+34 600 000 001) y el código 12345.",
-                // TODO(i18n): con Fluent (§9).
-                Servicio::Telegram => "1. Abre Telegram en tu móvil.\n2. Ve a Ajustes › Dispositivos.\n3. Toca «Vincular un dispositivo» y escanea el código.",
-                Servicio::Signal => "1. Abre Signal en tu móvil.\n2. Ve a Ajustes › Dispositivos vinculados.\n3. Toca «Vincular nuevo dispositivo» y escanea el código.\n4. Elige transferir el historial si quieres ver aquí tus mensajes anteriores: tardarán un poco en aparecer.",
+                Servicio::Pruebas => t!("Es el módulo de pruebas: este código no se puede escanear. Usa «Usar número» con cualquier número (+34 600 000 001) y el código 12345."),
+                Servicio::Telegram => t!("1. Abre Telegram en tu móvil.\n2. Ve a Ajustes › Dispositivos.\n3. Toca «Vincular un dispositivo» y escanea el código."),
+                Servicio::Signal => t!("1. Abre Signal en tu móvil.\n2. Ve a Ajustes › Dispositivos vinculados.\n3. Toca «Vincular nuevo dispositivo» y escanea el código.\n4. Elige transferir el historial si quieres ver aquí tus mensajes anteriores: tardarán un poco en aparecer."),
             }
             .into(),
         );
@@ -158,7 +158,7 @@ impl Vinculacion {
         }
         w.set_paso("qr".into());
         w.set_hay_qr(false);
-        self.estado("Preparando…", "espera");
+        self.estado(t!("Preparando…"), "espera");
     }
 
     fn estado(&self, texto: &str, tipo: &str) {
@@ -168,7 +168,7 @@ impl Vinculacion {
 
     pub fn pidiendo_qr(&self) {
         if self.ventana.get_paso() == "qr" {
-            self.estado("Pidiendo el código…", "espera");
+            self.estado(t!("Pidiendo el código…"), "espera");
         }
     }
 
@@ -179,28 +179,27 @@ impl Vinculacion {
                 self.ventana.set_qr(imagen);
                 self.ventana.set_hay_qr(true);
                 if self.ventana.get_paso() == "qr" {
-                    self.estado("Esperando a que escanees el código · se renueva solo", "espera");
+                    self.estado(t!("Esperando a que escanees el código · se renueva solo"), "espera");
                 }
             }
-            None => self.estado("No se pudo dibujar el código QR.", "error"),
+            None => self.estado(t!("No se pudo dibujar el código QR."), "error"),
         }
     }
 
     pub fn pedir_codigo(&self, c: &CodeNeededEvent) {
         let servicio = self.ventana.get_nombre_servicio();
-        // TODO(i18n): con Fluent (§9).
         let donde = match c.delivery.as_str() {
-            "app" => format!("a {servicio} en tu móvil (u otro dispositivo con la sesión abierta)"),
-            "sms" => format!("por SMS al {}", c.phone_number),
-            "call" => format!("en una llamada al {}", c.phone_number),
-            _ => format!("al {}", c.phone_number),
+            "app" => t!("a {servicio} en tu móvil (u otro dispositivo con la sesión abierta)"),
+            "sms" => t!("por SMS al {}", c.phone_number),
+            "call" => t!("en una llamada al {}", c.phone_number),
+            _ => t!("al {}", c.phone_number),
         };
         self.ventana.set_donde_codigo(donde.into());
         self.ventana.set_paso("codigo".into());
         if c.retry {
-            self.estado("El código no es correcto. Vuelve a probar.", "error");
+            self.estado(t!("El código no es correcto. Vuelve a probar."), "error");
         } else {
-            self.estado(&format!("Código enviado · {}", c.phone_number), "espera");
+            self.estado(&t!("Código enviado · {}", c.phone_number), "espera");
         }
     }
 
@@ -208,9 +207,9 @@ impl Vinculacion {
         self.ventana.set_paso("contrasena".into());
         self.ventana.set_pista(pista.unwrap_or_default().into());
         if reintento {
-            self.estado("La contraseña no es correcta. Vuelve a probar.", "error");
+            self.estado(t!("La contraseña no es correcta. Vuelve a probar."), "error");
         } else {
-            self.estado("Falta la contraseña", "espera");
+            self.estado(t!("Falta la contraseña"), "espera");
         }
     }
 
@@ -228,7 +227,7 @@ fn pestanas(desarrollo: bool) -> Vec<PestanaServicio> {
         PestanaServicio { clave: "signal".into(), nombre: "Signal".into(), disponible: signal },
     ];
     if desarrollo {
-        p.push(PestanaServicio { clave: "pruebas".into(), nombre: "Pruebas".into(), disponible: true });
+        p.push(PestanaServicio { clave: "pruebas".into(), nombre: t!("Pruebas").into(), disponible: true });
     }
     p
 }
@@ -242,30 +241,30 @@ fn normalizar_numero(texto: &str) -> Option<String> {
     valido.then(|| format!("+{cifras}"))
 }
 
-/// Los errores del servicio al vincular, explicados. TODO(i18n): con Fluent (§9).
+/// Los errores del servicio al vincular, explicados.
 fn texto_error(error: &str) -> String {
     let es = |codigo: &str| error.contains(codigo);
     if es("PHONE_NUMBER_INVALID") {
-        "El número no es válido. Escríbelo con el prefijo del país (+34…).".into()
+        t!("El número no es válido. Escríbelo con el prefijo del país (+34…).").into()
     } else if es("PHONE_NUMBER_BANNED") {
-        "Ese número está bloqueado en el servicio.".into()
+        t!("Ese número está bloqueado en el servicio.").into()
     } else if es("PHONE_CODE_INVALID") {
-        "El código no es correcto. Vuelve a probar.".into()
+        t!("El código no es correcto. Vuelve a probar.").into()
     } else if es("PHONE_CODE_EXPIRED") {
-        "El código ha caducado. Pide otro con «Cambiar número».".into()
+        t!("El código ha caducado. Pide otro con «Cambiar número».").into()
     } else if es("PASSWORD_HASH_INVALID") {
-        "La contraseña no es correcta. Vuelve a probar.".into()
+        t!("La contraseña no es correcta. Vuelve a probar.").into()
     } else if es("FLOOD") || es("Too Many Requests") {
         match espera(error) {
             Some(t) => {
-                format!("Demasiados intentos: el servicio pide esperar {t}. Mientras, puedes usar el código QR.")
+                t!("Demasiados intentos: el servicio pide esperar {t}. Mientras, puedes usar el código QR.")
             }
-            None => "Demasiados intentos. Espera un rato o usa el código QR.".into(),
+            None => t!("Demasiados intentos. Espera un rato o usa el código QR.").into(),
         }
     } else if es("no ha contestado") {
-        "El servicio no ha contestado. Vuelve a probar.".into()
+        t!("El servicio no ha contestado. Vuelve a probar.").into()
     } else {
-        format!("No se pudo: {error}")
+        t!("No se pudo: {error}")
     }
 }
 
@@ -275,10 +274,10 @@ fn espera(error: &str) -> Option<String> {
     let segundos: u64 = resto.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()?;
     let minutos = segundos.div_ceil(60);
     Some(match minutos {
-        0..=1 => "un minuto".into(),
-        2..=59 => format!("{minutos} minutos"),
-        60..=89 => "una hora".into(),
-        _ => format!("unas {} horas", (minutos + 30) / 60),
+        0..=1 => t!("un minuto").into(),
+        2..=59 => t!("{minutos} minutos"),
+        60..=89 => t!("una hora").into(),
+        _ => t!("unas {} horas", (minutos + 30) / 60),
     })
 }
 

@@ -15,6 +15,7 @@ use zumby_core::protocolo::{ChatKind, ChatSummary, FoundMessage, FoundMessages};
 use crate::conversacion::{self, Conversacion};
 use crate::lista::{CANALES, ESTADOS, normalizar};
 use crate::{App, FilaResultado, TipoResultado, VentanaConversacion};
+use zumby_i18n::t;
 
 /// Con menos letras saldría casi todo.
 const MINIMO: usize = 2;
@@ -150,7 +151,6 @@ impl Busqueda {
         };
         let consulta = self.texto.borrow();
         let (mut filas, mut acciones) = (Vec::new(), Vec::new());
-        // TODO(i18n): textos (§9).
         for (cuenta, e) in self.guardados.borrow().iter() {
             // Los que no salen en la lista (comentarios, canales sin seguir), tampoco aquí.
             let Some((_, chat)) = chats.iter().find(|(c, x)| c == cuenta && x.id == e.chat) else { continue };
@@ -161,9 +161,9 @@ impl Busqueda {
         }
         let cuantos = filas.len();
         let titulo = match cuantos {
-            0 => "Mensajes: ninguno en este equipo".to_string(),
-            n if n >= EN_LA_LISTA as usize => format!("Mensajes (los {n} más recientes)"),
-            n => format!("Mensajes ({n})"),
+            0 => t!("Mensajes: ninguno en este equipo").to_string(),
+            n if n >= EN_LA_LISTA as usize => t!("Mensajes (los {n} más recientes)"),
+            n => t!("Mensajes ({n})"),
         };
         filas.insert(0, suelta(TipoResultado::Cabecera, titulo));
         acciones.insert(0, Accion::Nada);
@@ -178,16 +178,16 @@ impl Busqueda {
             };
             match pregunta {
                 Pregunta::SinHacer => {
-                    meter(TipoResultado::Boton, format!("Buscar también en {nombre}"), Accion::Preguntar(i));
-                    let nota = format!("{} recibirá lo que has escrito.", crate::cuentas::servicio(cuenta));
+                    meter(TipoResultado::Boton, t!("Buscar también en {nombre}"), Accion::Preguntar(i));
+                    let nota = t!("{} recibirá lo que has escrito.", crate::cuentas::servicio(cuenta));
                     meter(TipoResultado::Nota, nota, Accion::Nada);
                 }
                 Pregunta::Buscando => {
-                    meter(TipoResultado::Nota, format!("Buscando en {nombre}…"), Accion::Nada);
+                    meter(TipoResultado::Nota, t!("Buscando en {nombre}…"), Accion::Nada);
                 }
                 Pregunta::Fallo(e) => {
-                    meter(TipoResultado::Nota, format!("No se pudo buscar en {nombre}: {e}"), Accion::Nada);
-                    meter(TipoResultado::Boton, "Probar otra vez".into(), Accion::Preguntar(i));
+                    meter(TipoResultado::Nota, t!("No se pudo buscar en {nombre}: {e}"), Accion::Nada);
+                    meter(TipoResultado::Boton, t!("Probar otra vez").into(), Accion::Preguntar(i));
                 }
                 Pregunta::Hecha { mensajes, siguiente } => {
                     // Sin los que ya están arriba.
@@ -198,8 +198,8 @@ impl Busqueda {
                     let nuevos: Vec<(usize, &FoundMessage)> =
                         mensajes.iter().enumerate().filter(|(_, m)| !ya(m) && entra(cuenta, m.chat.kind)).collect();
                     let titulo = match nuevos.len() {
-                        0 => format!("En {nombre}: ninguno más"),
-                        n => format!("En {nombre} ({n} más)"),
+                        0 => t!("En {nombre}: ninguno más"),
+                        n => t!("En {nombre} ({n} más)"),
                     };
                     meter(TipoResultado::Cabecera, titulo, Accion::Nada);
                     for (j, FoundMessage { chat, message: m }) in nuevos {
@@ -212,7 +212,7 @@ impl Busqueda {
                         acciones.push(Accion::DelServicio(i, j));
                     }
                     if siguiente.is_some() {
-                        filas.push(suelta(TipoResultado::Boton, "Ver más".into()));
+                        filas.push(suelta(TipoResultado::Boton, t!("Ver más").into()));
                         acciones.push(Accion::Preguntar(i));
                     }
                 }
@@ -285,7 +285,7 @@ fn fila(
     let (etiqueta, color_etiqueta): (String, Color) = crate::cuentas::etiqueta(cuenta);
     // En los chats de dos basta con el nombre del chat.
     let autor = match autor {
-        _ if propio => "Tú: ".to_string(),
+        _ if propio => t!("Tú: ").to_string(),
         Some(a) if chat.kind == ChatKind::Group => {
             format!("{}: ", crate::texto::una_linea(a.split_whitespace().next().unwrap_or(a)))
         }
@@ -294,7 +294,7 @@ fn fila(
     let (antes, encontrado, despues) = trozo(texto, consulta);
     FilaResultado {
         tipo: TipoResultado::Mensaje,
-        titulo: crate::texto::una_linea(&chat.title).into(),
+        titulo: crate::texto::titulo(&chat.title).into(),
         hora: conversacion::hora_corta(fecha).into(),
         autor: autor.into(),
         antes: crate::texto::para_mostrar(&antes).into(),
@@ -467,7 +467,7 @@ impl EnChat {
             Err(e) => {
                 self.servicio.set(Servicio::SinPreguntar);
                 self.pintar(c, app);
-                return c.envio.avisar(c, format!("No se pudo buscar: {e}"), true);
+                return c.envio.avisar(c, t!("No se pudo buscar: {e}"), true);
             }
         };
         self.servicio.set(if f.next_offset.is_some() { Servicio::HayMas } else { Servicio::Terminado });
@@ -495,12 +495,11 @@ impl EnChat {
         let v = &c.ventana;
         let (n, i) = (self.ids.borrow().len(), self.actual.get());
         let buscando = self.servicio.get() == Servicio::Buscando;
-        // TODO(i18n): textos (§9).
         let cuenta = match n {
-            _ if buscando => "Buscando…".into(),
+            _ if buscando => t!("Buscando…").into(),
             _ if !self.hecha.get() => String::new(),
-            0 => "Sin resultados".into(),
-            _ => format!("{} de {n}", i + 1),
+            0 => t!("Sin resultados").into(),
+            _ => t!("{} de {n}", i + 1),
         };
         v.set_busqueda_cuenta(cuenta.into());
         v.set_busqueda_anterior(i + 1 < n);
@@ -509,8 +508,8 @@ impl EnChat {
         let puede = self.hecha.get() && !c.chat.contains('#') && app.nucleo.cuentas_que_buscan().contains(&c.cuenta);
         let nombre = crate::cuentas::servicio(&c.cuenta);
         let boton = match self.servicio.get() {
-            Servicio::SinPreguntar if puede => format!("Buscar también en {nombre}"),
-            Servicio::HayMas => "Buscar más atrás".into(),
+            Servicio::SinPreguntar if puede => t!("Buscar también en {nombre}"),
+            Servicio::HayMas => t!("Buscar más atrás").into(),
             _ => String::new(),
         };
         v.set_busqueda_servicio(boton.into());

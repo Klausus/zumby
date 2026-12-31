@@ -9,15 +9,16 @@
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use zumby_i18n::{marca, t};
 
 /// Los sonidos que vienen con la app: (id, nombre, WAV).
 pub const INCLUIDOS: &[(&str, &str, &[u8])] = &[
-    ("dos-notas", "Dos notas", include_bytes!("../../../assets/sonidos/dos-notas.wav")),
-    ("campanita", "Campanita", include_bytes!("../../../assets/sonidos/campanita.wav")),
-    ("gota", "Gota", include_bytes!("../../../assets/sonidos/gota.wav")),
-    ("suave", "Suave", include_bytes!("../../../assets/sonidos/suave.wav")),
-    ("tic", "Tic", include_bytes!("../../../assets/sonidos/tic.wav")),
-    ("zumbido", "Zumbido", include_bytes!("../../../assets/sonidos/zumbido.wav")),
+    ("dos-notas", marca!("Dos notas"), include_bytes!("../../../assets/sonidos/dos-notas.wav")),
+    ("campanita", marca!("Campanita"), include_bytes!("../../../assets/sonidos/campanita.wav")),
+    ("gota", marca!("Gota"), include_bytes!("../../../assets/sonidos/gota.wav")),
+    ("suave", marca!("Suave"), include_bytes!("../../../assets/sonidos/suave.wav")),
+    ("tic", marca!("Tic"), include_bytes!("../../../assets/sonidos/tic.wav")),
+    ("zumbido", marca!("Zumbido"), include_bytes!("../../../assets/sonidos/zumbido.wav")),
 ];
 
 pub const NINGUNO: &str = "ninguno";
@@ -103,8 +104,8 @@ pub fn propios(datos: &Path) -> Vec<String> {
 /// Las opciones de la lista: (valor, nombre). Primero «Sin sonido», luego los incluidos y los
 /// propios.
 pub fn opciones(datos: &Path) -> Vec<(String, String)> {
-    let mut v = vec![(NINGUNO.to_string(), "Sin sonido".to_string())];
-    v.extend(INCLUIDOS.iter().map(|(id, nombre, _)| (id.to_string(), nombre.to_string())));
+    let mut v = vec![(NINGUNO.to_string(), t!("Sin sonido").to_string())];
+    v.extend(INCLUIDOS.iter().map(|(id, nombre, _)| (id.to_string(), zumby_i18n::t(nombre).to_string())));
     v.extend(propios(datos).into_iter().map(|f| (format!("{PROPIO}{f}"), nombre_propio(&f))));
     v
 }
@@ -112,7 +113,7 @@ pub fn opciones(datos: &Path) -> Vec<(String, String)> {
 /// "Mi sonido.mp3" → "Mi sonido (tuyo)".
 fn nombre_propio(fichero: &str) -> String {
     let base = Path::new(fichero).file_stem().map_or(fichero.into(), |s| s.to_string_lossy().into_owned());
-    format!("{base} (tuyo)")
+    t!("{base} (tuyo)")
 }
 
 /// El valor que hay que marcar en la lista para lo guardado (vacío o un propio que ya no está:
@@ -134,27 +135,26 @@ pub fn es_propio(valor: &str) -> bool {
 /// Copia un sonido del usuario a `<datos>/sonidos/` y devuelve su valor (`propio:<fichero>`).
 /// Comprueba el formato, el tamaño y la duración, y que se pueda decodificar.
 pub fn importar(datos: &Path, origen: &Path) -> Result<String, String> {
-    // TODO(i18n): con Fluent (§9).
     let extension = origen.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if !EXTENSIONES.contains(&extension.as_str()) {
-        return Err("Formato no admitido: usa WAV, MP3, OGG o FLAC.".into());
+        return Err(t!("Formato no admitido: usa WAV, MP3, OGG o FLAC.").into());
     }
-    let tamano = std::fs::metadata(origen).map_err(|e| format!("No se puede leer el fichero: {e}"))?.len();
+    let tamano = std::fs::metadata(origen).map_err(|e| t!("No se puede leer el fichero: {e}"))?.len();
     if tamano > MAX_BYTES {
-        return Err("El sonido ocupa más de 2 MB.".into());
+        return Err(t!("El sonido ocupa más de 2 MB.").into());
     }
-    let bytes = std::fs::read(origen).map_err(|e| format!("No se puede leer el fichero: {e}"))?;
+    let bytes = std::fs::read(origen).map_err(|e| t!("No se puede leer el fichero: {e}"))?;
     comprobar(bytes)?;
 
     let destino = carpeta(datos);
-    std::fs::create_dir_all(&destino).map_err(|e| format!("No se pudo crear la carpeta de sonidos: {e}"))?;
+    std::fs::create_dir_all(&destino).map_err(|e| t!("No se pudo crear la carpeta de sonidos: {e}"))?;
     let base = origen.file_stem().map_or("sonido".into(), |s| s.to_string_lossy().into_owned());
     let base: String = base.chars().filter(|c| !matches!(c, '/' | '\\' | ':' | '\0')).collect();
     let nombre = (1..)
         .map(|n| if n == 1 { format!("{base}.{extension}") } else { format!("{base} {n}.{extension}") })
         .find(|n| !destino.join(n).exists())
         .expect("siempre hay un nombre libre");
-    std::fs::copy(origen, destino.join(&nombre)).map_err(|e| format!("No se pudo copiar el sonido: {e}"))?;
+    std::fs::copy(origen, destino.join(&nombre)).map_err(|e| t!("No se pudo copiar el sonido: {e}"))?;
     Ok(format!("{PROPIO}{nombre}"))
 }
 
@@ -162,9 +162,9 @@ pub fn importar(datos: &Path, origen: &Path) -> Result<String, String> {
 fn comprobar(bytes: Vec<u8>) -> Result<(), String> {
     use rodio::Source;
     let fuente = rodio::Decoder::new(std::io::Cursor::new(bytes))
-        .map_err(|_| "No se puede reproducir ese fichero.".to_string())?;
+        .map_err(|_| t!("No se puede reproducir ese fichero.").to_string())?;
     match fuente.total_duration() {
-        Some(d) if d > MAX_DURACION => Err("El sonido dura más de 10 segundos.".into()),
+        Some(d) if d > MAX_DURACION => Err(t!("El sonido dura más de 10 segundos.").into()),
         _ => Ok(()),
     }
 }

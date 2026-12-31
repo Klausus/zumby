@@ -142,7 +142,6 @@ pub fn encontrado(r: &enums::InlineQueryResult) -> InlineResult {
         description: description.into(),
         thumbnail_id,
     };
-    // TODO(i18n): con Fluent (§9).
     match r {
         R::Article(a) => hecho(&a.id, &a.title, "Artículo", &a.description, mini(a.thumbnail.as_ref())),
         R::Audio(a) => {

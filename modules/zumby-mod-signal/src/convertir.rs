@@ -170,11 +170,10 @@ pub fn contenidos(d: &DataMessage, nombres: &Nombres, origen: &str) -> Vec<Messa
     {
         return Vec::new();
     }
-    // TODO(i18n): con Fluent (§9).
     if d.flags() & data_message::Flags::ExpirationTimerUpdate as u32 != 0 {
         return aviso(match d.expire_timer() {
             0 => "los mensajes de este chat ya no desaparecen".into(),
-            s => format!("los mensajes nuevos desaparecen {} después de leerlos", duracion(s)),
+            s => format!("los mensajes nuevos desaparecen {e} después de leerlos", e = duracion(s)),
         });
     }
     if d.is_view_once() {
@@ -212,7 +211,7 @@ pub fn contenidos(d: &DataMessage, nombres: &Nombres, origen: &str) -> Vec<Messa
         return if v.is_empty() { aviso("tarjeta de contacto".into()) } else { v };
     }
     if d.payment.is_some() {
-        return aviso("pago".into());
+        return aviso("pago de Signal".into());
     }
     if d.gift_badge.is_some() {
         return aviso("insignia de regalo".into());
@@ -419,14 +418,19 @@ fn adjunto(file: MediaFile, a: &AttachmentPointer, caption: FormattedText) -> Me
 }
 
 fn duracion(segundos: u32) -> String {
-    let (n, uno, varios) = match segundos {
-        s if s % 604_800 == 0 => (s / 604_800, "semana", "semanas"),
-        s if s % 86_400 == 0 => (s / 86_400, "día", "días"),
-        s if s % 3600 == 0 => (s / 3600, "hora", "horas"),
-        s if s % 60 == 0 => (s / 60, "minuto", "minutos"),
-        s => (s, "segundo", "segundos"),
-    };
-    format!("{n} {}", if n == 1 { uno } else { varios })
+    // Enteros, no por piezas: la app los busca así para traducirlos.
+    match segundos {
+        604_800 => "1 semana".into(),
+        86_400 => "1 día".into(),
+        3600 => "1 hora".into(),
+        60 => "1 minuto".into(),
+        1 => "1 segundo".into(),
+        s if s % 604_800 == 0 => format!("{} semanas", s / 604_800),
+        s if s % 86_400 == 0 => format!("{} días", s / 86_400),
+        s if s % 3600 == 0 => format!("{} horas", s / 3600),
+        s if s % 60 == 0 => format!("{} minutos", s / 60),
+        s => format!("{s} segundos"),
+    }
 }
 
 pub fn aci_mencion(r: &BodyRange) -> Option<Uuid> {

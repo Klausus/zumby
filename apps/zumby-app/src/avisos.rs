@@ -18,6 +18,7 @@ use zumby_core::protocolo::{ChatKind, ChatMessage, ChatSummary};
 use zumby_core::zumbido::es_zumbido;
 
 use crate::VentanaAviso;
+use zumby_i18n::t;
 
 const ANCHO: f32 = 280.0;
 const ALTO: f32 = 130.0;
@@ -78,9 +79,8 @@ pub fn hay_que_avisar(
 /// El texto del aviso: "Tía Rosa: ¿quién trae el postre?" en un grupo, solo el texto si no.
 pub fn texto(chat: &ChatSummary, mensaje: &ChatMessage) -> String {
     let autor = crate::texto::una_linea(mensaje.sender_name.as_deref().unwrap_or(&chat.title));
-    // TODO(i18n): con Fluent (§9).
     if es_zumbido(mensaje.content.text()) {
-        return format!("{autor} te ha enviado un zumbido.");
+        return t!("{autor} te ha enviado un zumbido.");
     }
     let cuerpo = crate::texto::vista_previa(&crate::conversacion::descripcion(&mensaje.content));
     if chat.kind == ChatKind::Group { format!("{autor}: {cuerpo}") } else { cuerpo }

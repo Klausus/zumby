@@ -17,6 +17,7 @@ use slint::{ComponentHandle, Global, ModelRc, SharedString, VecModel};
 use crate::importar_paquete::{self, Emoticono, marca};
 use crate::lista::Preferencias;
 use crate::{App, Estilo, FilaPaquete, VentanaAjustes};
+use zumby_i18n::t;
 
 pub const NOTO: &str = "noto";
 const FICHA: &str = "paquete.json";
@@ -96,7 +97,7 @@ fn registrar(ruta: &Path, id: &str) -> Result<(String, fontique::FamilyId), Stri
     let familia = format!("Zumby {id}");
     let nombre = fontique::FontInfoOverride { family_name: Some(&familia), ..Default::default() };
     let hechas = coleccion().register_fonts(fontique::Blob::new(Arc::new(datos)), Some(nombre));
-    let familia_id = hechas.first().ok_or("no es una fuente válida")?.0;
+    let familia_id = hechas.first().ok_or(t!("no es una fuente válida"))?.0;
     Ok((familia, familia_id))
 }
 
@@ -172,7 +173,6 @@ impl Paquetes {
     }
 
     fn filas(&self, p: &Preferencias) -> Vec<FilaPaquete> {
-        // TODO(i18n): con Fluent (§9).
         self.en_orden(p)
             .into_iter()
             .enumerate()
@@ -180,14 +180,14 @@ impl Paquetes {
                 let f = &q.ficha;
                 let vistos: BTreeSet<u32> = f.emoticonos.iter().map(|e| e.numero).collect();
                 let detalle = if q.id == NOTO {
-                    "Estilo Android · incluido".to_string()
+                    t!("Estilo Android · incluido").to_string()
                 } else {
                     let mut d: Vec<String> = Vec::new();
                     if f.emojis > 0 {
-                        d.push(if f.emojis == 1 { "1 emoji".into() } else { format!("{} emojis", f.emojis) });
+                        d.push(if f.emojis == 1 { t!("1 emoji").into() } else { t!("{} emojis", f.emojis) });
                     }
                     if !vistos.is_empty() {
-                        d.push(format!("{} emoticonos", vistos.len()));
+                        d.push(t!("{} emoticonos", vistos.len()));
                     }
                     if !f.autor.is_empty() {
                         d.push(f.autor.clone());
@@ -252,7 +252,7 @@ fn instalar(datos: &Path, origen: &Path, libre: u32, avance: &(dyn Fn(usize, usi
     };
     guardar().map_err(|e| {
         let _ = std::fs::remove_dir_all(&c);
-        format!("No se pudo guardar el paquete: {e}")
+        t!("No se pudo guardar el paquete: {e}")
     })?;
     Ok(id)
 }
@@ -349,12 +349,11 @@ impl App {
 
     /// «Importar…»: elige un zip o una fuente, o una carpeta.
     pub fn elegir_paquete(self: &Rc<Self>, de_carpeta: bool) {
-        // TODO(i18n): con Fluent (§9).
-        let d = rfd::FileDialog::new().set_title("Elige un paquete de emojis");
+        let d = rfd::FileDialog::new().set_title(t!("Elige un paquete de emojis"));
         let elegido = if de_carpeta {
             d.pick_folder()
         } else {
-            d.add_filter("Paquete de emojis", &["zip", "ttf", "otf", "ttc"]).pick_file()
+            d.add_filter(t!("Paquete de emojis"), &["zip", "ttf", "otf", "ttc"]).pick_file()
         };
         if let Some(origen) = elegido {
             self.importar_paquete(origen);
@@ -365,7 +364,7 @@ impl App {
         if self.importando_paquete.replace(true) {
             return;
         }
-        self.avisar_paquetes("Leyendo el paquete…", false);
+        self.avisar_paquetes(t!("Leyendo el paquete…"), false);
         let en_app = |f: EnApp| {
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(app) = crate::APP.with(|a| a.borrow().clone()) {
@@ -377,14 +376,14 @@ impl App {
         let hilo = std::thread::Builder::new().name("zumby-paquete".into()).spawn(move || {
             let avance = |van: usize, total: usize| {
                 en_app(Box::new(move |app| {
-                    app.avisar_paquetes(&format!("Convirtiendo las imágenes: {van} de {total}…"), false);
+                    app.avisar_paquetes(&t!("Convirtiendo las imágenes: {van} de {total}…"), false);
                 }));
             };
             let r = instalar(&datos, &origen, libre, &avance);
             en_app(Box::new(move |app| app.paquete_importado(r)));
         });
         if let Err(e) = hilo {
-            self.paquete_importado(Err(format!("No se pudo importar: {e}")));
+            self.paquete_importado(Err(t!("No se pudo importar: {e}")));
         }
     }
 
@@ -392,9 +391,7 @@ impl App {
         self.importando_paquete.set(false);
         let r = r.and_then(|id| {
             let puesto = self.paquetes.borrow_mut().anadir(&self.datos, &id);
-            puesto
-                .map_err(|e| format!("No se pudo cargar el paquete: {e}"))
-                .inspect_err(|_| borrar(&self.datos, &id))?;
+            puesto.map_err(|e| t!("No se pudo cargar el paquete: {e}")).inspect_err(|_| borrar(&self.datos, &id))?;
             Ok(id)
         });
         let id = match r {
@@ -424,9 +421,9 @@ impl App {
         for v in &viejos {
             borrar(&self.datos, v);
         }
-        let mut aviso = format!("«{nombre}» es ahora el paquete principal.");
+        let mut aviso = t!("«{nombre}» es ahora el paquete principal.");
         if de_letras && !self.prefs().emoticonos_letras {
-            aviso.push_str(" Para ver sus emoticonos de letras, como (L), marca «También los de letras».");
+            aviso.push_str(t!(" Para ver sus emoticonos de letras, como (L), marca «También los de letras»."));
         }
         self.avisar_paquetes(&aviso, false);
     }

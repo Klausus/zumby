@@ -1,17 +1,19 @@
-//! Selector de emojis (CLAUDE.md §10): categorías, buscador en español, recientes y tono de piel.
+//! Selector de emojis (CLAUDE.md §10): categorías, buscador (en el idioma de la app), recientes y tono de piel.
 //!
-//! La lista (`assets/emojis/emojis-es.tsv`) sale de los datos de Unicode con
+//! Las listas (`assets/emojis/emojis-es.tsv` y `-en`) salen de los datos de Unicode con
 //! `herramientas/generar-emojis.py`.
 
 use std::sync::OnceLock;
 
 use slint::{ComponentHandle, ModelRc, VecModel};
+use zumby_i18n::Idioma;
 
 use crate::conversacion::Conversacion;
 use crate::lista::{Preferencias, normalizar};
 use crate::{App, EmojiVisto, FilaEmojis};
 
 const DATOS: &str = include_str!("../../../assets/emojis/emojis-es.tsv");
+const DATOS_INGLES: &str = include_str!("../../../assets/emojis/emojis-en.tsv");
 /// Emojis por fila y cuántos se recuerdan (tres filas).
 const POR_FILA: usize = 9;
 const RECIENTES: usize = 3 * POR_FILA;
@@ -30,11 +32,16 @@ pub struct Emoji {
 }
 
 fn todos() -> &'static [Emoji] {
-    static TODOS: OnceLock<Vec<Emoji>> = OnceLock::new();
-    TODOS.get_or_init(|| {
+    static ESPANOL: OnceLock<Vec<Emoji>> = OnceLock::new();
+    static INGLES: OnceLock<Vec<Emoji>> = OnceLock::new();
+    let (todos, datos) = match zumby_i18n::actual() {
+        Idioma::Espanol => (&ESPANOL, DATOS),
+        Idioma::Ingles => (&INGLES, DATOS_INGLES),
+    };
+    todos.get_or_init(|| {
         let mut categoria = 0;
         let mut lista = Vec::with_capacity(2000);
-        for linea in DATOS.lines() {
+        for linea in datos.lines() {
             // «#️⃣» también empieza por «#»: las categorías son «#» y un número.
             if let Some(n) = linea.strip_prefix('#').and_then(|n| n.parse().ok()) {
                 categoria = n;

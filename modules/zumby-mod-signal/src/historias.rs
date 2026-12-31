@@ -36,7 +36,6 @@ fn id_de(s: &Guardada) -> String {
 }
 
 fn no_esta() -> RpcError {
-    // TODO(i18n): con Fluent (§9).
     error("este estado ya no está")
 }
 
@@ -59,7 +58,6 @@ pub(super) struct Publico {
 /// Con las reglas de Signal para Android: los contactos aceptados o guardados en la agenda, menos los
 /// excluidos, o solo los elegidos. Nunca los bloqueados ni los ocultos. Si no se puede, por qué.
 pub(super) fn publico(r: &StoryRecords, yo: &Aci) -> Result<Publico, &'static str> {
-    // TODO(i18n): con Fluent (§9).
     const SIN_LEER: &str = "No se ha podido leer quién puede ver tus estados. Mira en el móvil si Signal funciona.";
     let cuenta = r.account.as_ref().ok_or(SIN_LEER)?;
     if cuenta.stories_disabled {
@@ -144,7 +142,6 @@ impl Modulo {
             let grupo = s.group_master_key().filter(|_| !is_self);
             let chat_id = grupo.map_or_else(|| s.sender.service_id_string(), id_grupo);
             if !v.contains_key(&chat_id) {
-                // TODO(i18n): con Fluent (§9).
                 let title = match grupo {
                     Some(clave) => match self.almacen()?.group(clave).await.map_err(error)? {
                         Some(g) => g.title,
@@ -309,7 +306,6 @@ impl Modulo {
 
     /// Va al chat con quien lo publicó, como en las apps de Signal.
     pub(super) async fn reaccionar_estado(&self, p: ReactStoryParams) -> Result<(), RpcError> {
-        // TODO(i18n): con Fluent (§9).
         let Some(emoji) = p.emoji else { return Err(error("una reacción a un estado no se puede quitar")) };
         let s = self.guardada(&p.story_id).await?;
         let autor = Uuid::from(s.sender);
@@ -336,7 +332,6 @@ impl Modulo {
 
     async fn contestar(&self, s: &Guardada, d: DataMessage) -> Result<ChatMessage, RpcError> {
         if s.sender == self.yo()? || s.group_master_key().is_some() || !s.message.allows_replies() {
-            // TODO(i18n): con Fluent (§9).
             return Err(error("a este estado no se puede contestar"));
         }
         let autor = Uuid::from(s.sender);
@@ -391,7 +386,6 @@ impl Modulo {
             None => {
                 let mut bytes = tokio::fs::read(&p.path).await.map_err(error)?;
                 if bytes.len() as u64 > ficheros::MAX_FICHERO {
-                    // TODO(i18n): con Fluent (§9).
                     return Err(error("no admite ficheros de más de 100 MB"));
                 }
                 if !p.video {
@@ -443,7 +437,6 @@ impl Modulo {
 
     /// Lo elimina para todos a los que ha llegado, y en tus otros dispositivos.
     pub(super) async fn eliminar_estado(&self, p: StoryRef) -> Result<(), RpcError> {
-        // TODO(i18n): con Fluent (§9).
         let s = self.guardada(&p.story_id).await?;
         if s.sender != self.yo()? {
             return Err(error("este estado no es tuyo"));

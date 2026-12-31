@@ -16,6 +16,7 @@ use slint::{Brush, Color, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedS
 use zumby_core::protocolo::{FormattedText, PostStoryParams, StoryAudience, StoryPermission, StoryText};
 
 use crate::{App, EstadoNuevo, VentanaEstados, cuentas, estado_texto, fotograma, historias, visor, webm};
+use zumby_i18n::t;
 
 const FOTO: (u32, u32) = (1080, 1920);
 const VIDEO: (u32, u32) = (720, 1280);
@@ -105,7 +106,7 @@ impl Publicar {
     }
 
     fn avisar(&self, texto: &str, error: bool) {
-        *self.aviso.borrow_mut() = (texto.into(), error);
+        *self.aviso.borrow_mut() = (zumby_i18n::traducir(texto), error);
     }
 
     fn cuenta_elegida(&self) -> Option<String> {
@@ -130,11 +131,10 @@ impl Publicar {
         if self.cuenta_elegida().as_deref() != Some(cuenta) {
             return;
         }
-        // TODO(i18n): con Fluent (§9).
         match resultado {
             Ok(p) => {
                 if !p.allowed {
-                    self.avisar(p.reason.as_deref().unwrap_or("Ahora no se puede publicar en esta cuenta."), true);
+                    self.avisar(p.reason.as_deref().unwrap_or(t!("Ahora no se puede publicar en esta cuenta.")), true);
                 }
                 *self.permiso.borrow_mut() = Some(p);
                 let formato = Formato::de(self.permiso.borrow().as_ref());
@@ -143,16 +143,17 @@ impl Publicar {
                     return self.preparar(w, ruta);
                 }
             }
-            Err(e) => self.avisar(&format!("No se sabe si se puede publicar: {e}"), true),
+            Err(e) => self.avisar(&t!("No se sabe si se puede publicar: {e}"), true),
         }
         self.pintar(w);
     }
 
     /// El selector de ficheros del sistema.
     pub fn elegir(&self, w: &VentanaEstados) {
-        // TODO(i18n): con Fluent (§9).
         let extensiones = ["jpg", "jpeg", "png", "webp", "mp4", "m4v", "mov"];
-        let d = rfd::FileDialog::new().set_title("Elige una foto o un vídeo").add_filter("Foto o vídeo", &extensiones);
+        let d = rfd::FileDialog::new()
+            .set_title(t!("Elige una foto o un vídeo"))
+            .add_filter(t!("Foto o vídeo"), &extensiones);
         if let Some(ruta) = d.pick_file() {
             self.preparar(w, ruta);
         }
@@ -162,8 +163,10 @@ impl Publicar {
         self.olvidar();
         self.preparando.set(true);
         let video = fotograma::es_video(&ruta);
-        // TODO(i18n): con Fluent (§9).
-        self.avisar(if video { "Preparando el vídeo… Puede tardar un poco." } else { "Preparando la foto…" }, false);
+        self.avisar(
+            if video { t!("Preparando el vídeo… Puede tardar un poco.") } else { t!("Preparando la foto…") },
+            false,
+        );
         self.pintar(w);
         let turno = self.turno.get();
         let formato = Formato::de(self.permiso.borrow().as_ref());
@@ -176,7 +179,7 @@ impl Publicar {
         });
         if let Err(e) = lanzado {
             self.preparando.set(false);
-            self.avisar(&format!("No se pudo preparar: {e}"), true);
+            self.avisar(&t!("No se pudo preparar: {e}"), true);
             self.pintar(w);
         }
     }
@@ -220,14 +223,13 @@ impl Publicar {
         let (turno, emojis) = (self.turno.get(), app.fuentes_de_emojis());
         let lanzado = std::thread::Builder::new().name("zumby-publicar".into()).spawn(move || {
             let resultado = estado_texto::componer(&texto, fondo, &emojis).and_then(|i| guardar_foto(&i, turno));
-            // TODO(i18n): con Fluent (§9).
-            let resultado = resultado.map_err(|e| format!("No se pudo dibujar el texto: {e}"));
+            let resultado = resultado.map_err(|e| t!("No se pudo dibujar el texto: {e}"));
             let _ = slint::invoke_from_event_loop(move || {
                 historias::con_publicar(|_, p, w| p.preparado(w, turno, resultado));
             });
         });
         if let Err(e) = lanzado {
-            self.avisar(&format!("No se pudo dibujar el texto: {e}"), true);
+            self.avisar(&t!("No se pudo dibujar el texto: {e}"), true);
         }
     }
 
@@ -247,10 +249,7 @@ impl Publicar {
             Ok((listo, vista)) => {
                 let maximo = Formato::de(self.permiso.borrow().as_ref()).segundos;
                 if listo.ms + 100 >= maximo * 1000 && !self.aviso.borrow().1 {
-                    self.avisar(
-                        &format!("Los vídeos son de {maximo} segundos como máximo: solo va el principio."),
-                        false,
-                    );
+                    self.avisar(&t!("Los vídeos son de {maximo} segundos como máximo: solo va el principio."), false);
                 }
                 *self.vista.borrow_mut() = Image::from_rgba8(vista);
                 *self.fichero.borrow_mut() = Some(listo);
@@ -283,8 +282,7 @@ impl Publicar {
         };
         app.nucleo.publicar_historia(&cuenta, nueva);
         self.publicando.set(true);
-        // TODO(i18n): con Fluent (§9).
-        self.avisar("Publicando…", false);
+        self.avisar(t!("Publicando…"), false);
         self.pintar(w);
     }
 
@@ -292,8 +290,7 @@ impl Publicar {
     pub fn terminado(&self, w: &VentanaEstados, error: Option<String>) -> bool {
         self.publicando.set(false);
         match &error {
-            // TODO(i18n): con Fluent (§9).
-            Some(e) => self.avisar(&format!("No se pudo publicar: {e}"), true),
+            Some(e) => self.avisar(&t!("No se pudo publicar: {e}"), true),
             None => self.olvidar(),
         }
         self.pintar(w);
@@ -333,7 +330,13 @@ impl Publicar {
             cuentas: ModelRc::new(VecModel::from(nombres)),
             cuenta: self.cuenta.get() as i32,
             maximo: maximo as i32,
-            audiencia: self.permiso.borrow().as_ref().and_then(|p| p.audience.clone()).unwrap_or_default().into(),
+            audiencia: self
+                .permiso
+                .borrow()
+                .as_ref()
+                .and_then(|p| p.audience.as_deref().map(zumby_i18n::traducir))
+                .unwrap_or_default()
+                .into(),
         });
     }
 }
@@ -348,9 +351,8 @@ fn a_pantalla(imagen: &RgbImage) -> SharedPixelBuffer<Rgba8Pixel> {
 }
 
 fn preparar_foto(ruta: &Path, turno: u64) -> Result<Preparado, String> {
-    // TODO(i18n): con Fluent (§9).
-    let foto = visor::leer(ruta).map_err(|e| format!("No se pudo abrir la foto: {e}"))?;
-    guardar_foto(&componer(&foto, FOTO), turno).map_err(|e| format!("No se pudo preparar la foto: {e}"))
+    let foto = visor::leer(ruta).map_err(|e| t!("No se pudo abrir la foto: {e}"))?;
+    guardar_foto(&componer(&foto, FOTO), turno).map_err(|e| t!("No se pudo preparar la foto: {e}"))
 }
 
 fn guardar_foto(lista: &RgbImage, turno: u64) -> Result<Preparado, String> {
@@ -379,8 +381,7 @@ fn componer(foto: &DynamicImage, (ancho, alto): (u32, u32)) -> RgbImage {
 }
 
 fn preparar_video(ruta: &Path, turno: u64, formato: Formato) -> Result<Preparado, String> {
-    // TODO(i18n): con Fluent (§9).
-    let ffmpeg = webm::ffmpeg().ok_or("Para publicar vídeos hace falta tener ffmpeg instalado.")?;
+    let ffmpeg = webm::ffmpeg().ok_or(t!("Para publicar vídeos hace falta tener ffmpeg instalado."))?;
     let mut listo = Listo { ruta: destino(turno, "mp4"), video: true, ms: 0 };
     let (an, al) = VIDEO;
     let filtro = format!(
@@ -417,12 +418,12 @@ fn preparar_video(ruta: &Path, turno: u64, formato: Formato) -> Result<Preparado
         .arg(&listo.ruta)
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| format!("No se pudo lanzar ffmpeg: {e}"))?;
+        .map_err(|e| t!("No se pudo lanzar ffmpeg: {e}"))?;
     if !salida.status.success() {
         let error = String::from_utf8_lossy(&salida.stderr).lines().last().unwrap_or("").to_string();
-        return Err(format!("No se pudo preparar el vídeo: {error}"));
+        return Err(t!("No se pudo preparar el vídeo: {error}"));
     }
-    listo.ms = duracion_ms(&String::from_utf8_lossy(&salida.stdout)).ok_or("El vídeo está vacío.")?;
+    listo.ms = duracion_ms(&String::from_utf8_lossy(&salida.stdout)).ok_or(t!("El vídeo está vacío."))?;
     // Sin fotograma (en Windows y Linux, de momento) se ve el hueco oscuro.
     let vista = match fotograma::extraer(&listo.ruta, VIDEO.1) {
         Ok(f) => SharedPixelBuffer::clone_from_slice(f.as_raw(), f.width(), f.height()),

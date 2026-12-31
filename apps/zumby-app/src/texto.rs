@@ -58,7 +58,12 @@ pub fn una_linea(texto: &str) -> String {
 
 /// Un trozo de un mensaje en una línea, con los emoticonos de texto como emojis.
 pub fn vista_previa(texto: &str) -> String {
-    una_linea(&crate::emoticonos::mostrar_texto(texto))
+    una_linea(&crate::emoticonos::mostrar_texto(&zumby_i18n::traducir_previa(texto)))
+}
+
+/// El título de un chat. Algunos los pone Zumby («Notas personales», «Comentarios · …»).
+pub fn titulo(texto: &str) -> String {
+    una_linea(&zumby_i18n::traducir(texto))
 }
 
 /// Pictogramas de los bloques de emojis que por defecto se presentan como texto

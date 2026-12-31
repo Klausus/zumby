@@ -1,0 +1,10 @@
+[package]
+name = "zumby-i18n"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Los textos de Zumby en cada idioma"
+
+[dependencies]
+sys-locale = "0.3"
+zumby-i18n-macro = { path = "../zumby-i18n-macro" }

@@ -9,7 +9,6 @@ use crate::{Modulo, error_td, id_numerico};
 
 /// Lo que pone en el botón que abre la mini app del bot, si la tiene.
 pub fn boton(menu: Option<&types::BotMenuButton>, tipo: &enums::UserType) -> Option<String> {
-    // TODO(i18n): con Fluent (§9).
     match (menu, tipo) {
         (Some(b), _) if !b.url.is_empty() => {
             Some(if b.text.trim().is_empty() { "Abrir app".into() } else { b.text.clone() })

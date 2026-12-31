@@ -24,6 +24,7 @@ use write_fonts::tables::name::{Name, NameRecord};
 use write_fonts::tables::os2::Os2;
 use write_fonts::tables::post::Post;
 use write_fonts::types::{FWord, GlyphId, GlyphId16, NameId, Tag, UfWord};
+use zumby_i18n::t;
 
 /// Lado de las imágenes, en píxeles: un emoji grande (34 px) en una pantalla Retina mide 68.
 pub const LADO: u32 = 72;
@@ -44,7 +45,7 @@ pub fn crear(emojis: &BTreeMap<Vec<char>, Vec<u8>>, familia: &str) -> Result<Vec
     let mut caracteres: BTreeMap<char, u16> = BTreeMap::new();
     let mut secuencias: Vec<(&[char], u16)> = Vec::new();
     for (secuencia, png) in emojis {
-        let id = u16::try_from(glifos.len()).map_err(|_| "Demasiados emojis.")?;
+        let id = u16::try_from(glifos.len()).map_err(|_| t!("Demasiados emojis."))?;
         match secuencia.as_slice() {
             [] => continue,
             [c] => {
@@ -57,12 +58,12 @@ pub fn crear(emojis: &BTreeMap<Vec<char>, Vec<u8>>, familia: &str) -> Result<Vec
     let sueltos = secuencias.iter().flat_map(|(s, _)| s.iter().copied()).chain([SELECTOR]);
     for c in sueltos {
         if let Entry::Vacant(sitio) = caracteres.entry(c) {
-            sitio.insert(u16::try_from(glifos.len()).map_err(|_| "Demasiados emojis.")?);
+            sitio.insert(u16::try_from(glifos.len()).map_err(|_| t!("Demasiados emojis."))?);
             glifos.push(None);
         }
     }
 
-    let error = |e: &dyn std::fmt::Display| format!("No se pudo crear la fuente: {e}");
+    let error = |e: &dyn std::fmt::Display| t!("No se pudo crear la fuente: {e}");
     let mut f = FontBuilder::new();
     let cmap = Cmap::from_mappings(caracteres.iter().map(|(c, g)| (*c, GlyphId::new(u32::from(*g)))))
         .map_err(|e| error(&e))?;

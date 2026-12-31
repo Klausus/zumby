@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::io::{BufRead, Write};
 use std::rc::Rc;
+use zumby_i18n::t;
 
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, WindowEvent};
@@ -230,18 +231,17 @@ fn menu_edicion() {
         // SAFETY: son acciones de AppKit que contesta la vista con el foco.
         unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &titulo, accion, &tecla) }
     };
-    // TODO(i18n): con Fluent (§9).
     let menus = [
-        ("Zumby", vec![("Cerrar", sel!(performClose:), "w")]),
+        ("Zumby", vec![(t!("Cerrar"), sel!(performClose:), "w")]),
         (
-            "Edición",
+            t!("Edición"),
             vec![
-                ("Deshacer", sel!(undo:), "z"),
-                ("Rehacer", sel!(redo:), "Z"),
-                ("Cortar", sel!(cut:), "x"),
-                ("Copiar", sel!(copy:), "c"),
-                ("Pegar", sel!(paste:), "v"),
-                ("Seleccionar todo", sel!(selectAll:), "a"),
+                (t!("Deshacer"), sel!(undo:), "z"),
+                (t!("Rehacer"), sel!(redo:), "Z"),
+                (t!("Cortar"), sel!(cut:), "x"),
+                (t!("Copiar"), sel!(copy:), "c"),
+                (t!("Pegar"), sel!(paste:), "v"),
+                (t!("Seleccionar todo"), sel!(selectAll:), "a"),
             ],
         ),
     ];

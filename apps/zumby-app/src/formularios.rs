@@ -10,6 +10,7 @@ use zumby_core::protocolo::{ContactCard, PollAnonymity, PollLimits, SendContactP
 
 use crate::conversacion::Conversacion;
 use crate::{App, FilaAgenda, lista};
+use zumby_i18n::t;
 
 /// Contactos que se enseñan a la vez: para el resto está el buscador.
 const MAXIMO: usize = 200;
@@ -248,7 +249,6 @@ impl Conversacion {
 
     /// Si ha fallado, el formulario se queda como estaba para volver a intentarlo.
     pub fn tarjeta_enviada(&self, error: Option<&str>) {
-        // TODO(i18n): con Fluent (§9).
         match error {
             None => {
                 self.tomar_respuesta();
@@ -257,7 +257,7 @@ impl Conversacion {
             }
             Some(e) => {
                 self.ventana.set_enviando_formulario(false);
-                self.ventana.set_error_formulario(format!("No se pudo enviar: {e}").into());
+                self.ventana.set_error_formulario(t!("No se pudo enviar: {e}").into());
             }
         }
     }
@@ -265,47 +265,45 @@ impl Conversacion {
 
 /// La pregunta y las opciones ya limpias, o qué les pasa.
 fn revisar_encuesta(pregunta: &str, opciones: &[String], l: &PollLimits) -> Result<(String, Vec<String>), String> {
-    // TODO(i18n): con Fluent (§9).
     let pregunta = pregunta.trim().to_string();
     if pregunta.is_empty() {
-        return Err("Falta la pregunta.".into());
+        return Err(t!("Falta la pregunta.").into());
     }
     let largo = |t: &str| t.chars().count();
     let sobran = |t: &str, maximo: u32| largo(t).saturating_sub(maximo as usize);
     if sobran(&pregunta, l.question_length) > 0 {
         let (sobran, maximo) = (sobran(&pregunta, l.question_length), l.question_length);
-        return Err(format!("A la pregunta le sobran {sobran} letras (como mucho, {maximo})."));
+        return Err(t!("A la pregunta le sobran {sobran} letras (como mucho, {maximo})."));
     }
     let opciones: Vec<String> = opciones.iter().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect();
     if opciones.len() < 2 {
-        return Err("Escribe al menos dos opciones.".into());
+        return Err(t!("Escribe al menos dos opciones.").into());
     }
     if let Some(o) = opciones.iter().find(|o| sobran(o, l.option_length) > 0) {
         let trozo: String = o.chars().take(20).collect();
-        return Err(format!("La opción «{trozo}…» es demasiado larga (como mucho, {} letras).", l.option_length));
+        return Err(t!("La opción «{trozo}…» es demasiado larga (como mucho, {} letras).", l.option_length));
     }
     let mut vistas = HashSet::new();
     if let Some(o) = opciones.iter().find(|o| !vistas.insert(o.as_str())) {
-        return Err(format!("La opción «{o}» está repetida."));
+        return Err(t!("La opción «{o}» está repetida."));
     }
     Ok((pregunta, opciones))
 }
 
 fn revisar_contacto([nombre, telefono, correo, empresa]: &[&str; 4]) -> Result<ContactCard, String> {
-    // TODO(i18n): con Fluent (§9).
     let nombre = nombre.trim();
     if nombre.is_empty() {
-        return Err("Falta el nombre.".into());
+        return Err(t!("Falta el nombre.").into());
     }
     let telefono = telefono.trim();
     let cifras = telefono.chars().filter(char::is_ascii_digit).count();
     let raro = telefono.chars().any(|c| !c.is_ascii_digit() && !" +-().".contains(c));
     if !telefono.starts_with('+') || raro || !(7..=15).contains(&cifras) {
-        return Err("Escribe el teléfono con el prefijo del país: +34 600 000 000.".into());
+        return Err(t!("Escribe el teléfono con el prefijo del país: +34 600 000 000.").into());
     }
     let correo = correo.trim();
     if !correo.is_empty() && (!correo.contains('@') || correo.contains(char::is_whitespace)) {
-        return Err("El correo no parece válido.".into());
+        return Err(t!("El correo no parece válido.").into());
     }
     Ok(ContactCard {
         name: nombre.into(),

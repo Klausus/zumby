@@ -14,6 +14,7 @@ use zumby_core::protocolo::{ChatKind, ChatSummary, FoundChat, FoundPost, FoundPo
 
 use crate::canales::compacto;
 use crate::{App, FiltroCuenta, VentanaDescubrir, conversacion, cuentas, enlaces, lista};
+use zumby_i18n::t;
 
 /// Se busca pasado este rato desde la última tecla.
 const RETARDO: Duration = Duration::from_millis(400);
@@ -211,11 +212,10 @@ impl Descubrir {
             return self.cambiar_publicaciones(app, texto, retardo);
         }
         let cuenta = self.cuenta.borrow().clone();
-        // TODO(i18n): con Fluent (§9).
         let estado = if cuenta.is_empty() {
-            "Para buscar hace falta una cuenta activa.".to_string()
+            t!("Para buscar hace falta una cuenta activa.").to_string()
         } else if !texto.is_empty() && texto.trim_start_matches('@').chars().count() < MINIMO {
-            format!("Escribe al menos {MINIMO} letras.")
+            t!("Escribe al menos {MINIMO} letras.")
         } else {
             let turno = self.turno.get();
             let texto = enlaces::invitacion(texto).unwrap_or_else(|| texto.to_string());
@@ -226,7 +226,7 @@ impl Descubrir {
                     }
                 });
             });
-            "Buscando…".to_string()
+            t!("Buscando…").to_string()
         };
         self.ventana.set_estado(estado.into());
         self.pintar(app);
@@ -239,9 +239,8 @@ impl Descubrir {
     /// Con el tipo «Publicaciones»: las etiquetas se buscan al escribir; las palabras, que se
     /// gastan, al pulsar Intro o «Buscar».
     fn cambiar_publicaciones(self: &Rc<Self>, app: &Rc<App>, texto: &str, retardo: Duration) {
-        // TODO(i18n): con Fluent (§9).
         let estado = if self.cuenta.borrow().is_empty() {
-            "Para buscar hace falta una cuenta activa."
+            t!("Para buscar hace falta una cuenta activa.")
         } else if es_etiqueta(texto) {
             self.pedir_publicaciones(app, texto, retardo);
             return self.pintar(app);
@@ -249,9 +248,9 @@ impl Descubrir {
             // Cuántas quedan.
             self.limites.set(None);
             app.nucleo.buscar_publicaciones(&self.cuenta.borrow(), "", "", self.turno.get());
-            "Busca en lo que publican los canales: una #etiqueta o unas palabras."
+            t!("Busca en lo que publican los canales: una #etiqueta o unas palabras.")
         } else {
-            "Pulsa Intro o «Buscar»."
+            t!("Pulsa Intro o «Buscar».")
         };
         self.ventana.set_estado(estado.into());
         self.pintar(app);
@@ -268,7 +267,7 @@ impl Descubrir {
         });
         self.publicaciones.borrow_mut().clear();
         self.siguiente.borrow_mut().take();
-        self.ventana.set_estado("Buscando…".into());
+        self.ventana.set_estado(t!("Buscando…").into());
         self.pintar(app);
     }
 
@@ -277,10 +276,9 @@ impl Descubrir {
         if turno != self.turno.get() || !self.en_publicaciones() {
             return;
         }
-        // TODO(i18n): con Fluent (§9).
         let consulta = self.consulta.borrow().clone();
         let estado = match resultado {
-            Err(e) => Some(format!("No se pudo buscar: {e}")),
+            Err(e) => Some(t!("No se pudo buscar: {e}")),
             Ok(r) => {
                 if r.limits.is_some() {
                     self.limites.set(r.limits);
@@ -289,11 +287,11 @@ impl Descubrir {
                 *self.siguiente.borrow_mut() = r.next_offset;
                 let vacio = self.publicaciones.borrow().is_empty();
                 if r.exceeded {
-                    Some("Ya no quedan búsquedas por palabras hoy. Prueba con una #etiqueta.".into())
+                    Some(t!("Ya no quedan búsquedas por palabras hoy. Prueba con una #etiqueta.").into())
                 } else if consulta.is_empty() {
                     None
                 } else if vacio {
-                    Some(format!("Ninguna publicación con «{consulta}»."))
+                    Some(t!("Ninguna publicación con «{consulta}»."))
                 } else {
                     Some(String::new())
                 }
@@ -316,14 +314,14 @@ impl Descubrir {
             .iter()
             .map(|p| {
                 let (fondo, tinta) = conversacion::colores_avatar(&p.chat.chat.title);
-                let vistas = p.message.views.map(|n| format!("{} visualizaciones", compacto(n)));
+                let vistas = p.message.views.map(|n| t!("{} visualizaciones", compacto(n)));
                 let partes = [
                     p.chat.username.as_ref().map(|u| format!("@{u}")),
                     Some(conversacion::fecha_corta(p.message.date)),
                     vistas,
                 ];
                 crate::PublicacionEncontrada {
-                    canal: crate::texto::una_linea(&p.chat.chat.title).into(),
+                    canal: crate::texto::titulo(&p.chat.chat.title).into(),
                     detalle: partes.into_iter().flatten().collect::<Vec<_>>().join(" · ").into(),
                     texto: crate::texto::vista_previa(&conversacion::descripcion(&p.message.content)).into(),
                     iniciales: conversacion::iniciales(&p.chat.chat.title).into(),
@@ -343,7 +341,7 @@ impl Descubrir {
         let Some(p) = self.publicaciones.borrow().get(i).cloned() else { return };
         let cuenta = self.cuenta.borrow().clone();
         if let Err(e) = app.nucleo.ver_publico(&cuenta, &p.chat.chat) {
-            return self.fallo(&format!("No se pudo abrir: {e}"));
+            return self.fallo(&t!("No se pudo abrir: {e}"));
         }
         if let Some(c) = app.abrir_conversacion(&cuenta, &p.chat.chat.id) {
             c.ir_a_mensaje(app, &p.message.id);
@@ -355,7 +353,6 @@ impl Descubrir {
         if turno != self.turno.get() {
             return;
         }
-        // TODO(i18n): con Fluent (§9).
         let consulta = self.consulta.borrow().clone();
         let estado = match resultados {
             Ok(v) => {
@@ -363,12 +360,12 @@ impl Descubrir {
                 *self.encontrados.borrow_mut() = v;
                 match (vacio, consulta.is_empty()) {
                     (false, _) => String::new(),
-                    (true, true) => "Escribe un nombre, un @nombre o un enlace.".into(),
-                    (true, false) => format!("No se ha encontrado nada con «{consulta}»."),
+                    (true, true) => t!("Escribe un nombre, un @nombre o un enlace.").into(),
+                    (true, false) => t!("No se ha encontrado nada con «{consulta}»."),
                 }
             }
-            Err(e) if enlaces::invitacion(&consulta).is_some() => format!("No se puede usar la invitación: {e}."),
-            Err(e) => format!("No se pudo buscar: {e}"),
+            Err(e) if enlaces::invitacion(&consulta).is_some() => t!("No se puede usar la invitación: {e}."),
+            Err(e) => t!("No se pudo buscar: {e}"),
         };
         self.ventana.set_estado(estado.into());
         self.pintar(app);
@@ -411,7 +408,7 @@ impl Descubrir {
             let (fondo, tinta) = conversacion::colores_avatar(&c.title);
             crate::PublicoEncontrado {
                 id: c.id.as_str().into(),
-                titulo: crate::texto::una_linea(&c.title).into(),
+                titulo: crate::texto::titulo(&c.title).into(),
                 detalle: detalle.into(),
                 iniciales: conversacion::iniciales(&c.title).into(),
                 foto: crate::fotos::clave(&cuenta, c.photo.as_deref()),
@@ -420,6 +417,7 @@ impl Descubrir {
                 grupo: c.kind == ChatKind::Group,
                 bot: c.kind == ChatKind::Bot,
                 accion: accion(c.kind, dentro).into(),
+                solo_ver: matches!(c.kind, ChatKind::Bot | ChatKind::Direct),
                 dentro,
                 ..Default::default()
             }
@@ -436,19 +434,18 @@ impl Descubrir {
             let cuantos = e.monthly_users.or(e.chat.members);
             let mut texto = detalle(e.chat.kind, e.username.as_deref(), cuantos);
             if e.invite.is_some() {
-                // TODO(i18n): con Fluent (§9).
-                texto = texto.replacen("Canal", "Canal privado", 1).replacen("Grupo", "Grupo privado", 1);
+                texto =
+                    texto.replacen(t!("Canal"), t!("Canal privado"), 1).replacen(t!("Grupo"), t!("Grupo privado"), 1);
                 if let Some(d) = &e.description {
                     texto = format!("{texto} · {}", crate::texto::una_linea(d));
                 }
             }
             let mut f = fila(&e.chat, texto, dentro);
             if e.needs_approval && !dentro {
-                f.accion = "Pedir entrar".into();
+                f.accion = t!("Pedir entrar").into();
             }
             crate::PublicoEncontrado { verificado: e.verified, sospechoso: e.suspicious, ..f }
         }));
-        // TODO(i18n): con Fluent (§9).
         let otros = filas.is_empty() && !encontrados.is_empty();
         self.ventana.set_sin_de_este_tipo(otros);
         self.ventana.set_recomendados(self.consulta.borrow().is_empty() && !filas.is_empty());
@@ -460,14 +457,13 @@ impl Descubrir {
         let cuenta = self.cuenta.borrow().clone();
         let privado = self.encontrados.borrow().iter().any(|e| e.chat.id == id && e.invite.is_some());
         if privado {
-            // TODO(i18n): con Fluent (§9).
-            return self.fallo("Es privado: para ver los mensajes hay que entrar.");
+            return self.fallo(t!("Es privado: para ver los mensajes hay que entrar."));
         }
         let encontrado = self.encontrados.borrow().iter().find(|e| e.chat.id == id).map(|e| e.chat.clone());
         if let Some(chat) = encontrado
             && let Err(e) = app.nucleo.ver_publico(&cuenta, &chat)
         {
-            return self.fallo(&format!("No se pudo abrir: {e}"));
+            return self.fallo(&t!("No se pudo abrir: {e}"));
         }
         app.abrir_conversacion(&cuenta, id);
     }
@@ -496,13 +492,12 @@ fn es_etiqueta(texto: &str) -> bool {
 
 /// «Te quedan 7 búsquedas por palabras hoy…».
 fn limites(l: &PostSearchLimits) -> String {
-    // TODO(i18n): con Fluent (§9).
     let quedan = match l.remaining {
-        0 => "No te quedan búsquedas por palabras hoy".to_string(),
-        1 => "Te queda 1 búsqueda por palabras hoy".to_string(),
-        n => format!("Te quedan {n} búsquedas por palabras hoy"),
+        0 => t!("No te quedan búsquedas por palabras hoy").to_string(),
+        1 => t!("Te queda 1 búsqueda por palabras hoy").to_string(),
+        n => t!("Te quedan {n} búsquedas por palabras hoy"),
     };
-    format!("{quedan}. Las #etiquetas no gastan.")
+    t!("{quedan}. Las #etiquetas no gastan.")
 }
 
 fn clave_tipo(tipo: ChatKind) -> &'static str {
@@ -516,28 +511,26 @@ fn clave_tipo(tipo: ChatKind) -> &'static str {
 
 /// Lo que pone a la derecha: el botón o, si ya está en la lista, que lo está.
 fn accion(tipo: ChatKind, dentro: bool) -> &'static str {
-    // TODO(i18n): con Fluent (§9).
     match (tipo, dentro) {
-        (ChatKind::Channel, true) => "Siguiendo",
-        (_, true) => "En tu lista",
-        (ChatKind::Channel, false) => "Seguir",
-        (ChatKind::Group, false) => "Unirse",
-        (_, false) => "Abrir",
+        (ChatKind::Channel, true) => t!("Siguiendo"),
+        (_, true) => t!("En tu lista"),
+        (ChatKind::Channel, false) => t!("Seguir"),
+        (ChatKind::Group, false) => t!("Unirse"),
+        (_, false) => t!("Abrir"),
     }
 }
 
 /// «Canal · @rustaldia · 12,4 mil seguidores».
 fn detalle(tipo: ChatKind, usuario: Option<&str>, cuantos: Option<u32>) -> String {
-    // TODO(i18n): con Fluent (§9).
     let (nombre, uno, varios) = match tipo {
-        ChatKind::Channel => ("Canal", "seguidor", "seguidores"),
-        ChatKind::Group => ("Grupo", "participante", "participantes"),
-        ChatKind::Bot => ("Bot", "usuario al mes", "usuarios al mes"),
-        ChatKind::Direct => ("Persona", "", ""),
+        ChatKind::Channel => (t!("Canal"), t!("seguidor"), t!("seguidores")),
+        ChatKind::Group => (t!("Grupo"), t!("participante"), t!("participantes")),
+        ChatKind::Bot => (t!("Bot"), t!("usuario al mes"), t!("usuarios al mes")),
+        ChatKind::Direct => (t!("Persona"), "", ""),
     };
     let cuantos = cuantos.filter(|_| tipo != ChatKind::Direct).map(|n| match n {
         1 => format!("1 {uno}"),
-        1_000_000.. => format!("{} de {varios}", compacto(n)),
+        1_000_000.. => t!("{} de {varios}", compacto(n)),
         _ => format!("{} {varios}", compacto(n)),
     });
     let partes = [Some(nombre.to_string()), usuario.map(|u| format!("@{u}")), cuantos];

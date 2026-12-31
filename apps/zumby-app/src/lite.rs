@@ -17,6 +17,7 @@ use zumby_core::protocolo::{ChatKind, ChatSummary};
 
 use crate::conversacion::{self, Conversacion};
 use crate::{App, EstadoModulo, FilaLite, PestanaLite, VentanaConversacion};
+use zumby_i18n::t;
 
 /// Veces que cambia de color una pestaña con mensajes nuevos antes de quedarse naranja.
 const PARPADEOS: u32 = 6;
@@ -218,7 +219,7 @@ impl Lite {
             return Some(i);
         }
         let titulo = match app.nucleo.chat(cuenta, chat) {
-            Ok(Some(r)) => crate::texto::una_linea(&r.title),
+            Ok(Some(r)) => crate::texto::titulo(&r.title),
             Ok(None) => return None,
             Err(e) => {
                 eprintln!("[zumby] no se pudo leer el chat: {e}");
@@ -242,6 +243,13 @@ impl Lite {
         app.conversaciones.borrow_mut().remove(&(c.cuenta.clone(), c.chat.clone()));
         // Se suelta fuera del callback que la está quitando.
         Timer::single_shot(Duration::ZERO, move || drop(c));
+    }
+
+    /// Vuelve a poner la pestaña activa, para cambiar de idioma.
+    pub fn volver_a_montar(&self, app: &Rc<App>) {
+        let Some(i) = self.activa.get() else { return };
+        self.desmontar(app);
+        self.activar(app, i);
     }
 
     pub fn activar(&self, app: &Rc<App>, i: usize) {
@@ -449,15 +457,14 @@ impl Lite {
 
     /// "1 ventana · 3 pestañas abiertas" (más las conversaciones sacadas a su ventana).
     fn pintar_resumen(&self, app: &App) {
-        // TODO(i18n): con Fluent (§9).
         let fuera = app.conversaciones.borrow().len() - usize::from(self.conversacion.borrow().is_some());
         let ventanas = 1 + fuera;
         let pestanas = self.pestanas.borrow().len();
-        let ventanas = if ventanas == 1 { "1 ventana".to_string() } else { format!("{ventanas} ventanas") };
+        let ventanas = if ventanas == 1 { t!("1 ventana").to_string() } else { t!("{ventanas} ventanas") };
         let pestanas = match pestanas {
-            0 => "ninguna pestaña abierta".to_string(),
-            1 => "1 pestaña abierta".to_string(),
-            n => format!("{n} pestañas abiertas"),
+            0 => t!("ninguna pestaña abierta").to_string(),
+            1 => t!("1 pestaña abierta").to_string(),
+            n => t!("{n} pestañas abiertas"),
         };
         self.ventana.set_resumen_lite(format!("{ventanas} · {pestanas}").into());
     }
@@ -467,12 +474,11 @@ impl Lite {
         v.set_foto_perfil(foto);
         v.set_nombre_perfil(nombre.into());
         v.set_iniciales_perfil(conversacion::iniciales(nombre).into());
-        // TODO(i18n): con Fluent (§9).
         let (texto, color) = match estado {
-            "ausente" => ("Ausente", Color::from_rgb_u8(0xe0, 0xa1, 0x00)),
-            "ocupado" => ("Ocupado", Color::from_rgb_u8(0xd1, 0x34, 0x38)),
-            "desconectado" => ("Sin conexión", Color::from_rgb_u8(0x9a, 0xa6, 0xb3)),
-            _ => ("Disponible", Color::from_rgb_u8(0x2f, 0x9e, 0x44)),
+            "ausente" => (t!("Ausente"), Color::from_rgb_u8(0xe0, 0xa1, 0x00)),
+            "ocupado" => (t!("Ocupado"), Color::from_rgb_u8(0xd1, 0x34, 0x38)),
+            "invisible" => (t!("Sin conexión"), Color::from_rgb_u8(0x9a, 0xa6, 0xb3)),
+            _ => (t!("Disponible"), Color::from_rgb_u8(0x2f, 0x9e, 0x44)),
         };
         v.set_estado_perfil(texto.into());
         v.set_color_perfil(color);
@@ -513,7 +519,7 @@ fn filas(
                 anillo,
                 cuenta: cuenta.to_string().into(),
                 id: c.id.as_str().into(),
-                titulo: crate::texto::una_linea(&c.title).into(),
+                titulo: crate::texto::titulo(&c.title).into(),
                 preview: crate::texto::vista_previa(c.last_message.as_deref().unwrap_or_default()).into(),
                 hora: c.last_activity.map(conversacion::hora_corta).unwrap_or_default().into(),
                 unread: c.unread.min(i32::MAX as u32) as i32,

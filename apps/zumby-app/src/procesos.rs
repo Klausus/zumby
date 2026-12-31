@@ -132,7 +132,12 @@ pub fn porcentaje_cpu(antes_ns: u64, ahora_ns: u64, pasado: std::time::Duration)
 
 /// "0,4 %", "12 %".
 pub fn texto_cpu(porcentaje: f32) -> String {
-    if porcentaje < 10.0 { format!("{porcentaje:.1} %").replace('.', ",") } else { format!("{porcentaje:.0} %") }
+    let n = if porcentaje < 10.0 {
+        format!("{porcentaje:.1}").replace('.', zumby_i18n::coma())
+    } else {
+        format!("{porcentaje:.0}")
+    };
+    zumby_i18n::t!("{n} %")
 }
 
 #[cfg(test)]

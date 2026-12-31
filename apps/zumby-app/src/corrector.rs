@@ -1,7 +1,9 @@
-//! Corrector ortográfico con `spellbook` y el diccionario de español de LibreOffice.
+//! Corrector ortográfico con `spellbook` y los diccionarios de LibreOffice, en el idioma de la app.
 
 use std::collections::HashSet;
 use std::path::Path;
+
+use zumby_i18n::Idioma;
 
 pub struct Corrector {
     diccionario: spellbook::Dictionary,
@@ -14,9 +16,13 @@ pub struct Dudosa {
 }
 
 impl Corrector {
-    pub fn cargar(carpeta: &Path) -> Result<Self, Box<dyn std::error::Error>> {
-        let aff = std::fs::read_to_string(carpeta.join("es_ES.aff"))?;
-        let dic = std::fs::read_to_string(carpeta.join("es_ES.dic"))?;
+    pub fn cargar(carpeta: &Path, idioma: Idioma) -> Result<Self, Box<dyn std::error::Error>> {
+        let nombre = match idioma {
+            Idioma::Espanol => "es_ES",
+            Idioma::Ingles => "en_US",
+        };
+        let aff = std::fs::read_to_string(carpeta.join(nombre).with_extension("aff"))?;
+        let dic = std::fs::read_to_string(carpeta.join(nombre).with_extension("dic"))?;
         let diccionario = spellbook::Dictionary::new(&aff, &dic).map_err(|e| format!("{e}"))?;
         Ok(Self { diccionario })
     }

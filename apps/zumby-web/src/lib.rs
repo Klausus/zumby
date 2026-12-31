@@ -49,7 +49,9 @@ pub enum Contenido {
 impl Contenido {
     pub fn titulo(&self) -> String {
         match self {
-            Contenido::Video(ruta) => format!("Vídeo · {}", ruta.file_name().unwrap_or_default().to_string_lossy()),
+            Contenido::Video(ruta) => {
+                zumby_i18n::t!("Vídeo · {}", ruta.file_name().unwrap_or_default().to_string_lossy())
+            }
             Contenido::YouTube { .. } => "YouTube".to_string(),
             Contenido::Url(url) => url.clone(),
         }

@@ -196,6 +196,6 @@ fn texto_rpc(e: &RpcError) -> String {
     if e.code >= 1000 {
         e.message.clone()
     } else {
-        format!("el módulo respondió con un error {}: {}", e.code, e.message)
+        format!("el módulo respondió con un error {}: {e}", e.code, e = e.message)
     }
 }

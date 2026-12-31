@@ -492,7 +492,6 @@ impl Almacen {
             )
             .optional()?;
         let Some((contenido, borrado)) = ultimo else { return Ok(()) };
-        // TODO(i18n): con Fluent (§9).
         let vista = if borrado {
             "Se eliminó este mensaje".to_string()
         } else {
@@ -879,7 +878,6 @@ fn vista_previa(contenido: &MessageContent) -> String {
         MessageContent::Poll(_) => Some("📊 Encuesta"),
         MessageContent::Contact { .. } => Some("👤 Contacto"),
     };
-    // TODO(i18n): las etiquetas se traducirán con Fluent (CLAUDE.md §9).
     let completo = match (etiqueta, texto.is_empty()) {
         (Some(e), true) => e.to_string(),
         (Some(e), false) => format!("{e}: {texto}"),

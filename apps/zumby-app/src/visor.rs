@@ -14,6 +14,7 @@ use std::rc::Rc;
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, SharedString};
 
 use crate::{App, VentanaVisor};
+use zumby_i18n::t;
 
 /// Lado mayor con el que se decodifica una foto (4096² son 64 MB).
 const LADO_MAXIMO: u32 = 4096;
@@ -134,8 +135,7 @@ impl Visor {
         w.set_titulo(foto.autor.as_str().into());
         w.set_subtitulo(foto.cuando.as_str().into());
         w.set_pie(foto.pie.as_str().into());
-        // TODO(i18n): con Fluent (§9).
-        w.set_posicion(if fotos.len() > 1 { format!("{} de {}", i + 1, fotos.len()).into() } else { "".into() });
+        w.set_posicion(if fotos.len() > 1 { t!("{} de {}", i + 1, fotos.len()).into() } else { "".into() });
         w.set_hay_anterior(i > 0);
         w.set_hay_siguiente(i + 1 < fotos.len());
         w.set_zoom(0.0);
@@ -145,11 +145,11 @@ impl Visor {
         self.turno.set(turno);
         match &foto.ruta {
             Some(ruta) => {
-                w.set_estado("Cargando…".into());
+                w.set_estado(t!("Cargando…").into());
                 decodificar(ruta.clone(), turno);
             }
             None => {
-                w.set_estado("Descargando…".into());
+                w.set_estado(t!("Descargando…").into());
                 app.nucleo.descargar(&self.cuenta.borrow(), &foto.fichero);
             }
         }
@@ -172,10 +172,10 @@ impl Visor {
         }
         match ruta {
             Ok(r) => {
-                self.ventana.set_estado("Cargando…".into());
+                self.ventana.set_estado(t!("Cargando…").into());
                 decodificar(r.clone(), self.turno.get());
             }
-            Err(_) => self.ventana.set_estado("No se pudo descargar la foto".into()),
+            Err(_) => self.ventana.set_estado(t!("No se pudo descargar la foto").into()),
         }
     }
 
@@ -192,7 +192,7 @@ impl Visor {
             }
             Err(e) => {
                 eprintln!("[zumby] no se pudo abrir la foto: {e}");
-                self.ventana.set_estado("No se pudo abrir la foto".into());
+                self.ventana.set_estado(t!("No se pudo abrir la foto").into());
             }
         }
     }
@@ -204,14 +204,13 @@ impl Visor {
         let Some(ruta) = foto.ruta.clone() else { return };
         let nombre = nombre_para_guardar(&ruta, foto.fecha);
         drop(fotos);
-        // TODO(i18n): con Fluent (§9).
-        let Some(destino) = rfd::FileDialog::new().set_title("Guardar la foto").set_file_name(nombre).save_file()
+        let Some(destino) = rfd::FileDialog::new().set_title(t!("Guardar la foto")).set_file_name(nombre).save_file()
         else {
             return;
         };
         if let Err(e) = std::fs::copy(&ruta, &destino) {
             eprintln!("[zumby] no se pudo guardar la foto en {}: {e}", destino.display());
-            self.ventana.set_estado(format!("No se pudo guardar: {e}").into());
+            self.ventana.set_estado(t!("No se pudo guardar: {e}").into());
         }
     }
 }
@@ -222,7 +221,7 @@ fn nombre_para_guardar(ruta: &Path, fecha: i64) -> String {
     let extension = ruta.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "jpg".into());
     let cuando = chrono::Local.timestamp_opt(fecha, 0).single().map(|t| t.format("%Y-%m-%d %H.%M").to_string());
     match cuando {
-        Some(c) => format!("foto {c}.{extension}"),
+        Some(c) => t!("foto {c}.{extension}"),
         None => format!("foto.{extension}"),
     }
 }

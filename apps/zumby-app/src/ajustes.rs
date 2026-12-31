@@ -13,6 +13,7 @@ use slint::{Color, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, Vec
 use crate::cuentas::{self, Servicio};
 use crate::sonidos::{self, Evento};
 use crate::{App, CuentaAjustes, EstadoVisible, FilaConsumo, ServicioAjustes, VentanaAjustes, procesos};
+use zumby_i18n::t;
 
 /// Cada cuánto se vuelve a medir la memoria con la ventana abierta.
 const REFRESCO: Duration = Duration::from_secs(2);
@@ -45,14 +46,6 @@ impl Ajustes {
         v.set_sistema_disponible(crate::avisos::sistema_disponible());
         v.set_render_actual(app.render_actual.as_str().into());
         v.set_carpeta_datos(app.datos.display().to_string().into());
-        v.set_donde_clave(
-            if app.clave_en_fichero {
-                "en el fichero clave-dev de esa carpeta (modo desarrollo)"
-            } else {
-                "en el llavero del sistema"
-            }
-            .into(),
-        );
         crate::paquetes::conectar(v, app);
         a.refrescar(app);
 
@@ -202,8 +195,17 @@ impl Ajustes {
     /// Todo lo que sale de las preferencias y de las cuentas.
     pub fn refrescar(&self, app: &App) {
         let v = &self.ventana;
+        v.set_donde_clave(
+            if app.clave_en_fichero {
+                t!("en el fichero clave-dev de esa carpeta (modo desarrollo)")
+            } else {
+                t!("en el llavero del sistema")
+            }
+            .into(),
+        );
         {
             let p = app.prefs();
+            v.set_idioma(p.idioma.as_str().into());
             v.set_video(p.video.as_str().into());
             v.set_imagenes(p.imagenes.as_str().into());
             v.set_imagenes_lista(p.imagenes_lista);
@@ -264,7 +266,7 @@ impl Ajustes {
             let color = crate::etiqueta_cuenta(&c.id).1;
             let mut f = fila(
                 cuentas::nombre(&c.id),
-                format!("Módulo de {} · {}", c.servicio.nombre(), texto_estado(&estado)),
+                t!("Módulo de {} · {}", c.servicio.nombre(), texto_estado(&estado)),
                 color,
             );
             match app.nucleo.pid(&c.id) {
@@ -276,7 +278,7 @@ impl Ajustes {
                 None => {
                     f.apagado = true;
                     f.detalle =
-                        format!("Módulo de {} · {} · no se ejecuta", c.servicio.nombre(), texto_estado(&estado)).into();
+                        t!("Módulo de {} · {} · no se ejecuta", c.servicio.nombre(), texto_estado(&estado)).into();
                     filas.push((f, None, None));
                 }
             }
@@ -284,10 +286,10 @@ impl Ajustes {
 
         // Otros procesos que ha abierto Zumby (el visor de vídeo en ventana aparte, VLC…).
         for pid in procesos::hijos(yo).into_iter().filter(|p| !modulos.contains(p)) {
-            let ejecutable = procesos::nombre(pid).unwrap_or_else(|| format!("proceso {pid}"));
+            let ejecutable = procesos::nombre(pid).unwrap_or_else(|| t!("proceso {pid}"));
             let (nombre, detalle) = match ejecutable.as_str() {
-                "zumby-web" => ("Visor".to_string(), "Un vídeo en ventana aparte o una mini app".to_string()),
-                _ => (ejecutable, "Abierto por Zumby".to_string()),
+                "zumby-web" => (t!("Visor").to_string(), t!("Un vídeo en ventana aparte o una mini app").to_string()),
+                _ => (ejecutable, t!("Abierto por Zumby").to_string()),
             };
             let (memoria, cpu) = medir(pid);
             filas.push((fila(nombre, detalle, Color::from_rgb_u8(0x7a, 0x5a, 0xb0)), memoria, cpu));
@@ -311,7 +313,7 @@ impl Ajustes {
             })
             .collect();
         modelo.push(FilaConsumo {
-            nombre: "Total".into(),
+            nombre: t!("Total").into(),
             cpu: cpu_total.map_or_else(|| "…".into(), procesos::texto_cpu).into(),
             memoria: procesos::texto_memoria(memoria_total).into(),
             total: true,
@@ -365,8 +367,10 @@ impl Ajustes {
 
     /// «Añadir…»: elige un fichero, lo copia a la carpeta de sonidos y lo pone para ese momento.
     fn anadir_sonido(&self, app: &App, evento: Evento) {
-        let elegido =
-            rfd::FileDialog::new().set_title("Elige un sonido").add_filter("Sonido", sonidos::EXTENSIONES).pick_file();
+        let elegido = rfd::FileDialog::new()
+            .set_title(t!("Elige un sonido"))
+            .add_filter(t!("Sonido"), sonidos::EXTENSIONES)
+            .pick_file();
         let Some(origen) = elegido else { return };
         match sonidos::importar(&app.datos, &origen) {
             Ok(valor) => {
@@ -436,7 +440,6 @@ fn servicios(app: &App) -> (Vec<ServicioAjustes>, u64) {
                 let estado = estados.get(&c.id).cloned().unwrap_or(EstadoVisible::Conectando);
                 let bytes = app.nucleo.pid(&c.id).and_then(procesos::medir_memoria);
                 memoria_servicio += bytes.unwrap_or(0);
-                // TODO(i18n): con Fluent (§9).
                 let mut detalle = texto_estado(&estado);
                 if let Some(b) = bytes {
                     detalle.push_str(" · ");
@@ -460,17 +463,17 @@ fn servicios(app: &App) -> (Vec<ServicioAjustes>, u64) {
                     alias: alias.into(),
                     color: if estado == EstadoVisible::Conectada { verde } else { ambar },
                     pausada: matches!(estado, EstadoVisible::EnPausa | EstadoVisible::Pausada(_)),
-                    quitar: if servicio == Servicio::Pruebas { "Quitar" } else { "Cerrar sesión" }.into(),
+                    quitar: if servicio == Servicio::Pruebas { t!("Quitar") } else { t!("Cerrar sesión") }.into(),
                 }
             })
             .collect();
         total += memoria_servicio;
         let n = cuentas.len();
         let resumen = match (activado, n) {
-            (false, _) => "desactivado".to_string(),
-            (true, 0) => "sin cuentas".into(),
+            (false, _) => t!("desactivado").to_string(),
+            (true, 0) => t!("sin cuentas").into(),
             (true, n) => {
-                let cuentas = if n == 1 { "1 cuenta".to_string() } else { format!("{n} cuentas") };
+                let cuentas = if n == 1 { t!("1 cuenta").to_string() } else { t!("{n} cuentas") };
                 // Todas en pausa: no gastan nada.
                 if memoria_servicio == 0 {
                     cuentas
@@ -497,7 +500,7 @@ fn servicios(app: &App) -> (Vec<ServicioAjustes>, u64) {
         color: Color::from_rgb_u8(0x9a, 0xa6, 0xb3),
         disponible: false,
         activado: false,
-        resumen: "próximamente".into(),
+        resumen: t!("próximamente").into(),
         cuentas: ModelRc::default(),
     };
 
@@ -515,41 +518,40 @@ fn servicios(app: &App) -> (Vec<ServicioAjustes>, u64) {
     (v, total)
 }
 
-/// Las ventanas abiertas, que van dentro del proceso de Zumby. TODO(i18n): con Fluent (§9).
+/// Las ventanas abiertas, que van dentro del proceso de Zumby.
 fn ventanas_abiertas(app: &App) -> String {
     let conversaciones = app.conversaciones.borrow();
     let videos = conversaciones.values().filter(|c| c.video_abierto()).count();
-    let mut partes = vec!["lista de contactos".to_string()];
+    let mut partes = vec![t!("lista de contactos").to_string()];
     let plural = |n: usize, uno: &str, varios: &str| if n == 1 { format!("1 {uno}") } else { format!("{n} {varios}") };
     if !conversaciones.is_empty() {
-        partes.push(plural(conversaciones.len(), "conversación", "conversaciones"));
+        partes.push(plural(conversaciones.len(), t!("conversación"), t!("conversaciones")));
     }
-    partes.push("Ajustes".into());
+    partes.push(t!("Ajustes").into());
     let avisos = app.avisos.cuantos();
     if avisos > 0 {
-        partes.push(plural(avisos, "aviso", "avisos"));
+        partes.push(plural(avisos, t!("aviso"), t!("avisos")));
     }
     if !app.vinculaciones.borrow().is_empty() {
-        partes.push("Añadir cuenta".into());
+        partes.push(t!("Añadir cuenta").into());
     }
     let total = 2 + conversaciones.len() + avisos + app.vinculaciones.borrow().len();
-    let mut texto = format!("Interfaz y núcleo · {total} ventanas: {}", partes.join(", "));
+    let mut texto = t!("Interfaz y núcleo · {total} ventanas: {}", partes.join(", "));
     if videos > 0 {
-        texto.push_str(&format!(" · {} dentro del chat", plural(videos, "vídeo", "vídeos")));
+        texto.push_str(&t!(" · {} dentro del chat", plural(videos, t!("vídeo"), t!("vídeos"))));
     }
     texto
 }
 
 fn texto_estado(estado: &EstadoVisible) -> String {
-    // TODO(i18n): con Fluent (§9).
     match estado {
-        EstadoVisible::Conectada => "conectada".to_string(),
-        EstadoVisible::Conectando => "conectando…".into(),
-        EstadoVisible::SinVincular => "sin vincular".into(),
+        EstadoVisible::Conectada => t!("conectada").to_string(),
+        EstadoVisible::Conectando => t!("conectando…").into(),
+        EstadoVisible::SinVincular => t!("sin vincular").into(),
         EstadoVisible::Reconectando(d) => d.clone(),
-        EstadoVisible::Pausada(m) => format!("detenida: {m}"),
-        EstadoVisible::EnPausa => "en pausa".into(),
-        EstadoVisible::Parada => "parada".into(),
+        EstadoVisible::Pausada(m) => t!("detenida: {e}", e = m),
+        EstadoVisible::EnPausa => t!("en pausa").into(),
+        EstadoVisible::Parada => t!("parada").into(),
     }
 }
 

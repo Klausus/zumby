@@ -16,6 +16,7 @@ use zumby_core::protocolo::{
 use crate::conversacion::Conversacion;
 use crate::medios::{Decodificada, Peticion};
 use crate::{App, BotonBot, Comando, Encontrado, FilaBotones, FilaTeclas, TipoBoton};
+use zumby_i18n::{marca, t};
 
 /// Los comandos dentro de un texto (`/ayuda`) son enlaces de este tipo. Solo los crea la app: un
 /// enlace que llegue en un mensaje con esta forma no se admite (ver `markdown`).
@@ -120,7 +121,7 @@ fn subtitulo(bot: &BotInfo, descripcion: Option<&str>) -> String {
     let usuario = bot.username.as_ref().map(|u| format!("@{u}"));
     let descripcion = descripcion.map(crate::texto::una_linea);
     let partes: Vec<String> = usuario.into_iter().chain(descripcion).filter(|p| !p.is_empty()).collect();
-    if partes.is_empty() { "Bot".into() } else { partes.join(" · ") }
+    if partes.is_empty() { t!("Bot").into() } else { partes.join(" · ") }
 }
 
 impl Conversacion {
@@ -129,7 +130,7 @@ impl Conversacion {
         self.ventana.set_subtitulo(subtitulo(bot, descripcion).into());
         self.bot.comandos.replace(bot.commands.clone());
         self.ventana.set_con_comandos(!bot.commands.is_empty());
-        let boton = bot.web_app.as_deref().map(crate::texto::una_linea).unwrap_or_default();
+        let boton = bot.web_app.as_deref().map(crate::texto::titulo).unwrap_or_default();
         self.ventana.set_boton_app(boton.into());
         self.filtrar_comandos();
     }
@@ -193,7 +194,7 @@ impl Conversacion {
         drop(b);
         v.set_buscando_bot(conocido);
         if conocido && v.get_encontrado().row_count() == 0 {
-            v.set_estado_busqueda("Buscando…".into());
+            v.set_estado_busqueda(t!("Buscando…").into());
         }
         let (app, cuenta, chat) = (Rc::downgrade(app), self.cuenta.clone(), self.chat.clone());
         self.bot.espera.start(TimerMode::SingleShot, RETARDO_BUSQUEDA, move || {
@@ -229,7 +230,6 @@ impl Conversacion {
             }
             return;
         }
-        // TODO(i18n): con Fluent (§9).
         let (filas, estado) = match resultados {
             // No es un bot (o no busca): es un mensaje que empieza por una mención.
             Ok(r) if r.query_id.is_empty() => (Vec::new(), String::new()),
@@ -240,12 +240,12 @@ impl Conversacion {
                 let filas: Vec<Encontrado> = r.results.iter().map(fila_encontrado).collect();
                 b.siguiente = r.next_offset;
                 b.resultados = r.results.into_iter().map(|x| (r.query_id.clone(), x)).collect();
-                let estado = if filas.is_empty() { "Sin resultados" } else { "" };
+                let estado = if filas.is_empty() { t!("Sin resultados") } else { "" };
                 (filas, estado.to_string())
             }
             Err(e) => {
                 eprintln!("[zumby] la búsqueda con el bot ha fallado: {e}");
-                (Vec::new(), "El bot no ha contestado a la búsqueda.".into())
+                (Vec::new(), t!("El bot no ha contestado a la búsqueda.").into())
             }
         };
         drop(b);
@@ -396,11 +396,10 @@ impl Conversacion {
         let Ok(Some(g)) = app.nucleo.mensaje(&self.cuenta, &self.chat, id) else { return };
         let (Ok(f), Ok(c)) = (u32::try_from(fila), u32::try_from(columna)) else { return };
         let Some(boton) = g.mensaje.buttons.get(f as usize).and_then(|x| x.get(c as usize)) else { return };
-        // TODO(i18n): con Fluent (§9).
         match &boton.action {
             ButtonAction::Callback | ButtonAction::Inline | ButtonAction::InlineOther => {
                 self.bot.en_otro_chat.set(boton.action == ButtonAction::InlineOther);
-                let texto = format!("Has pulsado «{}»…", crate::texto::una_linea(&boton.text));
+                let texto = t!("Has pulsado «{}»…", crate::texto::una_linea(&boton.text));
                 self.envio.avisar(self, texto, false);
                 // Lo que conteste se tiene que ver, aunque se haya subido para leer el menú.
                 self.ventana.set_seguir(true);
@@ -409,7 +408,7 @@ impl Conversacion {
             ButtonAction::Url { url } => self.preguntar_web(app, url),
             ButtonAction::Copy { value } => {
                 self.ventana.invoke_copiar_texto(value.into());
-                self.avisar_un_rato("Copiado.".into());
+                self.avisar_un_rato(t!("Copiado.").into());
             }
             // Las mini apps guardadas por versiones anteriores están como «no soportado»: se pregunta.
             ButtonAction::WebApp | ButtonAction::Unsupported => {
@@ -422,7 +421,7 @@ impl Conversacion {
     /// Lo que contesta el bot a un botón.
     pub fn respuesta_boton(&self, app: &App, respuesta: Result<PressButtonResult, String>) {
         match respuesta {
-            Err(e) => self.envio.avisar(self, format!("El botón no ha funcionado: {e}"), true),
+            Err(e) => self.envio.avisar(self, t!("El botón no ha funcionado: {e}"), true),
             Ok(PressButtonResult { compose: Some(texto), .. }) if self.bot.en_otro_chat.get() => {
                 self.avisar_un_rato(String::new());
                 self.elegir_donde_escribir(app, texto);
@@ -453,19 +452,17 @@ impl Conversacion {
             return self.abrir_web(app, url);
         }
         self.bot.pregunta.replace(Some(Pregunta::Web(url.to_string())));
-        self.dialogo("¿Abrir esta web en el navegador?", url, "Abrir", true);
+        self.dialogo(t!("¿Abrir esta web en el navegador?"), url, t!("Abrir"), true);
     }
 
     /// La primera vez con cada bot.
     pub fn preguntar_miniapp(&self, origen: WebAppSource, bot: String, nombre: &str) {
         self.bot.pregunta.replace(Some(Pregunta::MiniApp { origen, bot }));
-        // TODO(i18n): con Fluent (§9).
         let nombre = crate::texto::una_linea(nombre);
-        let texto = format!(
-            "Es una web de «{nombre}», no de Zumby ni de Telegram. Sabrá tu nombre, tu usuario y tu foto de \
-             Telegram, y verá tu dirección IP.\n\nSi aceptas, no se vuelve a preguntar con este bot."
+        let texto = t!(
+            "Es una web de «{nombre}», no de Zumby ni de Telegram. Sabrá tu nombre, tu usuario y tu foto de Telegram, y verá tu dirección IP.\n\nSi aceptas, no se vuelve a preguntar con este bot."
         );
-        self.dialogo(&format!("¿Abrir la mini app de {nombre}?"), &texto, "Abrir", false);
+        self.dialogo(&t!("¿Abrir la mini app de {nombre}?"), &texto, t!("Abrir"), false);
     }
 
     /// `accion`: el botón que la hace; vacío, solo «Aceptar». `direccion`: se parte por cualquier letra.
@@ -563,8 +560,22 @@ impl Conversacion {
 }
 
 fn fila_encontrado(r: &InlineResult) -> Encontrado {
+    // Lo que pone el módulo si el resultado no tiene título.
+    const TIPOS: [&str; 10] = [
+        marca!("Artículo"),
+        marca!("Audio"),
+        marca!("Vídeo"),
+        marca!("Foto"),
+        marca!("Documento"),
+        marca!("Nota de voz"),
+        marca!("Contacto"),
+        marca!("Lugar"),
+        marca!("Ubicación"),
+        marca!("Juego"),
+    ];
+    let titulo = TIPOS.iter().find(|t| **t == r.title).map_or(r.title.as_str(), |t| zumby_i18n::t(t));
     Encontrado {
-        titulo: crate::texto::una_linea(&r.title).into(),
+        titulo: crate::texto::una_linea(titulo).into(),
         descripcion: crate::texto::una_linea(&r.description).into(),
         miniatura: Image::default(),
         con_miniatura: false,

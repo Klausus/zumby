@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use slint::Color;
 use zumby_core::nucleo::DescripcionCuenta;
+use zumby_i18n::t;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CuentaGuardada {
@@ -68,7 +69,7 @@ impl Servicio {
 
     pub fn nombre(self) -> &'static str {
         match self {
-            Self::Pruebas => "Pruebas",
+            Self::Pruebas => t!("Pruebas"),
             Self::Telegram => "Telegram",
             Self::Signal => "Signal",
         }
@@ -179,7 +180,7 @@ pub fn descripcion(
 
 /// Nombre del servicio de la cuenta ("Telegram").
 pub fn servicio(cuenta: &str) -> &'static str {
-    Servicio::de_cuenta(cuenta).map_or("Cuenta", Servicio::nombre)
+    Servicio::de_cuenta(cuenta).map_or(t!("Cuenta"), Servicio::nombre)
 }
 
 /// Nombre de la cuenta para mostrar: el servicio y el nombre que le haya puesto el usuario

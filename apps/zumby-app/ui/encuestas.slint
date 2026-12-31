@@ -161,7 +161,7 @@ component Dato inherits Rectangle {
     border-radius: 4px;
     background: zona.has-hover ? #e3eefb : transparent;
     accessible-role: button;
-    accessible-label: "Copiar " + root.texto;
+    accessible-label: @tr("Copiar {}", root.texto);
     accessible-action-default => {
         root.clicked();
     }
@@ -178,7 +178,7 @@ component Dato inherits Rectangle {
         }
 
         Text {
-            text: "Copiar";
+            text: @tr("Copiar");
             color: Estilo.secundario;
             font-size: 11px;
             vertical-alignment: center;

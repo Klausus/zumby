@@ -8706,6 +8706,7 @@ dependencies = [
  "wry",
  "zip",
  "zumby-core",
+ "zumby-i18n",
  "zumby-web",
 ]
 
@@ -8722,6 +8723,18 @@ dependencies = [
  "tokio",
  "zumby-protocol",
 ]
+
+[[package]]
+name = "zumby-i18n"
+version = "0.0.1"
+dependencies = [
+ "sys-locale",
+ "zumby-i18n-macro",
+]
+
+[[package]]
+name = "zumby-i18n-macro"
+version = "0.0.1"
 
 [[package]]
 name = "zumby-mod-fake"
@@ -8777,6 +8790,7 @@ dependencies = [
  "serde_json",
  "tao",
  "wry",
+ "zumby-i18n",
 ]
 
 [[package]]

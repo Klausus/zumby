@@ -63,7 +63,7 @@ export component ListaEstados inherits Rectangle {
             height: 40px;
             background: zona-publicar.has-hover ? #eef5fd : transparent;
             accessible-role: button;
-            accessible-label: "Publicar un estado";
+            accessible-label: @tr("Publicar un estado");
             HorizontalLayout {
                 padding-left: 14px;
                 spacing: 8px;
@@ -80,7 +80,7 @@ export component ListaEstados inherits Rectangle {
                 }
 
                 Text {
-                    text: "Publicar un estado…";
+                    text: @tr("Publicar un estado…");
                     color: #1f4f8a;
                     font-size: 12px;
                     font-weight: 600;
@@ -247,7 +247,7 @@ export component ListaEstados inherits Rectangle {
         Text {
             // Con márgenes (un Text no tiene relleno).
             height: 40px;
-            text: "Desaparecen solos, casi siempre a las 24 horas. Al abrir uno,\nquien lo publicó puede ver que lo has visto.";
+            text: @tr("Desaparecen solos, casi siempre a las 24 horas. Al abrir uno,\nquien lo publicó puede ver que lo has visto.");
             color: Estilo.secundario-2;
             font-size: 11px;
             horizontal-alignment: center;
@@ -289,7 +289,7 @@ component BotonOscuro inherits Rectangle {
 }
 
 export component VentanaEstados inherits Window {
-    title: "Zumby · Estados";
+    title: "Zumby · " + @tr("Estados");
     no-frame: true;
     background: transparent;
     preferred-width: 900px;
@@ -423,7 +423,7 @@ export component VentanaEstados inherits Window {
             VerticalLayout {
                 padding: 1px;
                 BarraTitulo {
-                    titulo: "Estados";
+                    titulo: @tr("Estados");
                     maximizar: true;
                     arrastrar => {
                         root.arrastrar();
@@ -445,7 +445,7 @@ export component VentanaEstados inherits Window {
                         width: 300px;
                         background: #fbfdff;
                         filas: root.filas;
-                        vacio: "No hay estados recientes.";
+                        vacio: @tr("No hay estados recientes.");
                         puede-publicar: root.puede-publicar;
                         publicar => {
                             root.publicar();
@@ -463,7 +463,7 @@ export component VentanaEstados inherits Window {
                         background: #0f1722;
                         border-bottom-right-radius: 7px;
                         if root.tipo == 0: Text {
-                            text: "Elige un estado de la lista";
+                            text: @tr("Elige un estado de la lista");
                             color: #b8c4d2;
                         }
 
@@ -564,7 +564,7 @@ export component VentanaEstados inherits Window {
                                 VerticalLayout {
                                     alignment: center;
                                     BotonOscuro {
-                                        nombre: root.pausado ? "Seguir" : "Pausar";
+                                        nombre: root.pausado ? @tr("Reanudar") : @tr("Pausar");
                                         icono: root.pausado ? "M 5 3 L 13 8 L 5 13 Z" : "M 5 3 L 5 13 M 11 3 L 11 13";
                                         clicked => {
                                             root.pausar();
@@ -575,7 +575,7 @@ export component VentanaEstados inherits Window {
                                 if root.tipo == 3: VerticalLayout {
                                     alignment: center;
                                     BotonOscuro {
-                                        nombre: root.sin-sonido ? "Activar el sonido" : "Quitar el sonido";
+                                        nombre: root.sin-sonido ? @tr("Activar el sonido") : @tr("Quitar el sonido");
                                         icono: "M 2 6 L 5 6 L 9 3 L 9 13 L 5 10 L 2 10 Z"
                                             + (root.sin-sonido ? " M 11.5 6 L 15 10 M 15 6 L 11.5 10" : " M 11.5 5.5 A 3.5 3.5 0 0 1 11.5 10.5");
                                         clicked => {
@@ -587,7 +587,7 @@ export component VentanaEstados inherits Window {
                                     alignment: center;
                                     Pildora {
                                         height: 28px;
-                                        texto: root.oculto ? "Dejar de ocultar" : "Ocultar";
+                                        texto: root.oculto ? @tr("Dejar de ocultar") : @tr("Ocultar");
                                         clicked => {
                                             root.ocultar();
                                         }
@@ -596,7 +596,7 @@ export component VentanaEstados inherits Window {
                                 VerticalLayout {
                                     alignment: center;
                                     BotonOscuro {
-                                        nombre: "Dejar de ver";
+                                        nombre: @tr("Dejar de ver");
                                         icono: "M 4 4 L 12 12 M 12 4 L 4 12";
                                         clicked => {
                                             root.dejar-de-ver();
@@ -613,7 +613,7 @@ export component VentanaEstados inherits Window {
                                     BotonOscuro {
                                         lado: 36px;
                                         redondo: true;
-                                        nombre: "Estado anterior";
+                                        nombre: @tr("Estado anterior");
                                         icono: "M 10 3 L 5 8 L 10 13";
                                         clicked => {
                                             root.anterior();
@@ -651,7 +651,7 @@ export component VentanaEstados inherits Window {
                                         alignment: center;
                                         spacing: 10px;
                                         Text {
-                                            text: root.tipo == 3 ? "Este vídeo se abre en una ventana aparte." : root.estado;
+                                            text: root.tipo == 3 ? @tr("Este vídeo se abre en una ventana aparte.") : root.estado;
                                             color: #b8c4d2;
                                             horizontal-alignment: center;
                                             wrap: word-wrap;
@@ -662,7 +662,7 @@ export component VentanaEstados inherits Window {
                                             BotonOscuro {
                                                 lado: 44px;
                                                 redondo: true;
-                                                nombre: "Ver el vídeo";
+                                                nombre: @tr("Ver el vídeo");
                                                 icono: "M 5 3 L 13 8 L 5 13 Z";
                                                 clicked => {
                                                     root.abrir-video-fuera();
@@ -697,7 +697,7 @@ export component VentanaEstados inherits Window {
                                     BotonOscuro {
                                         lado: 36px;
                                         redondo: true;
-                                        nombre: "Estado siguiente";
+                                        nombre: @tr("Estado siguiente");
                                         icono: "M 6 3 L 11 8 L 6 13";
                                         clicked => {
                                             root.siguiente();
@@ -774,7 +774,7 @@ export component VentanaEstados inherits Window {
                                             alignment: center;
                                             Pildora {
                                                 height: 26px;
-                                                texto: "Ver más";
+                                                texto: @tr("Ver más");
                                                 clicked => {
                                                     root.ver-mas-espectadores();
                                                 }
@@ -819,21 +819,21 @@ export component VentanaEstados inherits Window {
                                 if root.propio && !root.eliminando: VerticalLayout {
                                     alignment: center;
                                     Pildora {
-                                        texto: "Eliminar…";
+                                        texto: @tr("Eliminar…");
                                         clicked => {
                                             root.eliminando = true;
                                         }
                                     }
                                 }
                                 if root.propio && root.eliminando: Text {
-                                    text: "¿Eliminarlo para todos?";
+                                    text: @tr("¿Eliminarlo para todos?");
                                     color: #ffffff;
                                     vertical-alignment: center;
                                 }
                                 if root.propio && root.eliminando: VerticalLayout {
                                     alignment: center;
                                     Pildora {
-                                        texto: "Eliminar";
+                                        texto: @tr("Eliminar");
                                         peligro: true;
                                         clicked => {
                                             root.eliminando = false;
@@ -844,7 +844,7 @@ export component VentanaEstados inherits Window {
                                 if root.propio && root.eliminando: VerticalLayout {
                                     alignment: center;
                                     Pildora {
-                                        texto: "Cancelar";
+                                        texto: @tr("Cancelar");
                                         clicked => {
                                             root.eliminando = false;
                                         }
@@ -884,7 +884,7 @@ export component VentanaEstados inherits Window {
                                         x: 14px;
                                         width: parent.width - 28px;
                                         overflow: elide;
-                                        text: "Responder a " + root.nombre-corto + "...";
+                                        text: @tr("Responder a {}...", root.nombre-corto);
                                         color: #ffffff99;
                                     }
                                 }
@@ -895,7 +895,7 @@ export component VentanaEstados inherits Window {
                                     border-radius: 18px;
                                     background: r.elegida ? #1f6fd1 : zona-reaccion.has-hover ? #ffffff40 : #ffffff1f;
                                     accessible-role: button;
-                                    accessible-label: "Reaccionar con " + r.dibujo;
+                                    accessible-label: @tr("Reaccionar con {}", r.dibujo);
                                     Text {
                                         text: r.dibujo;
                                         font-family: Estilo.fuente-emojis;
@@ -916,9 +916,9 @@ export component VentanaEstados inherits Window {
                                     background: @linear-gradient(180deg, #3d8be6 0%, #1f6fd1 100%);
                                     opacity: respuesta.text == "" ? 0.5 : 1;
                                     accessible-role: button;
-                                    accessible-label: "Enviar la respuesta";
+                                    accessible-label: @tr("Enviar la respuesta");
                                     Text {
-                                        text: "Enviar";
+                                        text: @tr("Enviar");
                                         color: #ffffff;
                                         font-size: 12px;
                                         font-weight: 600;

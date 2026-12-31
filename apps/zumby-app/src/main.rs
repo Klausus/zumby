@@ -72,6 +72,7 @@
 //!
 //! `SLINT_BACKEND` tiene prioridad sobre `--render`. `ZUMBY_RECURSOS` indica dónde están la
 //! fuente de emojis y el diccionario (por defecto, `datos-dev/descargas` en el repositorio).
+use zumby_i18n::t;
 
 slint::include_modules!();
 
@@ -166,6 +167,7 @@ struct Opciones {
     captura: Option<PathBuf>,
     espera: Option<u64>,
     modo: Option<String>,
+    idioma: Option<String>,
     adjuntar: Option<String>,
     simular_grabacion: bool,
     subir: bool,
@@ -205,6 +207,7 @@ fn opciones() -> Opciones {
         captura: None,
         espera: None,
         modo: None,
+        idioma: None,
         adjuntar: None,
         simular_grabacion: false,
         subir: false,
@@ -254,6 +257,7 @@ fn opciones() -> Opciones {
             "--enviar" => o.enviar = args.next(),
             "--avisos" => o.avisos = args.next(),
             "--modo" => o.modo = args.next(),
+            "--idioma" => o.idioma = args.next(),
             "--ajustes" => o.ajustes = args.next().and_then(|s| s.parse().ok()),
             "--pestana" => o.pestana = args.next().and_then(|n| n.parse().ok()),
             "--estados" => o.estados = args.next(),
@@ -276,7 +280,7 @@ pub struct App {
     conversaciones: RefCell<HashMap<(String, String), Rc<Conversacion>>>,
     /// Ventanas abiertas en total (para escalonarlas).
     abiertas: Cell<usize>,
-    corrector: Option<mpsc::Sender<PeticionCorrector>>,
+    corrector: mpsc::Sender<PeticionCorrector>,
     pub sonido: sonido::Sonido,
     /// En Wayland no se puede mover la ventana: tiembla el contenido (§8).
     pub temblor_contenido: bool,
@@ -366,20 +370,18 @@ enum EstadoVisible {
     EnPausa,
     Parada,
 }
-
-/// TODO(i18n): con Fluent (§9).
 fn texto_historial(estado: &HistorySyncEvent) -> String {
-    let mensajes = |n: u32| if n == 1 { "1 mensaje".to_string() } else { format!("{n} mensajes") };
+    let mensajes = |n: u32| if n == 1 { t!("1 mensaje").to_string() } else { t!("{n} mensajes") };
     match estado {
-        HistorySyncEvent::Waiting => "el móvil prepara el historial…".into(),
-        HistorySyncEvent::Downloading { percent: Some(n) } => format!("bajando el historial… {n} %"),
-        HistorySyncEvent::Downloading { percent: None } => "bajando el historial…".into(),
-        HistorySyncEvent::Importing { messages: 0 } => "guardando el historial…".into(),
-        HistorySyncEvent::Importing { messages } => format!("guardando el historial… {}", mensajes(*messages)),
-        HistorySyncEvent::Done { messages: 0 } => "el historial ya estaba al día".into(),
-        HistorySyncEvent::Done { messages } => format!("historial listo, {}", mensajes(*messages)),
-        HistorySyncEvent::Declined => "el móvil no manda el historial".into(),
-        HistorySyncEvent::Failed { reason } => format!("no llegó el historial ({reason})"),
+        HistorySyncEvent::Waiting => t!("el móvil prepara el historial…").into(),
+        HistorySyncEvent::Downloading { percent: Some(n) } => t!("bajando el historial… {n} %"),
+        HistorySyncEvent::Downloading { percent: None } => t!("bajando el historial…").into(),
+        HistorySyncEvent::Importing { messages: 0 } => t!("guardando el historial…").into(),
+        HistorySyncEvent::Importing { messages } => t!("guardando el historial… {}", mensajes(*messages)),
+        HistorySyncEvent::Done { messages: 0 } => t!("el historial ya estaba al día").into(),
+        HistorySyncEvent::Done { messages } => t!("historial listo, {}", mensajes(*messages)),
+        HistorySyncEvent::Declined => t!("el móvil no manda el historial").into(),
+        HistorySyncEvent::Failed { reason } => t!("no llegó el historial ({e})", e = reason),
     }
 }
 
@@ -586,6 +588,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let prefs = lista::Preferencias::cargar(&datos);
     emoticonos::ajustar(&prefs);
+    let idioma = op.idioma.clone().unwrap_or_else(|| prefs.idioma.clone());
+    zumby_i18n::poner(idioma_elegido(&idioma));
 
     // Renderizado elegido por el usuario (§2). Se decide antes de crear ninguna ventana.
     let gpu = op.render_gpu.unwrap_or(prefs.render == "gpu");
@@ -601,18 +605,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let recursos = carpeta_recursos();
     let paquetes = paquetes::Paquetes::cargar(&datos, &recursos);
     paquetes.aplicar(&prefs);
-    let corrector = match corrector::Corrector::cargar(&recursos) {
-        Ok(c) => Some(hilo_corrector(c)),
-        Err(e) => {
-            eprintln!("[zumby] sin corrector ortográfico ({e})");
-            None
-        }
-    };
+    let corrector = hilo_corrector(recursos.clone());
 
     // La clave que cifra las bases (§3): del llavero, salvo al desarrollar.
     let clave =
         if desarrollo && !op.llavero { Clave::de_fichero(&datos.join("clave-dev")) } else { Clave::del_llavero() }
-            .map_err(|e| format!("no se pudo obtener la clave de cifrado: {e}"))?;
+            .map_err(|e| t!("no se pudo obtener la clave de cifrado: {e}"))?;
     let guardadas = cuentas::cargar(&datos, desarrollo);
     let descripciones = guardadas
         .iter()
@@ -630,6 +628,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     })?;
 
     let principal = MainWindow::new()?;
+    // Al crear la primera ventana, Slint se pone en el idioma del sistema.
+    poner_idioma(&idioma);
     paquetes::vestir(&principal);
     fotos::vestir(&principal);
     let app = Rc::new(App {
@@ -695,6 +695,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
             });
         }
+    }
+    if let Some(idioma) = op.accion.as_deref().and_then(|a| a.strip_prefix("idioma:")).map(str::to_string) {
+        let app = app.clone();
+        Timer::single_shot(Duration::from_secs(3), move || app.cambiar_idioma(&idioma));
     }
     if let Some(texto) = op.accion.as_deref().and_then(|a| a.strip_prefix("perfil:")).map(str::to_string) {
         let app = app.clone();
@@ -1108,11 +1112,9 @@ impl App {
                 let visible = match estado {
                     EstadoCuenta::Arrancando => EstadoVisible::Conectando,
                     EstadoCuenta::Conectada { .. } => EstadoVisible::Conectada,
-                    // TODO(i18n): con Fluent (§9).
-                    EstadoCuenta::Reiniciando { intento, espera } => EstadoVisible::Reconectando(format!(
-                        "se ha caído; reintento {intento} en {} s",
-                        espera.as_secs()
-                    )),
+                    EstadoCuenta::Reiniciando { intento, espera } => {
+                        EstadoVisible::Reconectando(t!("se ha caído; reintento {intento} en {} s", espera.as_secs()))
+                    }
                     EstadoCuenta::Pausada { motivo } => EstadoVisible::Pausada(motivo),
                     EstadoCuenta::EnPausa => EstadoVisible::EnPausa,
                     EstadoCuenta::Parada => EstadoVisible::Parada,
@@ -1211,6 +1213,7 @@ impl App {
                 }
             }
             Aviso::Fallo { cuenta, chat, error } => {
+                let error = zumby_i18n::traducir(&error);
                 let abierta = self.conversaciones.borrow().get(&(cuenta.clone(), chat)).cloned();
                 match abierta {
                     Some(c) => c.envio.avisar(&c, error, true),
@@ -1406,11 +1409,10 @@ impl App {
                 }
             }
             Aviso::SesionCerrada { cuenta, en_servicio } => {
-                // TODO(i18n): con Fluent (§9).
                 let texto = if en_servicio {
-                    format!("Se ha cerrado la sesión de {} y se han borrado sus datos.", cuentas::nombre(&cuenta))
+                    t!("Se ha cerrado la sesión de {} y se han borrado sus datos.", cuentas::nombre(&cuenta))
                 } else {
-                    format!(
+                    t!(
                         "Se han borrado los datos de {} en Zumby, pero el servicio no confirmó el cierre de sesión: ciérrala también desde el móvil (Dispositivos).",
                         cuentas::nombre(&cuenta)
                     )
@@ -1902,6 +1904,50 @@ impl App {
         }
     }
 
+    /// Pone toda la app en otro idioma, sin reiniciar. Los textos de las ventanas cambian solos; los
+    /// que pone el código, volviendo a rellenarlas.
+    pub fn cambiar_idioma(self: &Rc<Self>, idioma: &str) {
+        self.prefs.borrow_mut().idioma = idioma.into();
+        self.guardar_preferencias();
+        poner_idioma(idioma);
+        // Estas se vuelven a abrir cuando hagan falta.
+        let (visor, descubrir) = (self.visor.borrow().clone(), self.descubrir.borrow().clone());
+        if let Some(v) = visor {
+            v.ventana.invoke_cerrar();
+        }
+        if let Some(d) = descubrir {
+            d.ventana.invoke_cerrar();
+        }
+        historias::cerrar();
+        self.refrescar_perfil();
+        self.refrescar_modulos();
+        self.refrescar_chats();
+        let lite = self.lite();
+        let de_lite = lite.as_ref().and_then(|l| l.conversacion()).map(|c| (c.cuenta.clone(), c.chat.clone()));
+        let abiertas: Vec<_> = self
+            .conversaciones
+            .borrow()
+            .iter()
+            .filter(|(clave, _)| Some(*clave) != de_lite.as_ref())
+            .map(|((cuenta, chat), c)| {
+                let w = c.ventana.window();
+                (cuenta.clone(), chat.clone(), w.position(), w.size(), c.desde_abajo())
+            })
+            .collect();
+        for (cuenta, chat, posicion, tamano, desde_abajo) in abiertas {
+            self.cerrar_conversacion(&cuenta, &chat);
+            if let Some(c) = self.abrir_ventana(&cuenta, &chat) {
+                c.ventana.window().set_position(posicion);
+                c.ventana.window().set_size(tamano);
+                c.ir_desde_abajo(self, desde_abajo);
+            }
+        }
+        if let Some(l) = lite {
+            l.volver_a_montar(self);
+        }
+        self.refrescar_ajustes();
+    }
+
     /// Tu foto en una cuenta, si se sabe (`Fotos` en `comunes.slint`).
     pub fn foto_propia(&self, cuenta: &str) -> slint::SharedString {
         fotos::clave(cuenta, self.fotos_propias.borrow().get(cuenta).map(String::as_str))
@@ -1914,7 +1960,7 @@ impl App {
         // El nombre de una cuenta real antes que el de la de pruebas.
         let cuentas = || guardadas.iter().filter(|c| c.servicio != Servicio::Pruebas).chain(guardadas.iter());
         let nombre =
-            cuentas().find_map(|c| nombres.get(&c.id)).map_or_else(|| "Yo".to_string(), |n| texto::una_linea(n));
+            cuentas().find_map(|c| nombres.get(&c.id)).map_or_else(|| t!("Yo").to_string(), |n| texto::una_linea(n));
         let foto = cuentas().map(|c| self.foto_propia(&c.id)).find(|f| !f.is_empty()).unwrap_or_default();
         self.principal.set_foto_propia(foto);
         let prefs = self.prefs.borrow();
@@ -1946,18 +1992,17 @@ impl App {
             .iter()
             .map(|c| {
                 let estado = estados.get(&c.id).cloned().unwrap_or(EstadoVisible::Conectando);
-                // TODO(i18n): con Fluent (§9).
                 let (color, encendido, detalle) = match &estado {
                     EstadoVisible::Conectada => {
                         conectadas += 1;
-                        (verde, true, "conectada".to_string())
+                        (verde, true, t!("conectada").to_string())
                     }
-                    EstadoVisible::Conectando => (ambar, true, "conectando…".into()),
-                    EstadoVisible::SinVincular => (ambar, true, "sin vincular (pulsa para vincular)".into()),
+                    EstadoVisible::Conectando => (ambar, true, t!("conectando…").into()),
+                    EstadoVisible::SinVincular => (ambar, true, t!("sin vincular (pulsa para vincular)").into()),
                     EstadoVisible::Reconectando(d) => (ambar, true, d.clone()),
-                    EstadoVisible::Pausada(m) => (ambar, false, format!("detenida: {m}")),
-                    EstadoVisible::EnPausa => (ambar, false, "en pausa".into()),
-                    EstadoVisible::Parada => (ambar, false, "parada".into()),
+                    EstadoVisible::Pausada(m) => (ambar, false, t!("detenida: {e}", e = m)),
+                    EstadoVisible::EnPausa => (ambar, false, t!("en pausa").into()),
+                    EstadoVisible::Parada => (ambar, false, t!("parada").into()),
                 };
                 if estado != EstadoVisible::Conectada && problema.is_none() {
                     problema = Some(format!("{}: {detalle}", nombre_cuenta(&c.id)));
@@ -1972,9 +2017,9 @@ impl App {
             })
             .collect();
         let mut resumen = match conectadas {
-            0 if guardadas.is_empty() => "Sin cuentas: añade una con el botón de la persona".to_string(),
-            1 => "1 cuenta conectada".to_string(),
-            n => format!("{n} cuentas conectadas"),
+            0 if guardadas.is_empty() => t!("Sin cuentas: añade una con el botón de la persona").to_string(),
+            1 => t!("1 cuenta conectada").to_string(),
+            n => t!("{n} cuentas conectadas"),
         };
         if let Some(p) = problema {
             resumen.push_str(" · ");
@@ -2107,6 +2152,15 @@ impl App {
             Timer::single_shot(Duration::ZERO, move || {
                 if let Some(app) = APP.with(|a| a.borrow().clone()) {
                     app.cambiar_modo(&modo);
+                }
+            });
+            return;
+        }
+        if clave == "idioma" {
+            let idioma = valor.to_string();
+            Timer::single_shot(Duration::ZERO, move || {
+                if let Some(app) = APP.with(|a| a.borrow().clone()) {
+                    app.cambiar_idioma(&idioma);
                 }
             });
             return;
@@ -2256,7 +2310,7 @@ impl App {
         }
         self.nucleo.cerrar_sesion(cuenta);
         if let Some(a) = self.ajustes.borrow().as_ref() {
-            a.avisar("Cerrando la sesión…");
+            a.avisar(t!("Cerrando la sesión…"));
         }
         self.refrescar_perfil();
         self.refrescar_modulos();
@@ -2336,10 +2390,8 @@ impl App {
     }
 
     pub fn pedir_correccion(&self, ventana: &VentanaConversacion) {
-        if let Some(corrector) = &self.corrector {
-            let peticion = PeticionCorrector { texto: ventana.get_borrador().to_string(), ventana: ventana.as_weak() };
-            let _ = corrector.send(peticion);
-        }
+        let peticion = PeticionCorrector { texto: ventana.get_borrador().to_string(), ventana: ventana.as_weak() };
+        let _ = self.corrector.send(peticion);
     }
 
     fn capturar(&self, chat: &str, ruta: &Path) {
@@ -2359,13 +2411,39 @@ struct PeticionCorrector {
     ventana: slint::Weak<VentanaConversacion>,
 }
 
+/// El idioma de lo elegido en Ajustes: «es», «en» o vacío (el del sistema).
+fn idioma_elegido(idioma: &str) -> zumby_i18n::Idioma {
+    if idioma.is_empty() { zumby_i18n::Idioma::del_sistema() } else { zumby_i18n::Idioma::de(idioma) }
+}
+
+/// Pone el idioma en los textos del código y en los de las ventanas.
+fn poner_idioma(idioma: &str) {
+    let idioma = idioma_elegido(idioma);
+    zumby_i18n::poner(idioma);
+    // Para Slint, el español es el idioma del código («»).
+    let de_slint = if idioma == zumby_i18n::Idioma::Espanol { "" } else { idioma.codigo() };
+    if let Err(e) = slint::select_bundled_translation(de_slint) {
+        eprintln!("[zumby] no se pudo cambiar el idioma de las ventanas: {e}");
+    }
+}
+
 /// El corrector tarda ~60 ms en sugerir: corre en su propio hilo (§5).
-fn hilo_corrector(corrector: corrector::Corrector) -> mpsc::Sender<PeticionCorrector> {
+/// El diccionario se carga la primera vez y al cambiar de idioma.
+fn hilo_corrector(recursos: PathBuf) -> mpsc::Sender<PeticionCorrector> {
     let (tx, rx) = mpsc::channel::<PeticionCorrector>();
     std::thread::Builder::new()
         .name("corrector".into())
         .spawn(move || {
+            let mut cargado = None;
             while let Ok(peticion) = rx.recv() {
+                let idioma = zumby_i18n::actual();
+                if cargado.as_ref().is_none_or(|(i, _)| *i != idioma) {
+                    let corrector = corrector::Corrector::cargar(&recursos, idioma)
+                        .inspect_err(|e| eprintln!("[zumby] sin corrector ortográfico ({e})"))
+                        .ok();
+                    cargado = Some((idioma, corrector));
+                }
+                let Some((_, Some(corrector))) = &cargado else { continue };
                 let dudosas = corrector.revisar(&peticion.texto, 4);
                 let texto = peticion.texto;
                 let _ = peticion.ventana.upgrade_in_event_loop(move |v| {

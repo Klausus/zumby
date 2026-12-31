@@ -11,6 +11,7 @@ use unicode_normalization::UnicodeNormalization;
 use zumby_core::protocolo::{ChatKind, ChatSummary, Encryption, PresenceStatus};
 
 use crate::{FilaLista, FiltroCuenta, cuentas, presencia, texto};
+use zumby_i18n::t;
 
 /// Presencia de cada chat individual: (cuenta, chat) → estado.
 pub type Presencias = HashMap<(String, String), PresenceStatus>;
@@ -37,6 +38,8 @@ pub struct Preferencias {
     pub sonido_aviso: String,
     pub sonido_chat: String,
     pub sonido_zumbido: String,
+    /// "es", "en" o vacío: el del sistema.
+    pub idioma: String,
     /// Cómo abrir los vídeos: "integrado", "ventana", "vlc" o "navegador" (§5).
     pub video: String,
     /// Columna de imágenes de la conversación: "derecha" o "izquierda" (§5).
@@ -100,6 +103,7 @@ impl Default for Preferencias {
             sonido_aviso: String::new(),
             sonido_chat: String::new(),
             sonido_zumbido: String::new(),
+            idioma: String::new(),
             video: "integrado".into(),
             imagenes: "derecha".into(),
             zumbidos_de: "todos".into(),
@@ -225,7 +229,6 @@ pub fn filas(
     presencias: &Presencias,
     ahora: i64,
 ) -> (Vec<FilaLista>, String) {
-    // TODO(i18n): textos con Fluent (§9).
     if vista.pestana == ESTADOS {
         // Tienen su propia lista (`historias.rs`).
         return (Vec::new(), String::new());
@@ -253,16 +256,15 @@ pub fn filas(
         if vista.pestana == CANALES {
             meter(format!("canales:{cuenta}"), cuentas::nombre(cuenta), chat);
         } else if prefs.es_favorito(cuenta, &c.id) {
-            meter("favoritos".into(), "Favoritos".into(), chat);
+            meter("favoritos".into(), t!("Favoritos").into(), chat);
         } else if es_sala(c) {
-            // TODO(i18n): con Fluent (§9).
-            meter("salas".into(), "Salas (grupos grandes)".into(), chat);
+            meter("salas".into(), t!("Salas (grupos grandes)").into(), chat);
         } else if c.kind == ChatKind::Group {
-            meter("grupos".into(), "Grupos".into(), chat);
+            meter("grupos".into(), t!("Grupos").into(), chat);
         } else if c.kind == ChatKind::Bot {
-            meter("bots".into(), "Bots".into(), chat);
+            meter("bots".into(), t!("Bots").into(), chat);
         } else if presencia::desconectado(estado(cuenta, c), ahora) {
-            meter("sin-conexion".into(), "Sin conexión".into(), chat);
+            meter("sin-conexion".into(), t!("Sin conexión").into(), chat);
         } else {
             meter(format!("cuenta:{cuenta}"), cuentas::nombre(cuenta), chat);
         }
@@ -299,7 +301,7 @@ pub fn filas(
             filas.push(FilaLista {
                 cabecera: false,
                 seccion: clave.as_str().into(),
-                titulo: texto::una_linea(&c.title).into(),
+                titulo: crate::texto::titulo(&c.title).into(),
                 cuenta: cuenta.as_str().into(),
                 id: c.id.as_str().into(),
                 preview: texto::vista_previa(c.last_message.as_deref().unwrap_or_default()).into(),
@@ -325,18 +327,18 @@ pub fn filas(
     }
 
     let vacio = if !buscando.is_empty() {
-        format!("No hay nada que se llame «{}».", vista.busqueda.trim())
+        t!("No hay nada que se llame «{}».", vista.busqueda.trim())
     } else if vista.pestana == CANALES {
-        "No sigues ningún canal.".into()
+        t!("No sigues ningún canal.").into()
     } else {
-        "Todavía no hay chats. Añade una cuenta con el botón de la persona.".into()
+        t!("Todavía no hay chats. Añade una cuenta con el botón de la persona.").into()
     };
     (filas, vacio)
 }
 
 /// "Todas" y una ficha por cuenta.
 pub fn filtros(cuentas_activas: &[String], filtro: Option<&str>) -> Vec<FiltroCuenta> {
-    let mut v = vec![FiltroCuenta { id: SharedString::new(), texto: "Todas".into(), activo: filtro.is_none() }];
+    let mut v = vec![FiltroCuenta { id: SharedString::new(), texto: t!("Todas").into(), activo: filtro.is_none() }];
     v.extend(cuentas_activas.iter().map(|c| FiltroCuenta {
         id: c.as_str().into(),
         texto: cuentas::nombre(c).into(),

@@ -92,7 +92,7 @@ component Formulario inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         BotonSecundario {
-                            texto: "Cancelar";
+                            texto: @tr("Cancelar");
                             clicked => {
                                 root.cerrar();
                             }
@@ -102,7 +102,7 @@ component Formulario inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         BotonPrincipal {
-                            texto: root.enviando ? "Enviando…" : "Enviar";
+                            texto: root.enviando ? @tr("Enviando…") : @tr("Enviar");
                             clicked => {
                                 root.enviar();
                             }
@@ -121,12 +121,12 @@ export component FormularioEncuesta inherits Formulario {
     in-out property <bool> anonima;
     in property <bool> anonimato-elegible;
     callback opcion(int, string);
-    titulo: "Nueva encuesta";
+    titulo: @tr("Nueva encuesta");
     init => {
         campo-pregunta.enfocar();
     }
     campo-pregunta := Campo {
-        aviso: "Pregunta";
+        aviso: @tr("Pregunta");
     }
 
     ScrollView {
@@ -140,7 +140,7 @@ export component FormularioEncuesta inherits Formulario {
             spacing: 6px;
             alignment: start;
             for o[i] in root.opciones: Campo {
-                aviso: "Opción " + (i + 1);
+                aviso: @tr("Opción {}", i + 1);
                 texto: o;
                 editado(t) => {
                     root.opcion(i, t);
@@ -151,7 +151,7 @@ export component FormularioEncuesta inherits Formulario {
 
     Casilla {
         height: 18px;
-        texto: "Se puede elegir más de una";
+        texto: @tr("Se puede elegir más de una");
         marcada: root.multiple;
         cambiada(m) => {
             root.multiple = m;
@@ -160,7 +160,7 @@ export component FormularioEncuesta inherits Formulario {
 
     if root.anonimato-elegible: Casilla {
         height: 18px;
-        texto: "Voto anónimo";
+        texto: @tr("Voto anónimo");
         marcada: root.anonima;
         cambiada(m) => {
             root.anonima = m;
@@ -168,7 +168,7 @@ export component FormularioEncuesta inherits Formulario {
     }
 
     if !root.anonimato-elegible: Text {
-        text: root.anonima ? "El voto es anónimo." : "Todos ven quién vota cada opción.";
+        text: root.anonima ? @tr("El voto es anónimo.") : @tr("Todos ven quién vota cada opción.");
         color: Estilo.secundario;
         font-size: 11px;
     }
@@ -183,11 +183,11 @@ export component FormularioContacto inherits Formulario {
     in-out property <string> empresa <=> campo-empresa.texto;
     callback buscar(string);
     callback elegir(int);
-    titulo: "Enviar un contacto";
+    titulo: @tr("Enviar un contacto");
     if root.hay-agenda: VerticalLayout {
         spacing: 6px;
         Campo {
-            aviso: "Buscar en tus contactos...";
+            aviso: @tr("Buscar en tus contactos...");
             init => {
                 self.enfocar();
             }
@@ -203,7 +203,7 @@ export component FormularioContacto inherits Formulario {
             border-radius: 4px;
             clip: true;
             if root.agenda.length == 0: Text {
-                text: "Ningún contacto con ese nombre.";
+                text: @tr("Ningún contacto con ese nombre.");
                 color: Estilo.secundario-2;
                 font-size: 12px;
             }
@@ -246,18 +246,18 @@ export component FormularioContacto inherits Formulario {
     }
 
     campo-nombre := Campo {
-        aviso: "Nombre";
+        aviso: @tr("Nombre");
     }
 
     campo-telefono := Campo {
-        aviso: "Teléfono, con el prefijo del país";
+        aviso: @tr("Teléfono, con el prefijo del país");
     }
 
     campo-correo := Campo {
-        aviso: "Correo (opcional)";
+        aviso: @tr("Correo (opcional)");
     }
 
     campo-empresa := Campo {
-        aviso: "Empresa (opcional)";
+        aviso: @tr("Empresa (opcional)");
     }
 }

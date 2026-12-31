@@ -614,7 +614,6 @@ async fn atender_chat(m: &Arc<Modulo>, metodo: &str, params: Value, hilo: Option
                 _ => 70,
             };
             if bio.chars().count() > maximo {
-                // TODO(i18n): con Fluent (§9).
                 return Err(RpcError::new(1000, format!("Telegram solo admite {maximo} letras")));
             }
             functions::set_bio(bio.clone(), m.cliente()).await.map_err(error_td)?;
@@ -1534,10 +1533,10 @@ async fn permiso_historia(m: &Arc<Modulo>) -> Result<StoryPermission, RpcError> 
             Some("Ya tienes todos los estados que deja Telegram: elimina uno o espera a que caduque.".into())
         }
         R::WeeklyLimitExceeded(l) => {
-            Some(format!("Has llegado al límite semanal de Telegram. {}", espera(l.retry_after)))
+            Some(format!("Has llegado al límite semanal de Telegram. {e}", e = espera(l.retry_after)))
         }
         R::MonthlyLimitExceeded(l) => {
-            Some(format!("Has llegado al límite mensual de Telegram. {}", espera(l.retry_after)))
+            Some(format!("Has llegado al límite mensual de Telegram. {e}", e = espera(l.retry_after)))
         }
         R::LiveStoryIsActive(_) => Some("Tienes un directo en marcha.".into()),
     };

@@ -197,7 +197,7 @@ export component BotonDescubrir inherits Rectangle {
         background: zona.has-hover ? #eef5fd : #ffffff;
         Text {
             width: parent.width - 16px;
-            text: root.busqueda != "" ? "Buscar «" + root.busqueda + "» fuera de tu lista" : "Descubrir canales, grupos y bots";
+            text: root.busqueda != "" ? @tr("Buscar «{}» fuera de tu lista", root.busqueda) : @tr("Descubrir canales, grupos y bots");
             color: #1f4f8a;
             font-size: 12px;
             font-weight: 600;
@@ -341,15 +341,15 @@ export component MainWindow inherits Window {
 
     function texto-estado(estado: string) -> string {
         if (estado == "ausente") {
-            return "Ausente";
+            return @tr("Ausente");
         }
         if (estado == "ocupado") {
-            return "Ocupado";
+            return @tr("Ocupado");
         }
         if (estado == "invisible") {
-            return "Sin conexión";
+            return @tr("Sin conexión");
         }
-        return "Disponible";
+        return @tr("Disponible");
     }
 
     // Menú del estado propio (al pulsar el nombre).
@@ -407,7 +407,7 @@ export component MainWindow inherits Window {
 
             BarraTitulo {
                 titulo: "Zumby";
-                subtitulo: "· Chat con Zumbidos";
+                subtitulo: "· " + @tr("Chat con Zumbidos");
                 maximizar: true;
                 arrastrar => {
                     root.arrastrar();
@@ -506,7 +506,7 @@ export component MainWindow inherits Window {
                                 x: 7px;
                                 width: parent.width - 14px;
                                 height: parent.height;
-                                aviso: "Escribe un mensaje personal";
+                                aviso: @tr("Escribe un mensaje personal");
                                 texto <=> root.mensaje-personal;
                                 editado(t) => {
                                     root.mensaje-personal-editado(t);
@@ -536,7 +536,7 @@ export component MainWindow inherits Window {
                 padding-bottom: 8px;
                 spacing: 4px;
                 Pestana {
-                    texto: "Contactos";
+                    texto: @tr("Contactos");
                     activa: root.pestana == 0;
                     clicked => {
                         root.cambiar-pestana(0);
@@ -544,7 +544,7 @@ export component MainWindow inherits Window {
                 }
 
                 Pestana {
-                    texto: "Estados";
+                    texto: @tr("Estados");
                     activa: root.pestana == 1;
                     numero: root.estados-nuevos;
                     color-numero: Estilo.disponible;
@@ -554,7 +554,7 @@ export component MainWindow inherits Window {
                 }
 
                 Pestana {
-                    texto: "Canales";
+                    texto: @tr("Canales");
                     activa: root.pestana == 2;
                     numero: root.canales-sin-leer;
                     color-numero: Estilo.acento;
@@ -594,7 +594,7 @@ export component MainWindow inherits Window {
 
                         buscador := Entrada {
                             horizontal-stretch: 1;
-                            aviso: root.pestana == 2 ? "Buscar canales..." : root.pestana == 1 ? "Buscar en los estados..." : "Buscar contactos, grupos o mensajes...";
+                            aviso: root.pestana == 2 ? @tr("Buscar canales...") : root.pestana == 1 ? @tr("Buscar en los estados...") : @tr("Buscar contactos, grupos o mensajes...");
                             editado(t) => {
                                 root.buscar(t);
                             }
@@ -863,21 +863,21 @@ export component MainWindow inherits Window {
                         if !fila.cabecera: ContextMenuArea {
                             Menu {
                                 MenuItem {
-                                    title: "Abrir conversación";
+                                    title: @tr("Abrir conversación");
                                     activated => {
                                         root.abrir(fila.cuenta, fila.id);
                                     }
                                 }
 
                                 MenuItem {
-                                    title: fila.favorito ? "Quitar de favoritos" : "Añadir a favoritos";
+                                    title: fila.favorito ? @tr("Quitar de favoritos") : @tr("Añadir a favoritos");
                                     activated => {
                                         root.favorito(fila.cuenta, fila.id);
                                     }
                                 }
 
                                 MenuItem {
-                                    title: fila.silenciado ? "Quitar el silencio" : "Silenciar";
+                                    title: fila.silenciado ? @tr("Quitar el silencio") : @tr("Silenciar");
                                     activated => {
                                         root.silenciar(fila.cuenta, fila.id, !fila.silenciado);
                                     }

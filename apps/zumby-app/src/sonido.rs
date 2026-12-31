@@ -14,6 +14,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::sonidos::{Fuente, MAX_DURACION};
+use zumby_i18n::t;
 
 /// Salida de audio. Si no hay dispositivo, la app sigue sin sonido.
 pub struct Sonido {
@@ -144,7 +145,7 @@ pub fn medir_nota(ruta: &Path) -> Result<(u32, Vec<u8>), String> {
         }
     }
     if muestras == 0 {
-        return Err("no tiene sonido".into());
+        return Err(t!("no tiene sonido").into());
     }
     picos.push(pico);
     Ok((muestras.div_ceil(por_segundo) as u32, crate::grabar::onda(&picos)))

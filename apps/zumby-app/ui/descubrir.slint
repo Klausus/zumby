@@ -16,6 +16,8 @@ export struct PublicoEncontrado {
     bot: bool,
     // «Seguir», «Unirse» o «Abrir»; si ya está en la lista (`dentro`), «Siguiendo» o «En tu lista».
     accion: string,
+    // El botón enseña el chat, sin entrar ni seguirlo (los bots y las personas).
+    solo-ver: bool,
     dentro: bool,
     // El servicio dice que es el de verdad, o que es una estafa o una imitación.
     verificado: bool,
@@ -37,7 +39,7 @@ export struct PublicacionEncontrada {
 }
 
 export component VentanaDescubrir inherits Window {
-    title: "Zumby · Descubrir";
+    title: "Zumby · " + @tr("Descubrir");
     no-frame: true;
     background: transparent;
     preferred-width: 460px;
@@ -95,8 +97,8 @@ export component VentanaDescubrir inherits Window {
             VerticalLayout {
                 padding: 1px;
                 BarraTitulo {
-                    titulo: "Descubrir";
-                    subtitulo: "canales, grupos, bots y personas";
+                    titulo: @tr("Descubrir");
+                    subtitulo: @tr("canales, grupos, bots y personas");
                     arrastrar => {
                         root.arrastrar();
                     }
@@ -126,7 +128,7 @@ export component VentanaDescubrir inherits Window {
                             x: 10px;
                             width: parent.width - 20px;
                             height: parent.height;
-                            aviso: root.en-publicaciones ? "#etiqueta o palabras" : "Nombre, @nombre o enlace";
+                            aviso: root.en-publicaciones ? @tr("#etiqueta o palabras") : @tr("Nombre, @nombre o enlace");
                             texto <=> root.consulta;
                             editado(t) => {
                                 root.buscar(t);
@@ -139,7 +141,7 @@ export component VentanaDescubrir inherits Window {
                     if root.en-publicaciones: VerticalLayout {
                         alignment: center;
                         BotonSecundario {
-                            texto: "Buscar";
+                            texto: @tr("Buscar");
                             habilitado: root.puede-buscar;
                             clicked => {
                                 root.buscar-ya();
@@ -152,8 +154,8 @@ export component VentanaDescubrir inherits Window {
                         spacing: 6px;
                         alignment: start;
                         for t in [
-                            { id: "", texto: "Todo" },
-                            { id: "publicaciones", texto: "Publicaciones" },
+                            { id: "", texto: @tr("Todo") },
+                            { id: "publicaciones", texto: @tr("Publicaciones") },
                         ]: FichaFiltro {
                             texto: t.texto;
                             activa: root.tipo == t.id;
@@ -167,12 +169,12 @@ export component VentanaDescubrir inherits Window {
                         spacing: 6px;
                         alignment: start;
                         for t in [
-                            { id: "", texto: "Todo" },
-                            { id: "canales", texto: "Canales" },
-                            { id: "grupos", texto: "Grupos" },
-                            { id: "bots", texto: "Bots" },
-                            { id: "personas", texto: "Personas" },
-                            { id: "publicaciones", texto: "Publicaciones" },
+                            { id: "", texto: @tr("Todo") },
+                            { id: "canales", texto: @tr("Canales") },
+                            { id: "grupos", texto: @tr("Grupos") },
+                            { id: "bots", texto: @tr("Bots") },
+                            { id: "personas", texto: @tr("Personas") },
+                            { id: "publicaciones", texto: @tr("Publicaciones") },
                         ]: FichaFiltro {
                             texto: t.texto;
                             activa: root.tipo == t.id;
@@ -209,7 +211,7 @@ export component VentanaDescubrir inherits Window {
                     }
 
                     if root.recomendados: Text {
-                        text: "Canales recomendados para ti";
+                        text: @tr("Canales recomendados para ti");
                         color: Estilo.cabecera-grupo;
                         font-size: 12px;
                         font-weight: 600;
@@ -227,7 +229,7 @@ export component VentanaDescubrir inherits Window {
                         x: 24px;
                         y: root.canales.length == 0 && root.publicaciones.length == 0 ? (parent.height - self.height) / 2 : parent.height - self.height - 12px;
                         width: parent.width - 48px;
-                        text: root.sin-de-este-tipo ? "Hay resultados, pero ninguno de este tipo." : root.estado;
+                        text: root.sin-de-este-tipo ? @tr("Hay resultados, pero ninguno de este tipo.") : root.estado;
                         color: Estilo.secundario-2;
                         horizontal-alignment: center;
                         wrap: word-wrap;
@@ -287,13 +289,13 @@ export component VentanaDescubrir inherits Window {
                                             }
 
                                             if p.verificado: Text {
-                                                text: "✓ Verificado";
+                                                text: @tr("✓ Verificado");
                                                 color: Estilo.acento;
                                                 font-size: 11px;
                                                 vertical-alignment: center;
                                             }
                                             if p.sospechoso: Text {
-                                                text: "Posible estafa";
+                                                text: @tr("Posible estafa");
                                                 color: #a42a25;
                                                 font-size: 11px;
                                                 font-weight: 600;
@@ -324,7 +326,7 @@ export component VentanaDescubrir inherits Window {
                             if i == root.publicaciones.length - 1 && root.hay-mas: BotonSecundario {
                                 y: fila-p.height + 7px;
                                 x: (parent.width - self.width) / 2;
-                                texto: "Ver más";
+                                texto: @tr("Ver más");
                                 clicked => {
                                     root.mas();
                                 }
@@ -391,13 +393,13 @@ export component VentanaDescubrir inherits Window {
                                         }
 
                                         if c.verificado: Text {
-                                            text: "✓ Verificado";
+                                            text: @tr("✓ Verificado");
                                             color: Estilo.acento;
                                             font-size: 11px;
                                             vertical-alignment: center;
                                         }
                                         if c.sospechoso: Text {
-                                            text: "Posible estafa";
+                                            text: @tr("Posible estafa");
                                             color: #a42a25;
                                             font-size: 11px;
                                             font-weight: 600;
@@ -424,7 +426,7 @@ export component VentanaDescubrir inherits Window {
                                     if !c.dentro: BotonSecundario {
                                         texto: c.accion;
                                         clicked => {
-                                            if (c.accion == "Abrir") {
+                                            if (c.solo-ver) {
                                                 root.ver(c.id);
                                             } else {
                                                 root.seguir(c.id);

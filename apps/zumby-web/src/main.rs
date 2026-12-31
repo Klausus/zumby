@@ -38,6 +38,11 @@ struct Argumentos {
 }
 
 fn main() -> wry::Result<()> {
+    // El de la app, que es quien lo abre.
+    zumby_i18n::poner(
+        std::env::var(zumby_i18n::VARIABLE)
+            .map_or_else(|_| zumby_i18n::Idioma::del_sistema(), |i| zumby_i18n::Idioma::de(&i)),
+    );
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "miniapp") {
         let valor = |o: &str| args.iter().position(|a| a == o).and_then(|i| args.get(i + 1));

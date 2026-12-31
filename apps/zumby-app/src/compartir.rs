@@ -10,6 +10,7 @@ use zumby_core::protocolo::{ChatKind, ChatSummary};
 
 use crate::conversacion::{self, Conversacion};
 use crate::{App, Destino, lista};
+use zumby_i18n::t;
 
 /// Un servicio no deja reenviar a cientos a la vez, y nadie lo necesita.
 const MAXIMO: usize = 20;
@@ -66,17 +67,15 @@ impl Conversacion {
     pub fn empezar_reenvio(&self, app: &App, id: &str) {
         let ids = self.juntos(id);
         let (_, mut texto, _) = self.cita(app, id);
-        // TODO(i18n): con Fluent (§9).
         if ids.len() > 1 {
-            texto = format!("{} fotos y vídeos: {texto}", ids.len());
+            texto = t!("{} fotos y vídeos: {texto}", ids.len());
         }
-        self.abrir_compartir(app, Que::Mensajes(ids), "Reenviar a…", texto);
+        self.abrir_compartir(app, Que::Mensajes(ids), t!("Reenviar a…"), texto);
     }
 
     /// El botón de un bot que pide elegir un chat.
     pub fn elegir_donde_escribir(&self, app: &App, texto: String) {
-        // TODO(i18n): con Fluent (§9).
-        let titulo = if texto.starts_with('@') { "Elige un chat para compartirlo" } else { "Elige un chat" };
+        let titulo = if texto.starts_with('@') { t!("Elige un chat para compartirlo") } else { t!("Elige un chat") };
         self.abrir_compartir(app, Que::Escribir(texto), titulo, String::new());
     }
 
@@ -110,7 +109,7 @@ impl Conversacion {
                 Destino {
                     elegido: elegidos.contains(&c.id),
                     id: c.id.as_str().into(),
-                    titulo: crate::texto::una_linea(&c.title).into(),
+                    titulo: crate::texto::titulo(&c.title).into(),
                     iniciales: conversacion::iniciales(&c.title).into(),
                     foto: crate::fotos::clave(&self.cuenta, c.photo.as_deref()),
                     fondo,
@@ -169,24 +168,22 @@ impl Conversacion {
         let a = std::mem::take(&mut *self.compartir.elegidos.borrow_mut());
         self.cerrar_compartir();
         if !a.is_empty() {
-            // TODO(i18n): con Fluent (§9).
-            self.envio.avisar(self, "Reenviando…".into(), false);
+            self.envio.avisar(self, t!("Reenviando…").into(), false);
             app.nucleo.reenviar(&self.cuenta, &self.chat, ids, a);
         }
     }
 
     /// Ha terminado de reenviar.
     pub fn reenviado(&self, app: &App, a: &[String], error: Option<String>) {
-        // TODO(i18n): con Fluent (§9).
         let texto = match (a, &error) {
-            (_, Some(e)) if a.is_empty() => format!("No se pudo reenviar: {e}"),
-            (_, Some(e)) => format!("Solo se ha reenviado a {}: {e}", cuantos(a.len())),
+            (_, Some(e)) if a.is_empty() => t!("No se pudo reenviar: {e}"),
+            (_, Some(e)) => t!("Solo se ha reenviado a {}: {e}", cuantos(a.len())),
             ([uno], None) => {
                 let chat = app.nucleo.chat(&self.cuenta, uno).ok().flatten();
-                let titulo = chat.map(|c| crate::texto::una_linea(&c.title)).unwrap_or_default();
-                format!("Reenviado a {titulo}.")
+                let titulo = chat.map(|c| crate::texto::titulo(&c.title)).unwrap_or_default();
+                t!("Reenviado a {titulo}.")
             }
-            _ => format!("Reenviado a {}.", cuantos(a.len())),
+            _ => t!("Reenviado a {}.", cuantos(a.len())),
         };
         if error.is_some() {
             self.envio.avisar(self, texto, true);
@@ -207,7 +204,7 @@ impl Conversacion {
 }
 
 fn cuantos(n: usize) -> String {
-    if n == 1 { "1 chat".into() } else { format!("{n} chats") }
+    if n == 1 { t!("1 chat").into() } else { t!("{n} chats") }
 }
 
 fn destinos(chats: Vec<(String, ChatSummary)>, cuenta: &str, busca: &str) -> Vec<ChatSummary> {

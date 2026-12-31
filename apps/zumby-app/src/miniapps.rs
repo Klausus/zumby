@@ -16,6 +16,7 @@ use zumby_web::miniapp::{Apertura, DeZumby, ParaZumby};
 
 use crate::App;
 use crate::conversacion::Conversacion;
+use zumby_i18n::t;
 
 /// Peticiones a la nube del bot sin contestar, como mucho, por mini app.
 const PETICIONES: usize = 20;
@@ -45,8 +46,7 @@ fn clave(cuenta: &str, bot: &str) -> String {
 impl Conversacion {
     /// Pide una mini app; llega con `Aviso::MiniApp`.
     pub fn pedir_miniapp(&self, app: &App, origen: WebAppSource) {
-        // TODO(i18n): con Fluent (§9).
-        self.envio.avisar(self, "Abriendo la mini app…".into(), false);
+        self.envio.avisar(self, t!("Abriendo la mini app…").into(), false);
         let de_la_cuenta = clave(&self.cuenta, "");
         let prefs = app.prefs.borrow();
         let confiados = prefs.miniapps.iter().filter_map(|c| c.strip_prefix(&de_la_cuenta)).map(String::from);
@@ -55,13 +55,12 @@ impl Conversacion {
 
     pub fn llega_miniapp(&self, app: &Rc<App>, origen: WebAppSource, r: Result<Option<WebApp>, String>) {
         self.avisar_un_rato(String::new());
-        // TODO(i18n): con Fluent (§9).
         match r {
-            Err(e) => self.envio.avisar(self, format!("No se pudo abrir la mini app: {e}"), true),
+            Err(e) => self.envio.avisar(self, t!("No se pudo abrir la mini app: {e}"), true),
             // Un enlace que no era de una mini app, o un botón de otra cosa (un pago, un juego).
             Ok(None) => match origen {
                 WebAppSource::Link { url } => crate::abrir_web(&self.cuenta, &url),
-                _ => self.avisar_un_rato("Zumby todavía no sabe hacer lo que pide este botón.".into()),
+                _ => self.avisar_un_rato(t!("Zumby todavía no sabe hacer lo que pide este botón.").into()),
             },
             Ok(Some(WebApp { url: None, bot_id, bot_name, .. })) => self.preguntar_miniapp(origen, bot_id, &bot_name),
             Ok(Some(WebApp { url: Some(url), bot_id, bot_name, launch_id })) => {
@@ -80,7 +79,7 @@ impl Conversacion {
                     pendientes: 0,
                 });
                 if let Err(e) = abierta {
-                    self.envio.avisar(self, format!("No se pudo abrir la mini app: {e}"), true);
+                    self.envio.avisar(self, t!("No se pudo abrir la mini app: {e}"), true);
                     if let Some(l) = launch_id {
                         app.nucleo.miniapp_cerrada(&self.cuenta, &l);
                     }
@@ -94,12 +93,13 @@ fn abrir_proceso(app: &Rc<App>, que: &Apertura, con: impl FnOnce(ChildStdin) -> 
     let visor = crate::carpeta_binarios().join(if cfg!(windows) { "zumby-web.exe" } else { "zumby-web" });
     let mut proceso = Command::new(visor)
         .arg("miniapp")
+        .env(zumby_i18n::VARIABLE, zumby_i18n::actual().codigo())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("falta el visor ({e})"))?;
+        .map_err(|e| t!("falta el visor ({e})"))?;
     let (Some(mut entrada), Some(salida)) = (proceso.stdin.take(), proceso.stdout.take()) else {
-        return Err("el visor no contesta".into());
+        return Err(t!("el visor no contesta").into());
     };
     let linea = serde_json::to_string(que).map_err(|e| e.to_string())?;
     writeln!(entrada, "{linea}").map_err(|e| e.to_string())?;

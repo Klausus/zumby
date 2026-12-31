@@ -261,14 +261,14 @@ component BloqueServicio inherits Rectangle {
                     if root.confirmando != c.id && root.renombrando != c.id: HorizontalLayout {
                         spacing: 6px;
                         BotonSecundario {
-                            texto: "Nombre…";
+                            texto: @tr("Nombre…");
                             clicked => {
                                 root.renombrar(c.id);
                             }
                         }
 
                         BotonSecundario {
-                            texto: c.pausada ? "Reanudar" : "Pausar";
+                            texto: c.pausada ? @tr("Reanudar") : @tr("Pausar");
                             habilitado: root.servicio.activado;
                             clicked => {
                                 if (c.pausada) {
@@ -294,7 +294,7 @@ component BloqueServicio inherits Rectangle {
                     spacing: 6px;
                     alias := LineEdit {
                         text: c.alias;
-                        placeholder-text: "Nombre de la cuenta (Personal, Trabajo…)";
+                        placeholder-text: @tr("Nombre de la cuenta (Personal, Trabajo…)");
                         horizontal-stretch: 1;
                         init => {
                             self.focus();
@@ -307,7 +307,7 @@ component BloqueServicio inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         BotonSecundario {
-                            texto: "Cancelar";
+                            texto: @tr("Cancelar");
                             clicked => {
                                 root.renombrar("");
                             }
@@ -317,7 +317,7 @@ component BloqueServicio inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         BotonSecundario {
-                            texto: "Guardar";
+                            texto: @tr("Guardar");
                             clicked => {
                                 root.guardar-nombre(c.id, alias.text);
                             }
@@ -330,8 +330,8 @@ component BloqueServicio inherits Rectangle {
                     spacing: 6px;
                     Text {
                         text: c.pausada || !root.servicio.activado
-                            ? "La cuenta está en pausa: se borrará de Zumby, pero cierra la sesión también desde el móvil."
-                            : "Se cerrará la sesión y se borrarán los mensajes guardados en Zumby.";
+                            ? @tr("La cuenta está en pausa: se borrará de Zumby, pero cierra la sesión también desde el móvil.")
+                            : @tr("Se cerrará la sesión y se borrarán los mensajes guardados en Zumby.");
                         font-size: 11px;
                         color: #a42a25;
                         vertical-alignment: center;
@@ -340,7 +340,7 @@ component BloqueServicio inherits Rectangle {
                     }
 
                     BotonSecundario {
-                        texto: "Cancelar";
+                        texto: @tr("Cancelar");
                         clicked => {
                             root.confirmar("");
                         }
@@ -367,7 +367,7 @@ component BloqueServicio inherits Rectangle {
 
             enlace := Text {
                 x: 48px;
-                text: "+ Añadir cuenta de " + root.servicio.nombre;
+                text: @tr("+ Añadir cuenta de {}", root.servicio.nombre);
                 font-size: 12px;
                 font-weight: 600;
                 color: zona-anadir.has-hover ? #123f7d : #1f5fb8;
@@ -403,7 +403,7 @@ component TablaConsumo inherits Rectangle {
                 spacing: 8px;
                 Text {
                     horizontal-stretch: 1;
-                    text: "Proceso";
+                    text: @tr("Proceso");
                     font-size: 11px;
                     font-weight: 600;
                     color: Estilo.secundario;
@@ -422,7 +422,7 @@ component TablaConsumo inherits Rectangle {
 
                 Text {
                     width: 72px;
-                    text: "Memoria";
+                    text: @tr("Memoria");
                     font-size: 11px;
                     font-weight: 600;
                     color: Estilo.secundario;
@@ -541,7 +541,7 @@ component FilaSonido inherits VerticalLayout {
         VerticalLayout {
             alignment: center;
             BotonSecundario {
-                texto: "Escuchar";
+                texto: @tr("Escuchar");
                 habilitado: root.indice != 0;
                 clicked => {
                     root.probar();
@@ -552,7 +552,7 @@ component FilaSonido inherits VerticalLayout {
         VerticalLayout {
             alignment: center;
             BotonSecundario {
-                texto: "Añadir…";
+                texto: @tr("Añadir…");
                 clicked => {
                     root.anadir();
                 }
@@ -562,7 +562,7 @@ component FilaSonido inherits VerticalLayout {
         if root.propio: VerticalLayout {
             alignment: center;
             BotonSecundario {
-                texto: "Quitar";
+                texto: @tr("Quitar");
                 peligro: true;
                 clicked => {
                     root.quitar();
@@ -655,7 +655,7 @@ component FilaDePaquete inherits Rectangle {
                 border-radius: 9px;
                 background: Estilo.acento;
                 principal := Text {
-                    text: "Principal";
+                    text: @tr("Principal");
                     color: #ffffff;
                     font-size: 10px;
                     font-weight: 700;
@@ -666,7 +666,7 @@ component FilaDePaquete inherits Rectangle {
         if !root.datos.primero: VerticalLayout {
             alignment: center;
             BotonSecundario {
-                texto: "Subir";
+                texto: @tr("Subir");
                 clicked => {
                     root.subir();
                 }
@@ -676,7 +676,7 @@ component FilaDePaquete inherits Rectangle {
         if !root.datos.incluido: VerticalLayout {
             alignment: center;
             BotonSecundario {
-                texto: "Quitar";
+                texto: @tr("Quitar");
                 peligro: true;
                 clicked => {
                     root.quitar();
@@ -687,7 +687,7 @@ component FilaDePaquete inherits Rectangle {
 }
 
 export component VentanaAjustes inherits Window {
-    title: "Opciones de Zumby";
+    title: @tr("Opciones de Zumby");
     width: 760px;
     height: 680px;
     no-frame: true;
@@ -701,6 +701,8 @@ export component VentanaAjustes inherits Window {
 
     // General.
     in property <string> video;
+    // "es", "en" o vacío (el del sistema).
+    in property <string> idioma;
     in property <bool> vlc-disponible;
     in property <bool> video-integrado-disponible: true;
     // Apariencia.
@@ -783,7 +785,7 @@ export component VentanaAjustes inherits Window {
         VerticalLayout {
             padding: 1px;
             BarraTitulo {
-                titulo: "Opciones de Zumby";
+                titulo: @tr("Opciones de Zumby");
                 minimizar: false;
                 arrastrar => {
                     root.arrastrar();
@@ -810,7 +812,7 @@ export component VentanaAjustes inherits Window {
                         padding-top: 12px;
                         spacing: 2px;
                         alignment: start;
-                        for nombre[i] in ["General", "Apariencia y ventanas", "Módulos y cuentas", "Notificaciones", "Rendimiento", "Privacidad y datos"]: Seccion {
+                        for nombre[i] in [@tr("General"), @tr("Apariencia y ventanas"), @tr("Módulos y cuentas"), @tr("Notificaciones"), @tr("Rendimiento"), @tr("Privacidad y datos")]: Seccion {
                             texto: nombre;
                             elegida: root.seccion == i;
                             clicked => {
@@ -832,7 +834,7 @@ export component VentanaAjustes inherits Window {
                     VerticalLayout {
                         spacing: 3px;
                         Text {
-                            text: ["General", "Apariencia y ventanas", "Módulos y cuentas", "Notificaciones", "Rendimiento", "Privacidad y datos"][root.seccion];
+                            text: [@tr("General"), @tr("Apariencia y ventanas"), @tr("Módulos y cuentas"), @tr("Notificaciones"), @tr("Rendimiento"), @tr("Privacidad y datos")][root.seccion];
                             font-size: 18px;
                             font-weight: 600;
                             color: Estilo.titulo;
@@ -840,12 +842,12 @@ export component VentanaAjustes inherits Window {
 
                         Text {
                             text: [
-                                "Cómo se abren los vídeos.",
-                                "Cómo se ven las conversaciones, los emojis y los zumbidos.",
-                                "Cada cuenta se ejecuta en su propio proceso. Un módulo desactivado o una cuenta en pausa no se ejecutan ni consumen memoria.",
-                                "Cómo te avisa Zumby de los mensajes nuevos.",
-                                "Memoria y procesador.",
-                                "Qué guarda Zumby en este ordenador y cómo lo protege."
+                                @tr("El idioma y cómo se abren los vídeos."),
+                                @tr("Cómo se ven las conversaciones, los emojis y los zumbidos."),
+                                @tr("Cada cuenta se ejecuta en su propio proceso. Un módulo desactivado o una cuenta en pausa no se ejecutan ni consumen memoria."),
+                                @tr("Cómo te avisa Zumby de los mensajes nuevos."),
+                                @tr("Memoria y procesador."),
+                                @tr("Qué guarda Zumby en este ordenador y cómo lo protege.")
                             ][root.seccion];
                             font-size: 12px;
                             color: Estilo.secundario;
@@ -870,12 +872,45 @@ export component VentanaAjustes inherits Window {
                             if root.seccion == 0: VerticalLayout {
                                 spacing: 8px;
                                 Subtitulo {
-                                    text: "Abrir los vídeos";
+                                    text: @tr("Idioma");
                                 }
 
                                 Opcion {
-                                    texto: "Dentro del chat";
-                                    detalle: root.video-integrado-disponible ? "La ventana se ensancha y el vídeo sale a la derecha." : "En Linux se abren en una ventana aparte.";
+                                    texto: @tr("El del sistema");
+                                    marcada: root.idioma == "";
+                                    clicked => {
+                                        root.elegir("idioma", "");
+                                    }
+                                }
+
+                                // Cada uno, en el suyo.
+                                Opcion {
+                                    texto: "Español";
+                                    marcada: root.idioma == "es";
+                                    clicked => {
+                                        root.elegir("idioma", "es");
+                                    }
+                                }
+
+                                Opcion {
+                                    texto: "English";
+                                    marcada: root.idioma == "en";
+                                    clicked => {
+                                        root.elegir("idioma", "en");
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 8px;
+                                }
+
+                                Subtitulo {
+                                    text: @tr("Abrir los vídeos");
+                                }
+
+                                Opcion {
+                                    texto: @tr("Dentro del chat");
+                                    detalle: root.video-integrado-disponible ? @tr("La ventana se ensancha y el vídeo sale a la derecha.") : @tr("En Linux se abren en una ventana aparte.");
                                     habilitada: root.video-integrado-disponible;
                                     marcada: root.video == "integrado";
                                     clicked => {
@@ -884,7 +919,7 @@ export component VentanaAjustes inherits Window {
                                 }
 
                                 Opcion {
-                                    texto: "En una ventana aparte";
+                                    texto: @tr("En una ventana aparte");
                                     marcada: root.video == "ventana";
                                     clicked => {
                                         root.elegir("video", "ventana");
@@ -892,8 +927,8 @@ export component VentanaAjustes inherits Window {
                                 }
 
                                 Opcion {
-                                    texto: "Con VLC";
-                                    detalle: root.vlc-disponible ? "" : "VLC no está instalado.";
+                                    texto: @tr("Con VLC");
+                                    detalle: root.vlc-disponible ? "" : @tr("VLC no está instalado.");
                                     habilitada: root.vlc-disponible;
                                     marcada: root.video == "vlc";
                                     clicked => {
@@ -902,7 +937,7 @@ export component VentanaAjustes inherits Window {
                                 }
 
                                 Opcion {
-                                    texto: "En el navegador";
+                                    texto: @tr("En el navegador");
                                     marcada: root.video == "navegador";
                                     clicked => {
                                         root.elegir("video", "navegador");
@@ -910,7 +945,7 @@ export component VentanaAjustes inherits Window {
                                 }
 
                                 Nota {
-                                    text: "Con clic derecho sobre un vídeo puedes abrirlo de cualquiera de las otras formas.";
+                                    text: @tr("Con clic derecho sobre un vídeo puedes abrirlo de cualquiera de las otras formas.");
                                 }
                             }
 
@@ -920,14 +955,14 @@ export component VentanaAjustes inherits Window {
                                 VerticalLayout {
                                     spacing: 6px;
                                     Subtitulo {
-                                        text: "Modo de ventanas";
+                                        text: @tr("Modo de ventanas");
                                     }
 
                                     HorizontalLayout {
                                         spacing: 10px;
                                         TarjetaModo {
-                                            titulo: "Clásico";
-                                            texto: "Una ventana por conversación";
+                                            titulo: @tr("Clásico");
+                                            texto: @tr("Una ventana por conversación");
                                             dibujo: "M 1 1 L 10 1 L 10 21 L 1 21 Z M 13 3 L 28 3 L 28 15 L 13 15 Z M 16 9 L 28 9 L 28 21 L 16 21 Z";
                                             elegida: root.modo != "lite";
                                             clicked => {
@@ -938,7 +973,7 @@ export component VentanaAjustes inherits Window {
 
                                         TarjetaModo {
                                             titulo: "Lite";
-                                            texto: "Todo en una ventana con pestañas";
+                                            texto: @tr("Todo en una ventana con pestañas");
                                             dibujo: "M 1 2 L 29 2 L 29 22 L 1 22 Z M 10 2 L 10 22 M 10 7 L 29 7";
                                             elegida: root.modo == "lite";
                                             clicked => {
@@ -955,11 +990,11 @@ export component VentanaAjustes inherits Window {
                                         spacing: 4px;
                                         alignment: start;
                                         Subtitulo {
-                                            text: "Lista de chats del modo clásico";
+                                            text: @tr("Lista de chats del modo clásico");
                                         }
 
                                         Text {
-                                            text: "· en el modo lite siempre se ven las imágenes";
+                                            text: @tr("· en el modo lite siempre se ven las imágenes");
                                             font-size: 12px;
                                             color: Estilo.secundario-2;
                                         }
@@ -969,7 +1004,7 @@ export component VentanaAjustes inherits Window {
                                         spacing: 18px;
                                         alignment: start;
                                         Opcion {
-                                            texto: "Solo iconos";
+                                            texto: @tr("Solo iconos");
                                             marcada: !root.imagenes-lista;
                                             clicked => {
                                                 root.marcar("imagenes_lista", false);
@@ -977,7 +1012,7 @@ export component VentanaAjustes inherits Window {
                                         }
 
                                         Opcion {
-                                            texto: "Con imágenes";
+                                            texto: @tr("Con imágenes");
                                             marcada: root.imagenes-lista;
                                             clicked => {
                                                 root.marcar("imagenes_lista", true);
@@ -989,14 +1024,14 @@ export component VentanaAjustes inherits Window {
                                 VerticalLayout {
                                     spacing: 6px;
                                     Subtitulo {
-                                        text: "Imágenes en las conversaciones";
+                                        text: @tr("Imágenes en las conversaciones");
                                     }
 
                                     HorizontalLayout {
                                         spacing: 18px;
                                         alignment: start;
                                         Opcion {
-                                            texto: "A la derecha";
+                                            texto: @tr("A la derecha");
                                             marcada: root.imagenes != "izquierda";
                                             clicked => {
                                                 root.elegir("imagenes", "derecha");
@@ -1004,7 +1039,7 @@ export component VentanaAjustes inherits Window {
                                         }
 
                                         Opcion {
-                                            texto: "A la izquierda";
+                                            texto: @tr("A la izquierda");
                                             marcada: root.imagenes == "izquierda";
                                             clicked => {
                                                 root.elegir("imagenes", "izquierda");
@@ -1019,11 +1054,11 @@ export component VentanaAjustes inherits Window {
                                         spacing: 4px;
                                         alignment: start;
                                         Subtitulo {
-                                            text: "Paquetes de emojis";
+                                            text: @tr("Paquetes de emojis");
                                         }
 
                                         Text {
-                                            text: "· el principal se usa primero; si le falta un emoji, el siguiente";
+                                            text: @tr("· el principal se usa primero; si le falta un emoji, el siguiente");
                                             font-size: 12px;
                                             color: Estilo.secundario-2;
                                         }
@@ -1058,7 +1093,7 @@ export component VentanaAjustes inherits Window {
                                                     VerticalLayout {
                                                         alignment: center;
                                                         BotonSecundario {
-                                                            texto: "Importar paquete…";
+                                                            texto: @tr("Importar paquete…");
                                                             clicked => {
                                                                 root.importar-paquete(false);
                                                             }
@@ -1068,7 +1103,7 @@ export component VentanaAjustes inherits Window {
                                                     VerticalLayout {
                                                         alignment: center;
                                                         BotonSecundario {
-                                                            texto: "Desde una carpeta…";
+                                                            texto: @tr("Desde una carpeta…");
                                                             clicked => {
                                                                 root.importar-paquete(true);
                                                             }
@@ -1076,7 +1111,7 @@ export component VentanaAjustes inherits Window {
                                                     }
 
                                                     Text {
-                                                        text: "Zip o carpeta de imágenes, o una fuente (.ttf)";
+                                                        text: @tr("Zip o carpeta de imágenes, o una fuente (.ttf)");
                                                         font-size: 11px;
                                                         color: Estilo.secundario-2;
                                                         vertical-alignment: center;
@@ -1096,21 +1131,21 @@ export component VentanaAjustes inherits Window {
                                     }
 
                                     Nota {
-                                        text: "Los emojis de iOS o WhatsApp y los emoticonos de otros programas tienen derechos de autor: impórtalos solo si puedes usarlos.";
+                                        text: @tr("Los emojis de iOS o WhatsApp y los emoticonos de otros programas tienen derechos de autor: impórtalos solo si puedes usarlos.");
                                     }
                                 }
 
                                 VerticalLayout {
                                     spacing: 8px;
                                     Subtitulo {
-                                        text: "Emoticonos de texto";
+                                        text: @tr("Emoticonos de texto");
                                     }
 
                                     HorizontalLayout {
                                         spacing: 18px;
                                         alignment: start;
                                         Casilla {
-                                            texto: "Ver :) ;) :D <3 como emojis";
+                                            texto: @tr("Ver :) ;) :D <3 como emojis");
                                             marcada: root.emoticonos;
                                             cambiada(m) => {
                                                 root.marcar("emoticonos", m);
@@ -1118,7 +1153,7 @@ export component VentanaAjustes inherits Window {
                                         }
 
                                         Casilla {
-                                            texto: "También los de letras: (L) (Y) (H)";
+                                            texto: @tr("También los de letras: (L) (Y) (H)");
                                             marcada: root.emoticonos-letras;
                                             cambiada(m) => {
                                                 root.marcar("emoticonos_letras", m);
@@ -1126,7 +1161,7 @@ export component VentanaAjustes inherits Window {
                                         }
 
                                         Casilla {
-                                            texto: "Enviarlos como emoji";
+                                            texto: @tr("Enviarlos como emoji");
                                             marcada: root.emoticonos-enviar;
                                             cambiada(m) => {
                                                 root.marcar("emoticonos_enviar", m);
@@ -1135,27 +1170,27 @@ export component VentanaAjustes inherits Window {
                                     }
 
                                     Nota {
-                                        text: "Solo cambia cómo los ves tú: se envía el texto tal cual, salvo con «Enviarlos como emoji». Con los de letras, «la opción (A)» también se ve como un emoji.";
+                                        text: @tr("Solo cambia cómo los ves tú: se envía el texto tal cual, salvo con «Enviarlos como emoji». Con los de letras, «la opción (A)» también se ve como un emoji.");
                                     }
                                 }
 
                                 VerticalLayout {
                                     spacing: 8px;
                                     Subtitulo {
-                                        text: "Zumbidos";
+                                        text: @tr("Zumbidos");
                                     }
 
                                     HorizontalLayout {
                                         spacing: 18px;
                                         alignment: start;
                                         Text {
-                                            text: "Aceptar zumbidos de";
+                                            text: @tr("Aceptar zumbidos de");
                                             font-size: 12px;
                                             color: Estilo.texto;
                                         }
 
                                         Opcion {
-                                            texto: "Todos";
+                                            texto: @tr("Todos");
                                             marcada: root.zumbidos-de != "favoritos" && root.zumbidos-de != "nadie";
                                             clicked => {
                                                 root.elegir("zumbidos_de", "todos");
@@ -1163,7 +1198,7 @@ export component VentanaAjustes inherits Window {
                                         }
 
                                         Opcion {
-                                            texto: "Solo favoritos";
+                                            texto: @tr("Solo favoritos");
                                             marcada: root.zumbidos-de == "favoritos";
                                             clicked => {
                                                 root.elegir("zumbidos_de", "favoritos");
@@ -1171,7 +1206,7 @@ export component VentanaAjustes inherits Window {
                                         }
 
                                         Opcion {
-                                            texto: "Nadie";
+                                            texto: @tr("Nadie");
                                             marcada: root.zumbidos-de == "nadie";
                                             clicked => {
                                                 root.elegir("zumbidos_de", "nadie");
@@ -1183,7 +1218,7 @@ export component VentanaAjustes inherits Window {
                                         spacing: 18px;
                                         alignment: start;
                                         Casilla {
-                                            texto: "Abrir la conversación si está cerrada";
+                                            texto: @tr("Abrir la conversación si está cerrada");
                                             marcada: root.zumbido-abrir;
                                             cambiada(m) => {
                                                 root.marcar("zumbido_abrir", m);
@@ -1191,7 +1226,7 @@ export component VentanaAjustes inherits Window {
                                         }
 
                                         Casilla {
-                                            texto: "Temblar también en grupos";
+                                            texto: @tr("Temblar también en grupos");
                                             marcada: root.zumbido-grupos;
                                             cambiada(m) => {
                                                 root.marcar("zumbido_grupos", m);
@@ -1200,7 +1235,7 @@ export component VentanaAjustes inherits Window {
                                     }
 
                                     Nota {
-                                        text: "De quien no aceptas zumbidos solo ves la línea «te ha enviado un zumbido», sin temblor ni sonido. En los grupos, con «Temblar también en grupos» el zumbido abre la conversación, suena y tiembla igual que en un chat individual. El sonido se elige en Notificaciones.";
+                                        text: @tr("De quien no aceptas zumbidos solo ves la línea «te ha enviado un zumbido», sin temblor ni sonido. En los grupos, con «Temblar también en grupos» el zumbido abre la conversación, suena y tiembla igual que en un chat individual. El sonido se elige en Notificaciones.");
                                     }
                                 }
                             }
@@ -1247,7 +1282,7 @@ export component VentanaAjustes inherits Window {
                                     spacing: 8px;
                                     alignment: start;
                                     Text {
-                                        text: "Más adelante:";
+                                        text: @tr("Más adelante:");
                                         font-size: 12px;
                                         color: Estilo.secundario;
                                         vertical-alignment: center;
@@ -1279,12 +1314,12 @@ export component VentanaAjustes inherits Window {
                             if root.seccion == 3: VerticalLayout {
                                 spacing: 8px;
                                 Subtitulo {
-                                    text: "Avisar de los mensajes nuevos";
+                                    text: @tr("Avisar de los mensajes nuevos");
                                 }
 
                                 Opcion {
-                                    texto: "Con el aviso de Zumby";
-                                    detalle: root.wayland ? "En Wayland no se puede colocar en la esquina: se usa la notificación del sistema." : "Sale abajo a la derecha sin quitarte el foco y se cierra solo a los 7 segundos.";
+                                    texto: @tr("Con el aviso de Zumby");
+                                    detalle: root.wayland ? @tr("En Wayland no se puede colocar en la esquina: se usa la notificación del sistema.") : @tr("Sale abajo a la derecha sin quitarte el foco y se cierra solo a los 7 segundos.");
                                     habilitada: !root.wayland;
                                     marcada: root.avisos != "sistema" && root.avisos != "ninguno";
                                     clicked => {
@@ -1293,8 +1328,8 @@ export component VentanaAjustes inherits Window {
                                 }
 
                                 Opcion {
-                                    texto: "Con la notificación del sistema";
-                                    detalle: root.sistema-disponible ? "La del centro de notificaciones de tu ordenador." : "En macOS funcionará con Zumby instalado como aplicación; mientras tanto se usa el aviso de Zumby.";
+                                    texto: @tr("Con la notificación del sistema");
+                                    detalle: root.sistema-disponible ? @tr("La del centro de notificaciones de tu ordenador.") : @tr("En macOS funcionará con Zumby instalado como aplicación; mientras tanto se usa el aviso de Zumby.");
                                     habilitada: root.sistema-disponible;
                                     marcada: root.avisos == "sistema";
                                     clicked => {
@@ -1303,7 +1338,7 @@ export component VentanaAjustes inherits Window {
                                 }
 
                                 Opcion {
-                                    texto: "No avisar";
+                                    texto: @tr("No avisar");
                                     marcada: root.avisos == "ninguno";
                                     clicked => {
                                         root.elegir("avisos", "ninguno");
@@ -1311,7 +1346,7 @@ export component VentanaAjustes inherits Window {
                                 }
 
                                 Nota {
-                                    text: "Nunca se avisa (ni suena) de la conversación que tienes abierta delante, de los chats silenciados en su servicio ni de los canales, ni con tu estado en Ocupado.";
+                                    text: @tr("Nunca se avisa (ni suena) de la conversación que tienes abierta delante, de los chats silenciados en su servicio ni de los canales, ni con tu estado en Ocupado.");
                                 }
 
                                 if root.hay-contador: VerticalLayout {
@@ -1321,11 +1356,11 @@ export component VentanaAjustes inherits Window {
                                     }
 
                                     Subtitulo {
-                                        text: "Número de mensajes sin leer en el Dock";
+                                        text: @tr("Número de mensajes sin leer en el Dock");
                                     }
 
                                     Opcion {
-                                        texto: "No";
+                                        texto: @tr("No");
                                         marcada: root.contador == "no";
                                         clicked => {
                                             root.elegir("contador", "no");
@@ -1333,8 +1368,8 @@ export component VentanaAjustes inherits Window {
                                     }
 
                                     Opcion {
-                                        texto: "Sí";
-                                        detalle: "De todos los chats que no están silenciados en su servicio.";
+                                        texto: @tr("Sí");
+                                        detalle: @tr("De todos los chats que no están silenciados en su servicio.");
                                         marcada: root.contador != "no" && root.contador != "sin_grupos" && root.contador != "grupos_pequenos";
                                         clicked => {
                                             root.elegir("contador", "todos");
@@ -1342,8 +1377,8 @@ export component VentanaAjustes inherits Window {
                                     }
 
                                     Opcion {
-                                        texto: "Sí, de las conversaciones individuales y los grupos (sin salas)";
-                                        detalle: "Sin las salas (grupos de más de 50 participantes), ni canales ni bots.";
+                                        texto: @tr("Sí, de las conversaciones individuales y los grupos (sin salas)");
+                                        detalle: @tr("Sin las salas (grupos de más de 50 participantes), ni canales ni bots.");
                                         marcada: root.contador == "grupos_pequenos";
                                         clicked => {
                                             root.elegir("contador", "grupos_pequenos");
@@ -1351,8 +1386,8 @@ export component VentanaAjustes inherits Window {
                                     }
 
                                     Opcion {
-                                        texto: "Sí, excepto grupos y salas";
-                                        detalle: "Solo de las conversaciones individuales no silenciadas: sin grupos, salas, canales ni bots.";
+                                        texto: @tr("Sí, excepto grupos y salas");
+                                        detalle: @tr("Solo de las conversaciones individuales no silenciadas: sin grupos, salas, canales ni bots.");
                                         marcada: root.contador == "sin_grupos";
                                         clicked => {
                                             root.elegir("contador", "sin_grupos");
@@ -1365,11 +1400,11 @@ export component VentanaAjustes inherits Window {
                                 }
 
                                 Subtitulo {
-                                    text: "Sonidos";
+                                    text: @tr("Sonidos");
                                 }
 
                                 FilaSonido {
-                                    titulo: "Mensaje nuevo (con aviso)";
+                                    titulo: @tr("Mensaje nuevo (con aviso)");
                                     opciones: root.opciones-sonido;
                                     indice <=> root.indice-aviso;
                                     propio: root.propio-aviso;
@@ -1388,7 +1423,7 @@ export component VentanaAjustes inherits Window {
                                 }
 
                                 FilaSonido {
-                                    titulo: "Mensaje en la conversación abierta";
+                                    titulo: @tr("Mensaje en la conversación abierta");
                                     opciones: root.opciones-sonido;
                                     indice <=> root.indice-chat;
                                     propio: root.propio-chat;
@@ -1407,7 +1442,7 @@ export component VentanaAjustes inherits Window {
                                 }
 
                                 FilaSonido {
-                                    titulo: "Zumbido";
+                                    titulo: @tr("Zumbido");
                                     opciones: root.opciones-sonido;
                                     indice <=> root.indice-zumbido;
                                     propio: root.propio-zumbido;
@@ -1426,7 +1461,7 @@ export component VentanaAjustes inherits Window {
                                 }
 
                                 Nota {
-                                    text: "Puedes añadir tus propios sonidos (WAV, MP3, OGG o FLAC, de hasta 10 segundos y 2 MB); se guardan en la carpeta de datos de Zumby.";
+                                    text: @tr("Puedes añadir tus propios sonidos (WAV, MP3, OGG o FLAC, de hasta 10 segundos y 2 MB); se guardan en la carpeta de datos de Zumby.");
                                 }
 
                                 if root.aviso-sonidos != "": Text {
@@ -1443,7 +1478,7 @@ export component VentanaAjustes inherits Window {
                                 VerticalLayout {
                                     spacing: 6px;
                                     Subtitulo {
-                                        text: "Consumo";
+                                        text: @tr("Consumo");
                                     }
 
                                     TablaConsumo {
@@ -1451,19 +1486,19 @@ export component VentanaAjustes inherits Window {
                                     }
 
                                     Nota {
-                                        text: "Cada 2 segundos. CPU: 100 % es un núcleo entero. Las ventanas van dentro del proceso de Zumby y no se miden por separado: cada conversación suma unos 15 MB con CPU (unos 50 MB con GPU). El vídeo dentro del chat usa además procesos de WebKit (unos 115 MB mientras se ve) que no salen aquí.";
+                                        text: @tr("Cada 2 segundos. CPU: 100 % es un núcleo entero. Las ventanas van dentro del proceso de Zumby y no se miden por separado: cada conversación suma unos 15 MB con CPU (unos 50 MB con GPU). El vídeo dentro del chat usa además procesos de WebKit (unos 115 MB mientras se ve) que no salen aquí.");
                                     }
                                 }
 
                                 VerticalLayout {
                                     spacing: 8px;
                                     Subtitulo {
-                                        text: "Renderizado";
+                                        text: @tr("Renderizado");
                                     }
 
                                     Opcion {
                                         texto: "CPU";
-                                        detalle: "Usa menos memoria y algo más de procesador.";
+                                        detalle: @tr("Usa menos memoria y algo más de procesador.");
                                         marcada: root.render != "gpu";
                                         clicked => {
                                             root.elegir("render", "cpu");
@@ -1471,8 +1506,8 @@ export component VentanaAjustes inherits Window {
                                     }
 
                                     Opcion {
-                                        texto: "GPU (aceleración gráfica)";
-                                        detalle: "Usa menos procesador y más memoria (unos 50 MB por ventana); recomendable si tienes RAM de sobra.";
+                                        texto: @tr("GPU (aceleración gráfica)");
+                                        detalle: @tr("Usa menos procesador y más memoria (unos 50 MB por ventana); recomendable si tienes RAM de sobra.");
                                         marcada: root.render == "gpu";
                                         clicked => {
                                             root.elegir("render", "gpu");
@@ -1480,7 +1515,7 @@ export component VentanaAjustes inherits Window {
                                     }
 
                                     if root.render != root.render-actual: Text {
-                                        text: "Se aplicará la próxima vez que abras Zumby.";
+                                        text: @tr("Se aplicará la próxima vez que abras Zumby.");
                                         font-size: 12px;
                                         color: #8a5200;
                                     }
@@ -1489,11 +1524,11 @@ export component VentanaAjustes inherits Window {
                                 VerticalLayout {
                                     spacing: 6px;
                                     Subtitulo {
-                                        text: "Stickers animados";
+                                        text: @tr("Stickers animados");
                                     }
 
                                     Casilla {
-                                        texto: "Animarlos siempre";
+                                        texto: @tr("Animarlos siempre");
                                         marcada: root.stickers-siempre;
                                         cambiada(m) => {
                                             root.marcar("stickers_siempre", m);
@@ -1501,7 +1536,7 @@ export component VentanaAjustes inherits Window {
                                     }
 
                                     Nota {
-                                        text: "Si no, dan 3 vueltas y se paran; vuelven a animarse al pasar el ratón. Mientras se animan gastan más procesador.";
+                                        text: @tr("Si no, dan 3 vueltas y se paran; vuelven a animarse al pasar el ratón. Mientras se animan gastan más procesador.");
                                     }
                                 }
 
@@ -1513,13 +1548,13 @@ export component VentanaAjustes inherits Window {
                                 VerticalLayout {
                                     spacing: 6px;
                                     Subtitulo {
-                                        text: "Lo que ven los demás";
+                                        text: @tr("Lo que ven los demás");
                                     }
 
                                     HorizontalLayout {
                                         alignment: start;
                                         Casilla {
-                                            texto: "Avisar de que estás escribiendo";
+                                            texto: @tr("Avisar de que estás escribiendo");
                                             marcada: root.avisar-escribiendo;
                                             cambiada(m) => {
                                                 root.marcar("avisar_escribiendo", m);
@@ -1528,13 +1563,13 @@ export component VentanaAjustes inherits Window {
                                     }
 
                                     Nota {
-                                        text: "En Signal manda también su propio ajuste, que se cambia en el móvil.";
+                                        text: @tr("En Signal manda también su propio ajuste, que se cambia en el móvil.");
                                     }
 
                                     HorizontalLayout {
                                         alignment: start;
                                         Casilla {
-                                            texto: "Aparecer en línea en Telegram mientras uso Zumby";
+                                            texto: @tr("Aparecer en línea en Telegram mientras uso Zumby");
                                             marcada: root.compartir-estado;
                                             cambiada(m) => {
                                                 root.marcar("compartir_estado", m);
@@ -1543,13 +1578,13 @@ export component VentanaAjustes inherits Window {
                                     }
 
                                     Nota {
-                                        text: "Solo con el estado «Disponible». Mientras estás en línea, el móvil puede tardar más en avisarte.";
+                                        text: @tr("Solo con el estado «Disponible». Mientras estás en línea, el móvil puede tardar más en avisarte.");
                                     }
 
                                     HorizontalLayout {
                                         alignment: start;
                                         Casilla {
-                                            texto: "Usar mi mensaje personal como biografía de Telegram";
+                                            texto: @tr("Usar mi mensaje personal como biografía de Telegram");
                                             marcada: root.compartir-mensaje;
                                             cambiada(m) => {
                                                 root.marcar("compartir_mensaje", m);
@@ -1558,14 +1593,14 @@ export component VentanaAjustes inherits Window {
                                     }
 
                                     Nota {
-                                        text: "Se cambia al escribir uno nuevo, en todas tus cuentas de Telegram.";
+                                        text: @tr("Se cambia al escribir uno nuevo, en todas tus cuentas de Telegram.");
                                     }
                                 }
 
                                 VerticalLayout {
                                     spacing: 6px;
                                     Subtitulo {
-                                        text: "Dónde se guardan";
+                                        text: @tr("Dónde se guardan");
                                     }
 
                                     HorizontalLayout {
@@ -1580,7 +1615,7 @@ export component VentanaAjustes inherits Window {
                                         }
 
                                         BotonSecundario {
-                                            texto: "Abrir carpeta";
+                                            texto: @tr("Abrir carpeta");
                                             clicked => {
                                                 root.abrir-carpeta();
                                             }
@@ -1591,22 +1626,22 @@ export component VentanaAjustes inherits Window {
                                 VerticalLayout {
                                     spacing: 6px;
                                     Subtitulo {
-                                        text: "Cifrado en este ordenador";
+                                        text: @tr("Cifrado en este ordenador");
                                     }
 
                                     Nota {
-                                        text: "Los mensajes que guarda Zumby y las sesiones de las cuentas van cifrados. La clave está " + root.donde-clave + ".";
+                                        text: @tr("Los mensajes que guarda Zumby y las sesiones de las cuentas van cifrados. La clave está {}.", root.donde-clave);
                                     }
                                 }
 
                                 VerticalLayout {
                                     spacing: 6px;
                                     Subtitulo {
-                                        text: "Cifrado de las conversaciones";
+                                        text: @tr("Cifrado de las conversaciones");
                                     }
 
                                     Nota {
-                                        text: "El pie de cada conversación dice si va cifrada de extremo a extremo (candado cerrado) o si su servicio puede leer los mensajes (candado abierto). En la lista, las cifradas de extremo a extremo llevan un candado verde.";
+                                        text: @tr("El pie de cada conversación dice si va cifrada de extremo a extremo (candado cerrado) o si su servicio puede leer los mensajes (candado abierto). En la lista, las cifradas de extremo a extremo llevan un candado verde.");
                                     }
                                 }
                             }
@@ -1622,7 +1657,7 @@ export component VentanaAjustes inherits Window {
                     HorizontalLayout {
                         spacing: 10px;
                         Text {
-                            text: root.seccion == 2 ? "Memoria total de los módulos: " + root.memoria-modulos : "";
+                            text: root.seccion == 2 ? @tr("Memoria total de los módulos: {}", root.memoria-modulos) : "";
                             font-size: 12px;
                             color: Estilo.secundario;
                             vertical-alignment: center;
@@ -1630,7 +1665,7 @@ export component VentanaAjustes inherits Window {
                         }
 
                         BotonPrincipal {
-                            texto: "Aceptar";
+                            texto: @tr("Aceptar");
                             height: 30px;
                             clicked => {
                                 root.cerrar();

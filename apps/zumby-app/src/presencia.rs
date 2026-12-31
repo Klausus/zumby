@@ -8,6 +8,7 @@
 use chrono::{Local, TimeZone};
 use slint::Color;
 use zumby_core::protocolo::PresenceStatus;
+use zumby_i18n::t;
 
 /// La presencia tal como está ahora: un «en línea» caducado es «visto» a esa hora.
 pub fn efectiva(estado: PresenceStatus, ahora: i64) -> PresenceStatus {
@@ -49,14 +50,13 @@ pub fn colores(estado: Option<PresenceStatus>, ahora: i64) -> (Color, Color) {
 /// "En línea", "Visto hace 5 min", "Visto hoy a las 12:40", "Visto recientemente"… Vacío si no
 /// se sabe.
 pub fn texto(estado: Option<PresenceStatus>, ahora: i64) -> String {
-    // TODO(i18n): con Fluent (§9).
     match estado.map(|e| efectiva(e, ahora)) {
-        Some(PresenceStatus::Online { .. }) => "En línea".into(),
+        Some(PresenceStatus::Online { .. }) => t!("En línea").into(),
         Some(PresenceStatus::Offline { last_seen: Some(t) }) => visto(t, ahora),
-        Some(PresenceStatus::Offline { last_seen: None }) => "Desconectado".into(),
-        Some(PresenceStatus::Recently) => "Visto recientemente".into(),
-        Some(PresenceStatus::LastWeek) => "Visto esta semana".into(),
-        Some(PresenceStatus::LastMonth) => "Visto este mes".into(),
+        Some(PresenceStatus::Offline { last_seen: None }) => t!("Desconectado").into(),
+        Some(PresenceStatus::Recently) => t!("Visto recientemente").into(),
+        Some(PresenceStatus::LastWeek) => t!("Visto esta semana").into(),
+        Some(PresenceStatus::LastMonth) => t!("Visto este mes").into(),
         Some(PresenceStatus::Unknown) | None => String::new(),
     }
 }
@@ -64,22 +64,22 @@ pub fn texto(estado: Option<PresenceStatus>, ahora: i64) -> String {
 fn visto(t: i64, ahora: i64) -> String {
     let hace = ahora - t;
     if hace < 60 {
-        return "Visto hace un momento".into();
+        return t!("Visto hace un momento").into();
     }
     if hace < 3600 {
-        return format!("Visto hace {} min", hace / 60);
+        return t!("Visto hace {} min", hace / 60);
     }
     let (Some(cuando), Some(hoy)) = (Local.timestamp_opt(t, 0).single(), Local.timestamp_opt(ahora, 0).single()) else {
-        return "Desconectado".into();
+        return t!("Desconectado").into();
     };
     let hora = cuando.format("%H:%M");
     let (dia, hoy) = (cuando.date_naive(), hoy.date_naive());
     if dia == hoy {
-        format!("Visto hoy a las {hora}")
+        t!("Visto hoy a las {hora}")
     } else if hoy.pred_opt() == Some(dia) {
-        format!("Visto ayer a las {hora}")
+        t!("Visto ayer a las {hora}")
     } else {
-        format!("Visto el {}", crate::conversacion::fecha_corta(t))
+        t!("Visto el {}", crate::conversacion::fecha_corta(t))
     }
 }
 

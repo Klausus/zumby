@@ -67,7 +67,7 @@ export component SelectorEmojis inherits Rectangle {
         padding: 8px;
         spacing: 6px;
         campo := LineEdit {
-            placeholder-text: "Buscar emojis: corazón, risa, España…";
+            placeholder-text: @tr("Buscar emojis: corazón, risa, España…");
             text <=> root.busqueda;
             edited => {
                 lista.content-y = 0;
@@ -147,7 +147,7 @@ export component SelectorEmojis inherits Rectangle {
             }
 
             if root.filas.length == 0: Text {
-                text: root.busqueda != "" ? "Ningún emoji con «" + root.busqueda + "»" : "Aquí saldrán los que uses";
+                text: root.busqueda != "" ? @tr("Ningún emoji con «{}»", root.busqueda) : @tr("Aquí saldrán los que uses");
                 color: Estilo.secundario-2;
                 font-size: 12px;
             }

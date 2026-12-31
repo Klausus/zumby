@@ -40,6 +40,7 @@ use crate::{
     App, Contacto, Dudosa, Encuesta, FotoAlbum, InfoParticipante, Mensaje, Previa, Reaccion, Recursos, TipoMensaje,
     VentanaConversacion, corrector,
 };
+use zumby_i18n::t;
 
 /// Mensajes por página de historial.
 const PAGINA: u32 = 50;
@@ -315,12 +316,12 @@ impl Conversacion {
         ventana.set_estado_envio(SharedString::new());
         ventana.set_error_envio(false);
         ventana.set_arrastrando(false);
-        let nombre_propio = app.nucleo.nombre_propio(cuenta).unwrap_or_else(|| "Yo".into());
+        let nombre_propio = app.nucleo.nombre_propio(cuenta).unwrap_or_else(|| t!("Yo").into());
         let (fondo, tinta) = colores_avatar(&chat.title);
-        ventana.set_titulo(crate::texto::una_linea(&chat.title).into());
+        ventana.set_titulo(crate::texto::titulo(&chat.title).into());
         ventana.set_solo_lectura(false);
         let sala = crate::lista::es_sala(chat);
-        ventana.set_subtitulo(if sala { "Sala" } else { subtitulo(chat.kind) }.into());
+        ventana.set_subtitulo(if sala { t!("Sala") } else { subtitulo(chat.kind) }.into());
         ventana.set_grupo(chat.kind == ChatKind::Group);
         ventana.set_bot(chat.kind == ChatKind::Bot);
         ventana.set_con_estados(crate::historias::marca_de(app, cuenta, &chat.id));
@@ -335,7 +336,7 @@ impl Conversacion {
         let (etiqueta, color) = crate::etiqueta_cuenta(cuenta);
         ventana.set_etiqueta(etiqueta.into());
         ventana.set_color_etiqueta(color);
-        ventana.set_enviando_como(format!("Enviando como {nombre_propio} · {}", crate::nombre_cuenta(cuenta)).into());
+        ventana.set_enviando_como(t!("Enviando como {nombre_propio} · {}", crate::nombre_cuenta(cuenta)).into());
         ventana.set_iniciales_contacto(iniciales(&chat.title).into());
         ventana.set_fondo_contacto(fondo);
         ventana.set_tinta_contacto(tinta);
@@ -355,7 +356,7 @@ impl Conversacion {
             cuenta: cuenta.into(),
             chat: chat.id.clone(),
             ventana,
-            titulo: chat.title.clone(),
+            titulo: zumby_i18n::traducir(&chat.title),
             tipo: chat.kind,
             nombre_propio,
             modelo,
@@ -663,8 +664,7 @@ impl Conversacion {
                             }
                             ("dato", _) => {
                                 c.ventana.invoke_copiar_texto(con.into());
-                                // TODO(i18n): con Fluent (§9).
-                                c.envio.avisar_un_rato(c, format!("Copiado: {con}"), Duration::from_secs(4));
+                                c.envio.avisar_un_rato(c, t!("Copiado: {con}"), Duration::from_secs(4));
                             }
                             _ => {}
                         }
@@ -1028,7 +1028,7 @@ impl Conversacion {
         self.cancelar_edicion();
         let (autor, texto, _) = self.cita(app, id);
         let v = &self.ventana;
-        v.set_respuesta_autor(if autor.is_empty() { "un mensaje".into() } else { autor.into() });
+        v.set_respuesta_autor(if autor.is_empty() { t!("un mensaje").into() } else { autor.into() });
         v.set_respuesta_texto(texto.into());
         v.set_respondiendo(true);
         *self.respuesta.borrow_mut() = Some(id.to_string());
@@ -1068,7 +1068,6 @@ impl Conversacion {
                 reactions: Vec::new(),
             }
         });
-        // TODO(i18n): con Fluent (§9).
         match accion {
             Accion::Reaccionar => {
                 // Las que ya has puesto, marcadas (y delante, si el servicio no las da).
@@ -1097,24 +1096,28 @@ impl Conversacion {
             }
             Accion::Reenviar if acciones.can_forward => self.empezar_reenvio(app, id),
             Accion::Reenviar => {
-                self.envio.avisar(self, "No se puede reenviar: el chat no lo permite.".into(), true);
+                self.envio.avisar(self, t!("No se puede reenviar: el chat no lo permite.").into(), true);
             }
             Accion::Editar if acciones.can_edit => self.empezar_edicion(app, id),
-            Accion::Editar => self.envio.avisar(self, "Este mensaje ya no se puede editar.".into(), true),
+            Accion::Editar => self.envio.avisar(self, t!("Este mensaje ya no se puede editar.").into(), true),
             Accion::Eliminar => {
                 let (_, mut texto, _) = self.cita(app, id);
                 let juntos = self.juntos(id).len();
                 if juntos > 1 {
-                    texto = format!("Las {juntos} fotos y vídeos: {texto}");
+                    texto = t!("Las {juntos} fotos y vídeos: {texto}");
                 }
                 let nota = match (acciones.can_delete_for_me, acciones.can_delete_for_all) {
                     (true, true) => {
-                        "«Solo para mí» lo quita de tu cuenta (también del móvil); «Para todos» lo borra también a los demás."
+                        t!(
+                            "«Solo para mí» lo quita de tu cuenta (también del móvil); «Para todos» lo borra también a los demás."
+                        )
                     }
-                    (false, true) => "Se borrará para todos los del chat.",
-                    (true, false) => "Se quitará de tu cuenta (también del móvil); los demás lo seguirán viendo.",
+                    (false, true) => t!("Se borrará para todos los del chat."),
+                    (true, false) => t!("Se quitará de tu cuenta (también del móvil); los demás lo seguirán viendo."),
                     (false, false) => {
-                        "El servicio no deja borrarlo (en los grupos grandes y los canales, solo los administradores)."
+                        t!(
+                            "El servicio no deja borrarlo (en los grupos grandes y los canales, solo los administradores)."
+                        )
                     }
                 };
                 let v = &self.ventana;
@@ -1156,8 +1159,7 @@ impl Conversacion {
         // (media palabra en negrita): se avisa.
         let (original, igual) = g.mensaje.content.formatted().map(crate::formato::escribir).unwrap_or_default();
         let borrador = v.get_borrador().to_string();
-        // TODO(i18n): con Fluent (§9).
-        v.set_edicion_aviso(if igual { SharedString::new() } else { " (puede cambiar el formato)".into() });
+        v.set_edicion_aviso(if igual { SharedString::new() } else { t!(" (puede cambiar el formato)").into() });
         let (_, texto, _) = self.cita(app, id);
         v.set_respuesta_texto(texto.into());
         v.set_borrador(original.as_str().into());
@@ -1248,20 +1250,19 @@ impl Conversacion {
     /// Quién escribió el mensaje `id`, un trozo en una línea y su color, para citarlo. Si no está
     /// guardado (es más antiguo que lo que se ha bajado), sin autor.
     pub fn cita(&self, app: &App, id: &str) -> (String, String, u32) {
-        // TODO(i18n): con Fluent (§9).
         let Ok(Some(g)) = app.nucleo.mensaje(&self.cuenta, &self.chat, id) else {
-            return (String::new(), "Mensaje anterior".into(), COLORES_AUTOR[0]);
+            return (String::new(), t!("Mensaje anterior").into(), COLORES_AUTOR[0]);
         };
         let m = &g.mensaje;
         let autor = if m.outgoing {
-            "Tú".to_string()
+            t!("Tú").to_string()
         } else {
-            crate::texto::una_linea(&m.sender_name.clone().unwrap_or_else(|| self.titulo.clone()))
+            crate::texto::una_linea(&m.sender_name.as_deref().map_or_else(|| self.titulo.clone(), zumby_i18n::traducir))
         };
         let texto = if g.borrado {
-            "Se eliminó este mensaje.".to_string()
+            t!("Se eliminó este mensaje.").to_string()
         } else if matches!(m.content, MessageContent::Text { .. }) && es_zumbido(m.content.text()) {
-            "📳 Zumbido".to_string()
+            t!("📳 Zumbido").to_string()
         } else {
             descripcion(&m.content)
         };
@@ -1295,13 +1296,14 @@ impl Conversacion {
 
     /// Si se puede escribir en el chat (al abrirlo y cuando cambia: te hacen administrador…).
     pub fn poner_permisos(&self, chat: &ChatSummary) {
-        // TODO(i18n): con Fluent (§9).
         let aviso = match chat.kind {
-            _ if chat.comments => "No puedes comentar: hace falta entrar en el grupo de este canal o tener permiso.",
-            ChatKind::Channel if chat.not_joined => "Estás viendo este canal sin seguirlo.",
-            _ if chat.not_joined => "Estás viendo este grupo sin haber entrado.",
-            ChatKind::Channel => "Solo los administradores pueden publicar. Puedes reaccionar.",
-            _ => "Solo los administradores pueden escribir en este grupo.",
+            _ if chat.comments => {
+                t!("No puedes comentar: hace falta entrar en el grupo de este canal o tener permiso.")
+            }
+            ChatKind::Channel if chat.not_joined => t!("Estás viendo este canal sin seguirlo."),
+            _ if chat.not_joined => t!("Estás viendo este grupo sin haber entrado."),
+            ChatKind::Channel => t!("Solo los administradores pueden publicar. Puedes reaccionar."),
+            _ => t!("Solo los administradores pueden escribir en este grupo."),
         };
         let v = &self.ventana;
         if chat.read_only && !v.get_solo_lectura() {
@@ -1367,8 +1369,11 @@ impl Conversacion {
         // unos pocos nombres de miles no dicen nada.
         if recibidos < total || total as usize > MAX_LISTA {
             // Más de 50: una sala (grupo grande), como en la lista de contactos.
-            let sala = if total > crate::lista::GRUPO_PEQUENO { "Sala · " } else { "" };
-            let texto = format!("{sala}{} participantes", miles(total));
+            let texto = if total > crate::lista::GRUPO_PEQUENO {
+                t!("Sala · {} participantes", miles(total))
+            } else {
+                t!("{} participantes", miles(total))
+            };
             self.ventana.set_subtitulo(texto.as_str().into());
             self.ventana.set_total_participantes(texto.into());
             return;
@@ -1576,11 +1581,10 @@ impl Conversacion {
                 self.ensenar(&destino);
                 return;
             }
-            // TODO(i18n): con Fluent (§9).
             let (buscando, falta) = if origen.is_empty() {
-                ("Buscando el mensaje…", "No se encuentra ese mensaje: puede que lo hayan borrado.")
+                (t!("Buscando el mensaje…"), t!("No se encuentra ese mensaje: puede que lo hayan borrado."))
             } else {
-                ("Buscando el mensaje original…", "No se encuentra el mensaje original.")
+                (t!("Buscando el mensaje original…"), t!("No se encuentra el mensaje original."))
             };
             // Puede ser de las que aún no han llegado. Sigue en `al_dia`.
             if origen.is_empty() && self.sincronizando.get() {
@@ -1695,7 +1699,7 @@ impl Conversacion {
         let autor = if m.outgoing {
             self.nombre_propio.clone()
         } else {
-            m.sender_name.clone().unwrap_or_else(|| self.titulo.clone())
+            m.sender_name.as_deref().map_or_else(|| self.titulo.clone(), zumby_i18n::traducir)
         };
         let autor = crate::texto::una_linea(&autor);
         let texto = m.content.text();
@@ -1716,16 +1720,14 @@ impl Conversacion {
         let mut multimedia = Multimedia::default();
         let mut previa = Previa::default();
         let (mut encuesta, mut contacto) = (Encuesta::default(), Contacto::default());
-
-        // TODO(i18n): las líneas se traducirán con Fluent (§9).
         let (tipo, cuerpo, solo_emojis) = if g.borrado {
-            let linea = if m.outgoing { "Has eliminado este mensaje." } else { "Se eliminó este mensaje." };
+            let linea = if m.outgoing { t!("Has eliminado este mensaje.") } else { t!("Se eliminó este mensaje.") };
             (TipoMensaje::Aviso, StyledText::from_plain_text(linea), false)
         } else if zumbido {
             let linea = if m.outgoing {
-                "Has enviado un zumbido.".to_string()
+                t!("Has enviado un zumbido.").to_string()
             } else {
-                format!("{autor} te ha enviado un zumbido.")
+                t!("{autor} te ha enviado un zumbido.")
             };
             (TipoMensaje::Sistema, StyledText::from_plain_text(&linea), false)
         } else {
@@ -2017,7 +2019,7 @@ impl Conversacion {
         }
         drop(pendientes);
         if !para.callado() {
-            self.cambiar_fila(id, |f| f.estado_medio = "Descargando…".into());
+            self.cambiar_fila(id, |f| f.estado_medio = t!("Descargando…").into());
         }
         app.nucleo.descargar(&self.cuenta, fichero);
     }
@@ -2093,7 +2095,7 @@ impl Conversacion {
                     // No se pudo: el emoji del sticker o un aviso, si no hay ni miniatura.
                     None => {
                         let alternativo = self.medio(id).map(|m| m.alternativo).filter(|a| !a.is_empty());
-                        let estado = alternativo.unwrap_or_else(|| "No se puede mostrar".into());
+                        let estado = alternativo.unwrap_or_else(|| t!("No se puede mostrar").into());
                         self.cambiar_fila(id, |f| {
                             if !f.hay_imagen {
                                 f.estado_medio = estado.into();
@@ -2122,7 +2124,7 @@ impl Conversacion {
         }
         for (id, para) in esperando {
             let Ok(r) = ruta else {
-                self.cambiar_fila(&id, |f| f.estado_medio = "No se pudo descargar".into());
+                self.cambiar_fila(&id, |f| f.estado_medio = t!("No se pudo descargar").into());
                 continue;
             };
             if !para.callado() {
@@ -2159,7 +2161,7 @@ impl Conversacion {
         }
         let Some(imagen) = imagen else {
             let alternativo = self.medio(id).map(|m| m.alternativo).filter(|a| !a.is_empty());
-            let estado = alternativo.unwrap_or_else(|| "No se puede mostrar".into());
+            let estado = alternativo.unwrap_or_else(|| t!("No se puede mostrar").into());
             self.cambiar_fila(id, |f| {
                 f.estado_medio = estado.into();
                 f.necesita_medio = false;
@@ -2287,8 +2289,7 @@ impl Conversacion {
                     fichero: fichero.id.clone(),
                     ruta: fichero.ruta.clone(),
                     autor: f.nombre.clone(),
-                    // TODO(i18n): con Fluent (§9).
-                    cuando: format!("{} a las {}", nombre_dia(f.fecha, hoy), hora(f.fecha)),
+                    cuando: t!("{} a las {}", nombre_dia(f.fecha, hoy), hora(f.fecha)),
                     pie: f.pie.clone(),
                     fecha: f.fecha,
                 }
@@ -2472,8 +2473,7 @@ pub fn hora_corta(fecha: i64) -> String {
     if dia == hoy {
         hora(fecha)
     } else if hoy.pred_opt() == Some(dia) {
-        // TODO(i18n): con Fluent (§9).
-        "ayer".into()
+        t!("ayer").into()
     } else {
         Local.timestamp_opt(fecha, 0).single().map(|t| t.format("%d/%m").to_string()).unwrap_or_default()
     }
@@ -2554,45 +2554,41 @@ fn separador(anterior: Option<&InfoFila>, fecha: i64) -> String {
 pub fn fecha_corta(fecha: i64) -> String {
     use chrono::Datelike;
     let (Some(dia), hoy) = (dia_de(fecha), Local::now().date_naive()) else { return String::new() };
-    let mes = MESES[dia.month0() as usize];
-    if dia.year() == hoy.year() {
-        format!("{} de {mes}", dia.day())
-    } else {
-        format!("{} de {mes} de {}", dia.day(), dia.year())
-    }
+    let mes = mes(dia);
+    if dia.year() == hoy.year() { t!("{} de {mes}", dia.day()) } else { t!("{} de {mes} de {}", dia.day(), dia.year()) }
 }
-
-// TODO(i18n): con Fluent (§9).
-const MESES: [&str; 12] = [
-    "enero",
-    "febrero",
-    "marzo",
-    "abril",
-    "mayo",
-    "junio",
-    "julio",
-    "agosto",
-    "septiembre",
-    "octubre",
-    "noviembre",
-    "diciembre",
-];
+fn mes(dia: chrono::NaiveDate) -> &'static str {
+    use chrono::Datelike;
+    [
+        t!("enero"),
+        t!("febrero"),
+        t!("marzo"),
+        t!("abril"),
+        t!("mayo"),
+        t!("junio"),
+        t!("julio"),
+        t!("agosto"),
+        t!("septiembre"),
+        t!("octubre"),
+        t!("noviembre"),
+        t!("diciembre"),
+    ][dia.month0() as usize]
+}
 
 /// "Hoy", "Ayer", "lunes, 14 de diciembre" o, de otro año, "14 de diciembre de 2025".
 fn nombre_dia(fecha: i64, hoy: chrono::NaiveDate) -> String {
     use chrono::Datelike;
-    // TODO(i18n): con Fluent (§9).
-    const DIAS: [&str; 7] = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
+    let dias = [t!("lunes"), t!("martes"), t!("miércoles"), t!("jueves"), t!("viernes"), t!("sábado"), t!("domingo")];
     let Some(dia) = dia_de(fecha) else { return String::new() };
-    let mes = MESES[dia.month0() as usize];
+    let mes = mes(dia);
     if dia == hoy {
-        "Hoy".into()
+        t!("Hoy").into()
     } else if hoy.pred_opt() == Some(dia) {
-        "Ayer".into()
+        t!("Ayer").into()
     } else if dia.year() == hoy.year() {
-        format!("{}, {} de {mes}", DIAS[dia.weekday().num_days_from_monday() as usize], dia.day())
+        t!("{}, {} de {mes}", dias[dia.weekday().num_days_from_monday() as usize], dia.day())
     } else {
-        format!("{} de {mes} de {}", dia.day(), dia.year())
+        t!("{} de {mes} de {}", dia.day(), dia.year())
     }
 }
 
@@ -2603,24 +2599,23 @@ fn hora(fecha: i64) -> String {
 
 /// "Ana está escribiendo un mensaje...", "Ana y Pau están escribiendo..." o "Ana, Pau y 2 más…".
 fn texto_escribiendo(nombres: &[&str], actividad: ChatActivity) -> String {
-    // TODO(i18n): con Fluent (§9).
     match nombres {
         [] => String::new(),
         [uno] => {
             let que = match actividad {
-                ChatActivity::Typing => "escribiendo un mensaje",
-                ChatActivity::RecordingVoice => "grabando una nota de voz",
-                ChatActivity::RecordingVideo => "grabando un vídeo",
-                ChatActivity::SendingPhoto => "enviando una foto",
-                ChatActivity::SendingVideo => "enviando un vídeo",
-                ChatActivity::SendingVoice => "enviando un audio",
-                ChatActivity::SendingFile => "enviando un archivo",
-                ChatActivity::ChoosingSticker => "eligiendo un sticker",
+                ChatActivity::Typing => t!("escribiendo un mensaje"),
+                ChatActivity::RecordingVoice => t!("grabando una nota de voz"),
+                ChatActivity::RecordingVideo => t!("grabando un vídeo"),
+                ChatActivity::SendingPhoto => t!("enviando una foto"),
+                ChatActivity::SendingVideo => t!("enviando un vídeo"),
+                ChatActivity::SendingVoice => t!("enviando un audio"),
+                ChatActivity::SendingFile => t!("enviando un archivo"),
+                ChatActivity::ChoosingSticker => t!("eligiendo un sticker"),
             };
-            format!("{uno} está {que}...")
+            t!("{uno} está {que}...")
         }
-        [a, b] => format!("{a} y {b} están escribiendo..."),
-        [a, b, resto @ ..] => format!("{a}, {b} y {} más están escribiendo...", resto.len()),
+        [a, b] => t!("{a} y {b} están escribiendo..."),
+        [a, b, resto @ ..] => t!("{a}, {b} y {} más están escribiendo...", resto.len()),
     }
 }
 
@@ -2632,15 +2627,15 @@ fn resumen_participantes(otros: &[&str]) -> (String, String) {
     let primeros: Vec<&str> =
         otros.iter().take(EN_SUBTITULO).map(|n| n.split_whitespace().next().unwrap_or(n)).collect();
     let mut subtitulo =
-        if otros.is_empty() { "1 participante".to_string() } else { format!("{} participantes", otros.len() + 1) };
+        if otros.is_empty() { t!("1 participante").to_string() } else { t!("{} participantes", otros.len() + 1) };
     if !primeros.is_empty() {
         subtitulo.push_str(" · ");
         subtitulo.push_str(&primeros.join(", "));
         if otros.len() > primeros.len() {
-            subtitulo.push_str(&format!(" y {} más", otros.len() - primeros.len()));
+            subtitulo.push_str(&t!(" y {} más", otros.len() - primeros.len()));
         }
     }
-    let mas = if otros.len() > EN_COLUMNA { format!("y {} más", otros.len() - EN_COLUMNA) } else { String::new() };
+    let mas = if otros.len() > EN_COLUMNA { t!("y {} más", otros.len() - EN_COLUMNA) } else { String::new() };
     (subtitulo, mas)
 }
 
@@ -2653,7 +2648,7 @@ fn miles(n: u32) -> String {
     let mut texto = String::new();
     for (i, c) in cifras.chars().enumerate() {
         if i > 0 && (cifras.len() - i).is_multiple_of(3) {
-            texto.push('.');
+            texto.push_str(zumby_i18n::punto_de_miles());
         }
         texto.push(c);
     }
@@ -2663,22 +2658,21 @@ fn miles(n: u32) -> String {
 /// Pie de la conversación y su candado (0: no se sabe; 1: de extremo a extremo; 2: hasta el
 /// servidor). Saber si un chat va cifrado de extremo a extremo importa en cualquier servicio.
 fn pie(cuenta: &str, servicio: &str, cifrado: Option<Encryption>) -> (String, i32) {
-    // TODO(i18n): con Fluent (§9).
     match cifrado {
-        Some(Encryption::EndToEnd) => (format!("Vía {cuenta} · cifrado de extremo a extremo"), 1),
+        Some(Encryption::EndToEnd) => (t!("Vía {cuenta} · cifrado de extremo a extremo"), 1),
         Some(Encryption::ClientServer) => {
-            (format!("Vía {cuenta} · sin cifrado de extremo a extremo: {servicio} puede leer los mensajes"), 2)
+            (t!("Vía {cuenta} · sin cifrado de extremo a extremo: {servicio} puede leer los mensajes"), 2)
         }
-        None => (format!("Vía {cuenta}"), 0),
+        None => (t!("Vía {cuenta}"), 0),
     }
 }
 
 fn subtitulo(tipo: ChatKind) -> &'static str {
     match tipo {
         ChatKind::Direct => "",
-        ChatKind::Group => "Grupo",
-        ChatKind::Channel => "Canal",
-        ChatKind::Bot => "Bot",
+        ChatKind::Group => t!("Grupo"),
+        ChatKind::Channel => t!("Canal"),
+        ChatKind::Bot => t!("Bot"),
     }
 }
 
@@ -2829,7 +2823,7 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
             (TipoMensaje::Voz, medio)
         }
         MessageContent::Audio { file, duration, title, caption } => {
-            datos.nombre = title.clone().or_else(|| file.file_name.clone()).unwrap_or_else(|| "Audio".into());
+            datos.nombre = title.clone().or_else(|| file.file_name.clone()).unwrap_or_else(|| t!("Audio").into());
             datos.duracion = duracion(*duration);
             datos.pie = pie(caption);
             let medio = Medio {
@@ -2843,7 +2837,7 @@ fn multimedia_de(contenido: &MessageContent) -> (TipoMensaje, Medio, Multimedia)
             (TipoMensaje::Audio, medio)
         }
         MessageContent::Document { file, caption } => {
-            datos.nombre = file.file_name.clone().unwrap_or_else(|| "Documento".into());
+            datos.nombre = file.file_name.clone().unwrap_or_else(|| t!("Documento").into());
             datos.duracion = file.size.map(tamano).unwrap_or_default();
             datos.pie = pie(caption);
             // Un GIF que llega como fichero se anima como los demás.
@@ -2893,11 +2887,10 @@ fn vista_previa(p: &LinkPreview) -> (Previa, Option<Medio>, Multimedia) {
     if sitio.is_empty() {
         sitio = enlaces::dominio(&p.url).to_string();
     }
-    // TODO(i18n): con Fluent (§9).
     if youtube {
-        sitio.push_str(" · se carga al pulsar");
+        sitio.push_str(t!(" · se carga al pulsar"));
     } else if p.video {
-        sitio.push_str(" · se abre en el navegador");
+        sitio.push_str(t!(" · se abre en el navegador"));
     }
     let mut datos = Multimedia::default();
     if p.duration > 0 {
@@ -2977,9 +2970,8 @@ fn es_audio(file: &MediaFile) -> bool {
 
 /// "340 KB", "2,4 MB".
 pub fn tamano(bytes: u64) -> String {
-    // TODO(i18n): separador decimal según el idioma (§9).
     match bytes {
-        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / f64::from(1 << 20)).replace('.', ","),
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / f64::from(1 << 20)).replace('.', zumby_i18n::coma()),
         b => format!("{} KB", b.div_ceil(1024)),
     }
 }
@@ -3000,25 +2992,24 @@ fn onda(valores: Option<&[u8]>) -> Vec<i32> {
 
 /// «Reenviado de Ana», encima del mensaje.
 fn reenviado(de: Option<&str>) -> String {
-    // TODO(i18n): con Fluent (§9).
     match de.map(crate::texto::una_linea).filter(|n| !n.is_empty()) {
-        Some(nombre) => format!("Reenviado de {nombre}"),
-        None => "Reenviado".into(),
+        Some(nombre) => t!("Reenviado de {nombre}"),
+        None => t!("Reenviado").into(),
     }
 }
 
 pub fn descripcion(contenido: &MessageContent) -> String {
     let (icono, nombre) = match contenido {
-        MessageContent::Photo { .. } => ("📷", "Foto"),
+        MessageContent::Photo { .. } => ("📷", t!("Foto")),
         MessageContent::Video { animation: true, .. } => ("🎞️", "GIF"),
-        MessageContent::Video { .. } => ("🎬", "Vídeo"),
-        MessageContent::Voice { .. } => ("🎤", "Nota de voz"),
-        MessageContent::Audio { .. } => ("🎵", "Audio"),
-        MessageContent::Document { .. } => ("📄", "Documento"),
-        MessageContent::Sticker { .. } => ("🏷️", "Sticker"),
-        MessageContent::Poll(_) => ("📊", "Encuesta"),
-        MessageContent::Contact { .. } => ("👤", "Contacto"),
-        MessageContent::Unsupported { description } => return format!("Mensaje no compatible: {description}"),
+        MessageContent::Video { .. } => ("🎬", t!("Vídeo")),
+        MessageContent::Voice { .. } => ("🎤", t!("Nota de voz")),
+        MessageContent::Audio { .. } => ("🎵", t!("Audio")),
+        MessageContent::Document { .. } => ("📄", t!("Documento")),
+        MessageContent::Sticker { .. } => ("🏷️", t!("Sticker")),
+        MessageContent::Poll(_) => ("📊", t!("Encuesta")),
+        MessageContent::Contact { .. } => ("👤", t!("Contacto")),
+        MessageContent::Unsupported { description } => return t!("Mensaje no compatible: {e}", e = description),
         MessageContent::Text { text, .. } => return text.text.clone(),
     };
     let pie = contenido.text();
