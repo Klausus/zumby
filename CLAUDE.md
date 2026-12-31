@@ -936,6 +936,7 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
 - **Herramientas instaladas a nivel de sistema** en el Mac de desarrollo (sirven para otros proyectos): Rust con `rustup` (`clippy`, `rustfmt`, `rust-analyzer`), `cmake`, `pkg-config` y `openssl@3` con Homebrew, `ffmpeg`, `gh`.
 - **presage** (para compilar `zumby-mod-signal`): `herramientas/compilar-signal.sh`, que también consigue `protoc` si falta.
 - **TDLib** (para compilar `zumby-mod-telegram`): `herramientas/compilar-tdlib.sh` la deja en `.tdlib/1.8.61`. Sin ella, `cargo build --workspace` falla en ese crate. En el Mac de desarrollo las fuentes están en `~/.local/src/td` y la instalación en `~/.local/tdlib/1.8.61` (`.tdlib/1.8.61` es un enlace a ella).
+- **Emojis y diccionarios:** `herramientas/bajar-recursos.sh` los deja en `datos-dev/descargas`. Sin ellos, emojis del sistema y sin corrector.
 - **ffmpeg** (stickers WebM y vídeos de los estados): `herramientas/compilar-ffmpeg.sh`. Sin compilarlo se usa el del sistema, pero en macOS tiene que llevar VideoToolbox (el de Homebrew lo lleva).
 
 ---
