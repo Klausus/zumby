@@ -65,6 +65,11 @@ thread_local! {
 /// maquetar (y buscan los emojis en los paquetes de ahora).
 const TEXTO: [&str; 2] = ["Segoe UI", "segoe ui"];
 
+thread_local! {
+    /// Los botones de las ventanas, como los de macOS (`--botones mac`).
+    pub static BOTONES_MAC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Las fuentes de los paquetes en una ventana. Cada ventana tiene su propio `Estilo`: llamarla al
 /// crearla.
 pub fn vestir<C>(ventana: &C)
@@ -76,6 +81,7 @@ where
     FUENTES.with_borrow(|f| {
         e.set_fuente_emojis(f.emojis.as_str().into());
         e.set_fuente(f.texto.into());
+        e.set_botones_mac(BOTONES_MAC.get());
     });
 }
 

@@ -176,6 +176,9 @@ struct Opciones {
     anadir: Option<Servicio>,
     vincular_numero: Option<String>,
     captura_lista: Option<PathBuf>,
+    /// Una captura de cada ventana abierta, en esa carpeta (tras `--espera`), y sale.
+    capturas: Option<PathBuf>,
+    botones_mac: bool,
     enviar: Option<String>,
     salir_tras: Option<u64>,
     /// "zumby", "sistema" o "ninguno" (para probar; se elegirá en Ajustes).
@@ -216,6 +219,8 @@ fn opciones() -> Opciones {
         anadir: None,
         vincular_numero: None,
         captura_lista: None,
+        capturas: None,
+        botones_mac: false,
         enviar: None,
         salir_tras: None,
         avisos: None,
@@ -256,6 +261,8 @@ fn opciones() -> Opciones {
             }
             "--vincular-numero" => o.vincular_numero = args.next(),
             "--captura-lista" => o.captura_lista = args.next().map(PathBuf::from),
+            "--capturas" => o.capturas = args.next().map(PathBuf::from),
+            "--botones" => o.botones_mac = args.next().as_deref() == Some("mac"),
             "--enviar" => o.enviar = args.next(),
             "--avisos" => o.avisos = args.next(),
             "--modo" => o.modo = args.next(),
@@ -589,6 +596,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         sistema::registrar_en_fichero();
     }
     let op = opciones();
+    paquetes::BOTONES_MAC.set(op.botones_mac);
     let (datos, desarrollo) = match &op.datos {
         Some(d) => (d.clone(), true),
         None => carpeta_datos(),
@@ -702,9 +710,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             app.principal.set_imagenes_lista(true);
         } else if let Some((cuenta, chat)) = que.strip_prefix("abrir=").and_then(|c| c.split_once('/')) {
             // Como al pulsarlo en la lista, con la app ya en marcha.
-            let (app, cuenta, chat) = (app.clone(), cuenta.to_string(), chat.to_string());
+            let (app, cuenta, chat, alto) = (app.clone(), cuenta.to_string(), chat.to_string(), op.alto);
             Timer::single_shot(Duration::from_secs(3), move || {
-                app.abrir_conversacion(&cuenta, &chat);
+                let c = app.abrir_conversacion(&cuenta, &chat);
+                if let (Some(c), Some(alto), None) = (c, alto, app.lite()) {
+                    c.ventana.window().set_size(slint::LogicalSize::new(660.0, alto));
+                }
             });
         } else if let Some((cuenta, chat)) = que.strip_prefix("silenciar=").and_then(|c| c.split_once('/')) {
             let (chat, segundos) = chat.split_once(':').unwrap_or((chat, "-1"));
@@ -987,6 +998,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         });
         t
     });
+    if let Some(carpeta) = op.capturas.clone() {
+        let app = app.clone();
+        Timer::single_shot(Duration::from_millis(op.espera.unwrap_or(7000)), move || {
+            app.capturar_todas(&carpeta);
+            let _ = slint::quit_event_loop();
+        });
+    }
     let _vincular = op.anadir.map(|servicio| {
         let debil = Rc::downgrade(&app);
         let captura = op.captura.clone();
@@ -2453,6 +2471,21 @@ impl App {
     pub fn pedir_correccion(&self, ventana: &VentanaConversacion) {
         let peticion = PeticionCorrector { texto: ventana.get_borrador().to_string(), ventana: ventana.as_weak() };
         let _ = self.corrector.send(peticion);
+    }
+
+    /// `lista.png` (o `moderno.png`), `<cuenta>-<chat>.png` y `estados.png`.
+    fn capturar_todas(&self, carpeta: &Path) {
+        if let Err(e) = std::fs::create_dir_all(carpeta) {
+            return eprintln!("[zumby] no se pudo crear {}: {e}", carpeta.display());
+        }
+        match self.lite() {
+            Some(l) => guardar_captura(l.ventana.window(), &carpeta.join("moderno.png")),
+            None => guardar_captura(self.principal.window(), &carpeta.join("lista.png")),
+        }
+        for ((cuenta, chat), c) in self.conversaciones.borrow().iter() {
+            guardar_captura(c.ventana.window(), &carpeta.join(format!("{cuenta}-{chat}.png")));
+        }
+        historias::capturar(self, &carpeta.join("estados.png"));
     }
 
     fn capturar(&self, chat: &str, ruta: &Path) {

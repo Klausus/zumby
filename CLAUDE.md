@@ -452,7 +452,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
   - mautrix: AGPL. whatsmeow: MPL-2.0. signal-cli: GPL-3.0. TDLib: BSL-1.0. whatsapp-rust: MIT según las crates `wacore` (confirmar el repositorio principal). `wry`/`tao`: MIT/Apache-2.0.
   - Diccionarios del corrector: revisar la licencia de cada uno (los de LibreOffice varían: GPL, LGPL, MPL).
   - Paquetes de emojis según §10.
-- **Licencia de Zumby: será libre/open source** (decidido). La licencia concreta se elige antes de la v1.0, cuando el repositorio pase a público, según las dependencias que haya entonces (AGPL de Signal, licencia de Slint…). Hasta entonces el repositorio es **privado**.
+- **Licencia de Zumby: AGPL-3.0 o posterior** (decidido el 31/12/2026), para todo: `LICENSE`, `license` en los `Cargo.toml` y Ajustes › Acerca de. `libsignal` es solo AGPL-3.0, así que el módulo de Signal no puede llevar otra; con GPL-2.0 chocaría Apache-2.0. Lo de `parches/softbuffer` y `parches/parley` conserva la suya. El repositorio sigue **privado** hasta que el propietario diga.
 
 ## 13. Plan de fases
 
@@ -600,7 +600,7 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
        - **Incluidos** (`assets/sonidos/`, sintetizados con ffmpeg, propios): Dos notas (aviso por defecto), Campanita, Gota, Suave (conversación abierta por defecto), Tic y Zumbido.
        - **Propios:** «Añadir…» abre el selector de ficheros (`rfd`, MIT) y copia el sonido a `<datos>/sonidos/` tras comprobar que se decodifica (WAV, MP3, OGG Vorbis o FLAC; rodio con symphonia), que ocupa ≤ 2 MB y dura ≤ 10 s (al sonar se corta a los 10 s). «Quitar» lo borra y donde se usaba vuelve el de por defecto. Igual que los paquetes de emojis, los importa cada usuario.
        - En `preferencias.json`: `sonido_aviso`, `sonido_chat`, `sonido_zumbido` (id del incluido, `ninguno` o `propio:<fichero>`; vacío, el de por defecto). Código en `src/sonidos.rs`.
-     - **Notificación del sistema en macOS:** `notify-rust` (NSUserNotificationCenter) solo funciona desde la app instalada (`Zumby.app` con su identificador); desde el terminal macOS la atribuye al Finder y no la muestra, sin dar error (probado el 16/12/2026). Desde el 31/12/2026, `UNUserNotificationCenter` (`src/sistema.rs`), una por chat y sin sonido propio; pulsarla abre la conversación. macOS pide permiso al elegir la opción; si se deniega, sale el aviso de Zumby. Fuera de `Zumby.app` la opción sigue desactivada.
+     - **Notificación del sistema en macOS:** `notify-rust` (NSUserNotificationCenter) solo funciona desde la app instalada (`Zumby.app` con su identificador); desde el terminal macOS la atribuye al Finder y no la muestra, sin dar error (probado el 16/12/2026). Desde el 31/12/2026, `UNUserNotificationCenter` (`src/sistema.rs`), una por chat y sin sonido propio; pulsarla abre la conversación. macOS pide permiso al elegir la opción; se mira en cada aviso y, si está denegado, sale el de Zumby y Ajustes ofrece «Abrir Ajustes del Sistema». Probado por el propietario (31/12/2026). Fuera de `Zumby.app` la opción sigue desactivada.
      - **Contador en el Dock (macOS, 20/12/2026):** número de mensajes sin leer con `NSDockTile setBadgeLabel:` («999+» a partir de mil). Se recalcula al repintar la lista (cada mensaje nuevo y al leer) y solo se toca si cambia. **Ajustes › Notificaciones** (`contador` en `preferencias.json`): **No**; **Sí** (`todos`, los chats no silenciados, como las apps oficiales; por defecto); **Sí, de las conversaciones individuales y los grupos (sin salas)** (`grupos_pequenos`: sin salas, canales ni bots; un grupo de tamaño desconocido cuenta); **Sí, excepto grupos y salas** (`sin_grupos`: solo conversaciones individuales). Los silenciados no cuentan nunca.
        - Para eso `ChatSummary.members` (participantes de grupos y canales; columna `miembros`, migración 5; un aviso sin el dato no lo borra). **Telegram:** llega con `updateBasicGroup`, `updateSupergroup` y `updateSupergroupFullInfo`; como el de los supergrupos suele venir a 0, tras `list_chats` se pide `getSupergroupFullInfo` de los que falten, de uno en uno, y llega con `chat_updated`.
      - Pendiente: zona de trabajo exacta en Windows (`SPI_GETWORKAREA`) y X11, pulsar la notificación del sistema para abrir el chat, contador en la barra de tareas de Windows (`ITaskbarList3::SetOverlayIcon`) y en Linux.
@@ -891,14 +891,16 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
 
 - **macOS, hecho (31/12/2026): `herramientas/empaquetar-macos.sh`** deja `dist/Zumby.app` y `dist/Zumby-<versión>-arm64.dmg`. Script propio y no `cargo-packager`: hay que meter TDLib, los módulos y ffmpeg, y firmarlos de dentro afuera.
   - Compila en `target/dist` con `ZUMBY_DISTRIBUIDA=1` (`sistema::DISTRIBUIDA`): los datos van a `~/Library/Application Support/dev.klausus.zumby`, la clave al llavero, los recursos salen de `Contents/Resources` y el registro va a `~/Library/Logs/Zumby/zumby.log` (el del último arranque, y `zumby-anterior.log`). **En el registro, nunca nombres de chats, textos de mensajes ni enlaces**: es lo que se pide a quien tiene un fallo. Nunca usa `datos-dev`, aunque exista.
-  - Todo desde macOS 13, solo arm64. TDLib y OpenSSL se compilan aparte para eso, en `.tdlib/1.8.61-macos13` (los de Homebrew solo valen para el macOS de quien compila). El script comprueba la versión mínima y que nada dependa de fuera.
+  - Todo desde macOS 13, solo arm64. TDLib y OpenSSL se compilan aparte para eso, en `.tdlib/1.8.61-macos13` (los de Homebrew solo valen para el macOS de quien compila) y sin rutas de ese equipo dentro. El script comprueba la versión mínima y que nada dependa de fuera.
   - Las credenciales de Telegram entran al compilar, desde `dev.env`. `zumby-mod-fake` no va.
   - **Comprobado:** arranca con la bienvenida y sin tocar `datos-dev`; los módulos arrancan con el entorno vacío; stickers, emojis y corrector, con lo de dentro. **Sin probar:** vincular cuentas reales, una notificación del sistema de verdad, abrirse al iniciar sesión, el micrófono y otro Mac (o macOS 13).
   - Al probar las notificaciones, no cerrar la app con la pregunta de macOS sin contestar: queda como denegado.
   - Icono: `assets/icono/zumby.svg` → `herramientas/generar-icono.sh`. Licencias: `herramientas/juntar-licencias.py` y `assets/licencias`; se ven en Ajustes › Acerca de, con la atribución a Slint que pide su licencia.
   - Ajustes › General › «Abrir Zumby al iniciar sesión» (`SMAppService`; no por defecto). Solo sale en la app instalada.
   - La versión está en el `Cargo.toml` del workspace y en el del módulo de Signal.
-  - **Antes de dársela a otras personas:** elegir la licencia y publicar el código (lo piden la AGPL de Signal y la LGPL de ffmpeg y LAME).
+  - **Antes de dársela a otras personas:** publicar el código (lo piden la AGPL y la LGPL de ffmpeg y LAME).
+- **Web (`zumby.klausus.dev`), boceto (31/12/2026):** estática (HTML, CSS y JavaScript, sin framework), para Cloudflare Pages. Artifact privado: https://claude.ai/artifact/MXnJEMsiF5DWG3u13zNtnw. El botón y las capturas cambian según el sistema de quien entra; Windows y Linux, «próximamente». Los enlaces de descarga van a GitHub Releases: no funcionan mientras el repositorio sea privado.
+  - **Capturas:** `herramientas/capturas-web/capturar.sh DESTINO` (~40 s): la app de verdad, con gente inventada (`modulo.py`, un módulo en Python) y dibujos propios (`dibujos.py`). Salen los tres diseños y los estados, con los botones de Zumby y con los de macOS (`--botones mac`). Usa `--capturas CARPETA`, que guarda todas las ventanas abiertas.
 - **Actualizaciones: pendiente** (`cargo-packager` u otro). Las actualizaciones se firman con una clave propia (minisign), gratis e independiente de Apple y Microsoft.
 - Se distribuyen juntos `zumby-app`, `zumby-web` y los binarios de los módulos.
 - **Efecto en macOS de no notarizar:** con firma *ad hoc*, macOS puede volver a pedir los permisos (micrófono) y el acceso al llavero **después de cada actualización**, porque la firma cambia. Es una molestia, no un bloqueo.
@@ -912,7 +914,7 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
 
 ### Decisiones pendientes (las toma el propietario del proyecto)
 
-- **Licencia libre concreta**, antes de la v1.0 (§12).
+- **Botones de ventana de macOS:** en la app, de momento, solo con `--botones mac` (§16, web).
 - **Telegram y la base de mensajes de TDLib:** duplicar en el core o pedir a TDLib bajo demanda (§3).
 
 ## 17. Repositorio y convenciones
