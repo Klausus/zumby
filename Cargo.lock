@@ -5009,7 +5009,7 @@ dependencies = [
 
 [[package]]
 name = "poc-conversacion"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "ogg",
@@ -8776,7 +8776,7 @@ dependencies = [
 
 [[package]]
 name = "zumby-actualizar"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "minisign",
  "minisign-verify",
@@ -8789,7 +8789,7 @@ dependencies = [
 
 [[package]]
 name = "zumby-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "block2 0.6.2",
  "chrono",
@@ -8835,7 +8835,7 @@ dependencies = [
 
 [[package]]
 name = "zumby-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "getrandom 0.4.4",
  "keyring",
@@ -8849,7 +8849,7 @@ dependencies = [
 
 [[package]]
 name = "zumby-i18n"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sys-locale",
  "zumby-i18n-macro",
@@ -8857,11 +8857,11 @@ dependencies = [
 
 [[package]]
 name = "zumby-i18n-macro"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "zumby-mod-fake"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -8873,7 +8873,7 @@ dependencies = [
 
 [[package]]
 name = "zumby-mod-telegram"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -8884,7 +8884,7 @@ dependencies = [
 
 [[package]]
 name = "zumby-previas"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "encoding_rs",
  "imagesize",
@@ -8896,7 +8896,7 @@ dependencies = [
 
 [[package]]
 name = "zumby-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -8904,7 +8904,7 @@ dependencies = [
 
 [[package]]
 name = "zumby-web"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

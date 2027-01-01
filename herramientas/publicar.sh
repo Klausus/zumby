@@ -45,7 +45,15 @@ cp "$DMG" "$D/Zumby-arm64.dmg"
 python3 -I - "$NOVEDADES" >"$D/notas.md" <<'FIN'
 import json, sys
 n = json.load(open(sys.argv[1], encoding="utf-8"))
-print("\n".join("- " + l for l in n["es"]) + "\n\n---\n\n" + "\n".join("- " + l for l in n["en"]))
+print("\n".join("- " + l for l in n["es"]))
+print("""
+**Para instalarla:** descarga `Zumby-arm64.dmg`, ábrelo y arrastra Zumby a Aplicaciones. La primera vez, macOS avisará de que no puede comprobar quién la ha hecho: cierra el aviso y pulsa «Abrir igualmente» en Ajustes del Sistema › Privacidad y seguridad. Necesita un Mac con chip de Apple y macOS 13 o posterior.
+
+---
+""")
+print("\n".join("- " + l for l in n["en"]))
+print("""
+**To install it:** download `Zumby-arm64.dmg`, open it and drag Zumby to Applications. The first time, macOS will say it can't verify the developer: close the warning and click "Open Anyway" in System Settings › Privacy & Security. Requires a Mac with Apple silicon and macOS 13 or later.""")
 FIN
 echo; echo "Zumby $V:"; cat "$D/notas.md"; echo
 printf "Se publica para todo el mundo. Escribe la versión para seguir: "

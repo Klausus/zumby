@@ -1,0 +1,12 @@
+{
+  "es": [
+    "Zumby se actualiza sola: busca versiones nuevas una vez al día y se instalan al pulsar «Reiniciar y actualizar».",
+    "En Ajustes › General puedes buscarlas cuando quieras o desactivar la búsqueda automática.",
+    "Si vienes de la 0.1.0, esta vez tienes que instalarla a mano, encima de la anterior. macOS te pedirá permiso para usar el llavero: pulsa «Permitir siempre»."
+  ],
+  "en": [
+    "Zumby now updates itself: it checks for new versions once a day and installs them when you click \"Restart and update\".",
+    "In Settings › General you can check whenever you like or turn off automatic checks.",
+    "If you are on 0.1.0, you need to install this one by hand, replacing the old app. macOS will ask for permission to use the keychain: click \"Always Allow\"."
+  ]
+}

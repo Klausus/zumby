@@ -15,7 +15,7 @@ serde = "1.0.230"
 serde_json = "1.0.157"
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["process", "io-util", "rt-multi-thread", "macros", "sync", "time"] }
-zumby-protocol = { version = "0.1.0", path = "../zumby-protocol" }
+zumby-protocol = { path = "../zumby-protocol" }
 
 [target.'cfg(windows)'.dependencies]
 # En Windows no hay libcrypto del sistema: se compila OpenSSL (hace falta Perl para compilar).
