@@ -10,6 +10,9 @@
 *.sqlite3
 *.db
 /datos-dev/
+# Claves de firma: viven en ~/.config/zumby; aquí, solo por si alguien las copia dentro
+*.key
+*.p12
 
 # Editores
 .idea/
