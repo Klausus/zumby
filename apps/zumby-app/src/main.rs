@@ -76,6 +76,7 @@ use zumby_i18n::t;
 
 slint::include_modules!();
 
+mod actualizar;
 mod ajustes;
 mod albumes;
 mod animacion;
@@ -117,6 +118,8 @@ mod publicar;
 mod sistema;
 mod sonido;
 mod sonidos;
+#[cfg(target_os = "macos")]
+mod sustituir;
 mod texto;
 mod video;
 mod vincular;
@@ -284,6 +287,8 @@ fn opciones() -> Opciones {
 
 /// El estado de la app. Vive en el hilo de la interfaz.
 pub struct App {
+    /// «Reiniciar y actualizar»: la app de ahora y la nueva. Se cambian al cerrar (`sustituir.rs`).
+    relevo: RefCell<Option<(PathBuf, PathBuf)>>,
     pub nucleo: Nucleo,
     principal: MainWindow,
     conversaciones: RefCell<HashMap<(String, String), Rc<Conversacion>>>,
@@ -579,6 +584,12 @@ fn conectar_principal(app: &Rc<App>) {
     });
 }
 
+/// La de esta app. En las pruebas de las actualizaciones se elige al compilar.
+pub const VERSION: &str = match option_env!("ZUMBY_VERSION_PRUEBA") {
+    Some(v) if cfg!(feature = "actualizar-pruebas") => v,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 /// Una sola copia de la app por carpeta de datos: dos a la vez usarían la misma sesión de cada
 /// servicio y se quitarían la conexión la una a la otra. El bloqueo dura lo que el fichero abierto
 /// (también se suelta si la app se cae). Si no se puede crear el fichero, se sigue sin él.
@@ -592,6 +603,10 @@ fn reservar(datos: &Path) -> Option<Option<std::fs::File>> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    #[cfg(target_os = "macos")]
+    if sustituir::atender_orden() {
+        return Ok(());
+    }
     if sistema::DISTRIBUIDA && sistema::en_paquete() {
         sistema::registrar_en_fichero();
     }
@@ -601,7 +616,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         None => carpeta_datos(),
     };
     eprintln!("[zumby] datos en {}", datos.display());
-    let Some(_unica) = reservar(&datos) else {
+    let Some(unica) = reservar(&datos) else {
         eprintln!("[zumby] ya hay otra copia de Zumby abierta con esos datos");
         std::process::exit(1);
     };
@@ -628,9 +643,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let corrector = hilo_corrector(recursos.clone());
 
     // La clave que cifra las bases (§3): del llavero, salvo al desarrollar.
-    let clave =
-        if desarrollo && !op.llavero { Clave::de_fichero(&datos.join("clave-dev")) } else { Clave::del_llavero() }
-            .map_err(|e| t!("no se pudo obtener la clave de cifrado: {e}"))?;
+    let clave = if desarrollo && !op.llavero {
+        Clave::de_fichero(&datos.join("clave-dev"))
+    } else {
+        Clave::del_llavero(&datos, VERSION)
+    }
+    .map_err(|e| t!("no se pudo obtener la clave de cifrado: {e}"))?;
     let guardadas = cuentas::cargar(&datos, desarrollo);
     let descripciones = guardadas
         .iter()
@@ -647,11 +665,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         });
     })?;
 
+    // Una versión que cambia las bases y se cae, para probar la vuelta atrás.
+    #[cfg(feature = "actualizar-pruebas")]
+    if option_env!("ZUMBY_ROMPER_PRUEBA").is_some() {
+        for c in std::fs::read_dir(datos.join("cuentas"))?.flatten() {
+            let base = c.path().join("zumby.sqlite");
+            zumby_core::almacen::Almacen::abrir(&base, &clave)?.como_de_otra_version(99)?;
+        }
+        eprintln!("[zumby] rota a propósito");
+        std::process::exit(3);
+    }
+
     let principal = MainWindow::new()?;
     // Al crear la primera ventana, Slint se pone en el idioma del sistema.
     poner_idioma(&idioma);
     paquetes::vestir(&principal);
     fotos::vestir(&principal);
+    actualizar::vestir(&principal);
     let app = Rc::new(App {
         nucleo,
         principal,
@@ -701,6 +731,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         reloj_presencia: Timer::default(),
         en_linea_pintados: RefCell::default(),
         contador: Cell::new(0),
+        relevo: RefCell::default(),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     app.vigilar_presencia();
@@ -755,6 +786,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             perfil::mandar_mensaje(&app);
         });
     }
+    if let Some(fase) = op.accion.as_deref().and_then(|a| a.strip_prefix("actualizar:")) {
+        actualizar::probar(fase);
+    }
     if let Some(ruta) = op.importar_paquete.clone() {
         app.importar_paquete(ruta);
     }
@@ -784,6 +818,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         app.mostrar_lista(&modo)?;
         app.abrir_al_iniciar_la_primera_vez();
     }
+
+    actualizar::empezar(&app);
 
     // Para probar sin ratón: abrir un chat y, si se pide, actuar, capturarlo y salir.
     let _automatico = op.abrir.clone().map(|chat| {
@@ -1154,6 +1190,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         c.guardar_borrador(&app);
     }
     APP.with(|a| a.borrow_mut().take());
+    // «Reiniciar y actualizar»: la cambia otro proceso cuando este termine.
+    #[cfg(target_os = "macos")]
+    if let Some((actual, nueva)) = app.relevo.borrow_mut().take() {
+        let relevo = sustituir::Relevo {
+            app: actual,
+            nueva,
+            datos,
+            llavero: !app.clave_en_fichero,
+            resto: std::env::args().skip(1).collect(),
+        };
+        if let Err(e) = relevo.lanzar() {
+            eprintln!("[zumby] no se pudo lanzar la actualización: {e}");
+        }
+    }
+    drop(unica);
     Ok(())
 }
 
@@ -2004,6 +2055,7 @@ impl App {
             d.ventana.invoke_cerrar();
         }
         historias::cerrar();
+        actualizar::repintar();
         self.refrescar_perfil();
         self.refrescar_modulos();
         self.refrescar_chats();
@@ -2317,6 +2369,7 @@ impl App {
             let campo = match clave {
                 "zumbido_abrir" => &mut p.zumbido_abrir,
                 "zumbido_grupos" => &mut p.zumbido_grupos,
+                "buscar_actualizaciones" => &mut p.buscar_actualizaciones,
                 "stickers_siempre" => &mut p.stickers_siempre,
                 "barra_formato" => &mut p.barra_formato,
                 "avisar_escribiendo" => &mut p.avisar_escribiendo,

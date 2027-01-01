@@ -2,6 +2,7 @@
 // (`VentanaConversacion` con `lite: true`), con estas piezas alrededor: a la izquierda el perfil,
 // el buscador y los chats de todas las cuentas; arriba las pestañas; abajo las cuentas.
 
+import { Actualizacion, TiraActualizacion } from "actualizar.slint";
 import { ListaResultados, FilaResultado } from "busqueda.slint";
 import { ListView, LineEdit } from "std-widgets.slint";
 import { Avatar, Estilo, Etiqueta, Foto, IconoGrupo, IconoBot, IconoSilencio, Punto } from "comunes.slint";
@@ -360,6 +361,8 @@ if !c.silenciado: Menu {
                 root.pulsar-resultado(i);
             }
         }
+
+        if Actualizacion.tira: TiraActualizacion { }
     }
 }
 

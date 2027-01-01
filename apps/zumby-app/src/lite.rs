@@ -49,6 +49,7 @@ impl Lite {
         let ventana = VentanaConversacion::new()?;
         crate::paquetes::vestir(&ventana);
         crate::fotos::vestir(&ventana);
+        crate::actualizar::vestir(&ventana);
         ventana.set_lite(true);
         ventana.set_hay_conversacion(false);
         ventana.set_parpadeo(true);

@@ -8,8 +8,8 @@
 # ~/.config/zumby/dev.env y quedan dentro del módulo, como en cualquier cliente de Telegram.
 # Compila en target/dist, aparte de lo de desarrollo: así no se tocan los binarios de una Zumby abierta.
 #
-# Firma «ad hoc» (sin certificado de Apple, CLAUDE.md §16). La primera vez hay que permitirla en
-# Ajustes del Sistema › Privacidad y seguridad.
+# Se firma con un certificado propio (crear-certificado.sh), no de Apple (CLAUDE.md §16): la primera vez
+# hay que permitirla en Ajustes del Sistema › Privacidad y seguridad.
 set -eu
 
 [ "$(uname)" = Darwin ] || { echo "Solo en macOS"; exit 1; }
@@ -37,6 +37,9 @@ if [ -z "${ZUMBY_TG_API_ID:-}" ] || [ -z "${ZUMBY_TG_API_HASH:-}" ]; then
     set +a
 fi
 [ -n "${ZUMBY_TG_API_ID:-}" ] && [ -n "${ZUMBY_TG_API_HASH:-}" ] || { echo "Faltan las credenciales de Telegram"; exit 1; }
+
+# Sin ella, esta versión no podría actualizarse nunca.
+[ -s crates/zumby-actualizar/clave.pub ] || { echo "Falta la clave de las actualizaciones (herramientas/crear-clave.sh)"; exit 1; }
 
 # ── Compilar ──
 export MACOSX_DEPLOYMENT_TARGET=$MINIMO
@@ -96,14 +99,31 @@ echo 'NSMicrophoneUsageDescription = "Zumby uses the microphone to record voice 
 plutil -lint -s "$C/Info.plist"
 
 # ── Firmar, de dentro afuera ──
-codesign --force --sign - "$C/Frameworks/$DYLIB"
+# El certificado va en un llavero temporal. codesign solo mira en los de la lista del usuario: se le da
+# otra carpeta de usuario para no tocar la de verdad.
+sh herramientas/crear-certificado.sh
+P12="$HOME/.config/zumby/firma-mac.p12"
+FIRMA=$(mktemp -d)
+LLAVERO="$FIRMA/firma.keychain-db"
+trap 'security delete-keychain "$LLAVERO" 2>/dev/null; rm -rf "$FIRMA"' EXIT
+mkdir -p "$FIRMA/Library/Preferences"
+security create-keychain -p zumby "$LLAVERO"
+security unlock-keychain -p zumby "$LLAVERO"
+security import "$P12" -k "$LLAVERO" -P zumby -T /usr/bin/codesign >/dev/null
+security set-key-partition-list -S apple-tool:,apple: -s -k zumby "$LLAVERO" >/dev/null 2>&1
+HOME="$FIRMA" security list-keychains -d user -s "$LLAVERO"
+QUIEN=$(security find-identity -p codesigning "$LLAVERO" | awk '/"Zumby"/ {print $2; exit}')
+[ -n "$QUIEN" ] || { echo "No se encuentra el certificado"; exit 1; }
+firmar() { HOME="$FIRMA" codesign --force --sign "$QUIEN" --keychain "$LLAVERO" --timestamp=none "$@"; }
+firmar "$C/Frameworks/$DYLIB"
 for b in zumby-web zumby-mod-telegram zumby-mod-signal zumby-ffmpeg; do
-    codesign --force --sign - --identifier "dev.klausus.$b" "$C/MacOS/$b"
+    firmar --identifier "dev.klausus.$b" "$C/MacOS/$b"
 done
-codesign --force --sign - "$APP"
+firmar "$APP"
 
 # ── Comprobar ──
 codesign --verify --deep --strict "$APP"
+codesign -d -r- "$APP" 2>&1 | grep -q "certificate leaf" || { echo "No lleva el certificado"; exit 1; }
 for f in "$C/MacOS"/* "$C/Frameworks"/*; do
     V=$(otool -l "$f" | awk '/LC_BUILD_VERSION/ {b=1} b && /minos/ {print $2; exit}')
     case "$V" in 1[0-3].*) ;; *) echo "$(basename "$f") pide macOS $V"; exit 1 ;; esac
@@ -115,7 +135,7 @@ done
 
 # ── El .dmg ──
 MONTAJE=$(mktemp -d)
-trap 'rm -rf "$MONTAJE"' EXIT
+trap 'security delete-keychain "$LLAVERO" 2>/dev/null; rm -rf "$FIRMA" "$MONTAJE"' EXIT
 cp -R "$APP" "$MONTAJE/"
 ln -s /Applications "$MONTAJE/Applications"
 cat >"$MONTAJE/Cómo abrirla la primera vez.txt" <<FIN

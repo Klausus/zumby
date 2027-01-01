@@ -6,6 +6,7 @@ import { AboutSlint, ComboBox, LineEdit, Palette, ScrollView } from "std-widgets
 import { LogoZumby,
     BarraTitulo, BotonPrincipal, BotonSecundario, Casilla, Estilo, Interruptor, MarcoVentana, Opcion,
 } from "comunes.slint";
+import { Actualizacion, BloqueActualizacion } from "actualizar.slint";
 
 export struct CuentaAjustes {
     id: string,
@@ -732,6 +733,7 @@ export component VentanaAjustes inherits Window {
     // Abrirse al iniciar sesión (solo instalada, y de momento en macOS).
     in property <bool> puede-al-iniciar;
     in property <bool> al-iniciar;
+    in property <bool> buscar-actualizaciones;
     in property <string> version;
     in property <bool> hay-licencias;
     callback abrir-licencias();
@@ -853,7 +855,7 @@ export component VentanaAjustes inherits Window {
 
                         Text {
                             text: [
-                                @tr("El idioma y cómo se abren los vídeos."),
+                                @tr("El idioma, las actualizaciones y los vídeos."),
                                 @tr("Cómo se ven las conversaciones, los emojis y los zumbidos."),
                                 @tr("Cada cuenta se ejecuta en su propio proceso. Un módulo desactivado o una cuenta en pausa no se ejecutan ni consumen memoria."),
                                 @tr("Cómo te avisa Zumby de los mensajes nuevos."),
@@ -933,6 +935,31 @@ export component VentanaAjustes inherits Window {
                                             }
                                         }
                                     }
+                                }
+
+                                if Actualizacion.disponible: VerticalLayout {
+                                    spacing: 8px;
+                                    padding-bottom: 8px;
+                                    Subtitulo {
+                                        text: @tr("Actualizaciones");
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        Casilla {
+                                            texto: @tr("Buscarlas y descargarlas solas, una vez al día");
+                                            marcada: root.buscar-actualizaciones;
+                                            cambiada(m) => {
+                                                root.marcar("buscar_actualizaciones", m);
+                                            }
+                                        }
+                                    }
+
+                                    Nota {
+                                        text: @tr("Tienes la {}. Solo se instalan versiones más nuevas, con nuestra firma y del repositorio oficial de Zumby en GitHub, y cuando tú lo digas.", root.version);
+                                    }
+
+                                    BloqueActualizacion { }
                                 }
 
                                 Subtitulo {

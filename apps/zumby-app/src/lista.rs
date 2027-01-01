@@ -66,6 +66,8 @@ pub struct Preferencias {
     /// Los botones de las ventanas: "izquierda" (tres círculos, como en macOS), "derecha" (como en
     /// Windows y Linux) o vacío, como en el sistema.
     pub botones: String,
+    /// Buscar actualizaciones al arrancar y cada día (`actualizar.rs`).
+    pub buscar_actualizaciones: bool,
     /// Ya se ha puesto Zumby a abrirse al iniciar sesión la primera vez (o lo ha decidido el usuario):
     /// si se quita, no se vuelve a poner.
     pub al_iniciar_puesto: bool,
@@ -148,6 +150,7 @@ impl Default for Preferencias {
             compartir_mensaje: true,
             imagenes_lista: false,
             botones: String::new(),
+            buscar_actualizaciones: true,
             al_iniciar_puesto: false,
             sobre_mi: BTreeMap::new(),
             emoticonos: true,

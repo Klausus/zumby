@@ -35,7 +35,18 @@ pub fn registrar_en_fichero() {
     use std::os::fd::AsRawFd;
     let Some(carpeta) = dirs::home_dir().map(|h| h.join("Library/Logs/Zumby")) else { return };
     let _ = std::fs::create_dir_all(&carpeta);
-    let ruta = carpeta.join("zumby.log");
+    // Las pruebas de las actualizaciones no tocan el registro de la app instalada.
+    let carpeta = if cfg!(feature = "actualizar-pruebas") {
+        let Some(datos) = std::env::args().skip_while(|a| a != "--datos").nth(1) else { return };
+        PathBuf::from(datos)
+    } else {
+        carpeta
+    };
+    let ruta = if cfg!(feature = "actualizar-pruebas") {
+        carpeta.join(format!("registro-{}.log", std::process::id()))
+    } else {
+        carpeta.join("zumby.log")
+    };
     let _ = std::fs::rename(&ruta, carpeta.join("zumby-anterior.log"));
     if let Ok(f) = std::fs::File::create(&ruta) {
         // SAFETY: los dos descriptores están abiertos; el de errores pasa a ser una copia del fichero.

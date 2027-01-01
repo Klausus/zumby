@@ -511,8 +511,8 @@ msgstr "The file is too big."
 msgid "El grupo se quita de Zumby y de tus demás dispositivos, y se borra lo que hay guardado aquí."
 msgstr "The group is removed from Zumby and your other devices, and what is saved here is deleted."
 
-msgid "El idioma y cómo se abren los vídeos."
-msgstr "The language and how videos open."
+msgid "El idioma, las actualizaciones y los vídeos."
+msgstr "Language, updates and videos."
 
 msgid "El micrófono no responde: {e}"
 msgstr "The microphone isn't responding: {e}"
@@ -2402,6 +2402,66 @@ msgid "Abrir Ajustes del Sistema"
 msgstr "Open System Settings"
 
 # Lo que escriben el núcleo y los módulos, que se traduce al mostrarlo.
+
+msgid "Actualizaciones"
+msgstr "Updates"
+
+msgid "Buscar ahora"
+msgstr "Check now"
+
+msgid "Buscarlas y descargarlas solas, una vez al día"
+msgstr "Check for and download them automatically, once a day"
+
+msgid "Descargando Zumby {v}… {} %"
+msgstr "Downloading Zumby {v}… {}%"
+
+msgid "Descargarla de la web"
+msgstr "Download it from the website"
+
+msgid "Lo publicado no lleva una firma válida de Zumby: no se instala nada."
+msgstr "What's been published doesn't have a valid Zumby signature, so nothing will be installed."
+
+msgid "La descarga no viene del repositorio oficial de Zumby: no se instala."
+msgstr "The download doesn't come from Zumby's official repository, so it won't be installed."
+
+msgid "Luego"
+msgstr "Later"
+
+msgid "No se ha podido actualizar: {e}"
+msgstr "Couldn't update: {e}"
+
+msgid "No se ha podido buscar. Revisa la conexión y prueba otra vez."
+msgstr "Couldn't check for updates. Check your connection and try again."
+
+msgid "No se ha podido guardar la actualización: {e}"
+msgstr "Couldn't save the update: {e}"
+
+msgid "Preparando Zumby {v}…"
+msgstr "Preparing Zumby {v}…"
+
+msgid "Reiniciar y actualizar"
+msgstr "Restart and update"
+
+msgid "Tienes la {}. Solo se instalan versiones más nuevas, con nuestra firma y del repositorio oficial de Zumby en GitHub, y cuando tú lo digas."
+msgstr "You have {}. Only newer versions, signed by us and from Zumby's official GitHub repository, are installed, and only when you say so."
+
+msgid "Tienes la última versión."
+msgstr "You have the latest version."
+
+msgid "Zumby no está instalada"
+msgstr "Zumby isn't installed"
+
+msgid "Zumby {v} está lista."
+msgstr "Zumby {v} is ready."
+
+msgid "Zumby {} no se ha podido poner y se ha vuelto a la {}."
+msgstr "Zumby {} couldn't be installed, so you're back on {}."
+
+msgid "lo descargado no es la versión anunciada"
+msgstr "the download isn't the version that was announced"
+
+msgid "no hay permiso para cambiarla donde está"
+msgstr "Zumby doesn't have permission to replace itself where it is"
 
 msgctxt "modulo"
 msgid "no se encuentra a alguien de los que has elegido; vuelve a elegir quién puede verlo"

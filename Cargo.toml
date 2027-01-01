@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/zumby-protocol",
     "crates/zumby-core",
+    "crates/zumby-actualizar",
     "crates/zumby-previas",
     "crates/zumby-i18n",
     "crates/zumby-i18n-macro",

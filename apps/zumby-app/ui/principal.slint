@@ -4,6 +4,7 @@
 //
 // Es una vista "tonta": Rust le da las filas ya filtradas y agrupadas (`src/lista.rs`).
 
+import { Actualizacion, TiraActualizacion } from "actualizar.slint";
 import { FilaEstado, ListaEstados } from "estados.slint";
 import { ListaResultados, FilaResultado } from "busqueda.slint";
 import { ListView, Palette } from "std-widgets.slint";
@@ -871,6 +872,8 @@ if !fila.silenciado: Menu {
                     root.descubrir(buscador.texto);
                 }
             }
+
+            if Actualizacion.tira: TiraActualizacion { }
 
             // Estado de los módulos.
             Rectangle {

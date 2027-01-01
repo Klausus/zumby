@@ -1,0 +1,160 @@
+// Actualizaciones (actualizar.rs): el bloque de Ajustes › General y la tira de la lista de chats.
+
+import { BotonPrincipal, BotonSecundario, Estilo } from "comunes.slint";
+
+export global Actualizacion {
+    // Solo la app instalada (de momento, en macOS).
+    in property <bool> disponible;
+    // "", "buscando", "al-dia", "descargando", "lista", "preparando" o "error".
+    in property <string> fase;
+    in property <string> version;
+    in property <string> texto;
+    in property <float> avance;
+    in property <[string]> novedades;
+    // Tras un fallo: ofrecer bajarla a mano.
+    in property <bool> desde-la-web;
+    // Enseñar la tira de la lista.
+    in property <bool> tira;
+    callback buscar();
+    callback instalar();
+    callback ocultar();
+    callback abrir-web();
+}
+
+// Cómo va, las novedades y el botón que toque.
+export component BloqueActualizacion inherits VerticalLayout {
+    property <bool> ocupada: Actualizacion.fase == "buscando" || Actualizacion.fase == "descargando" || Actualizacion.fase == "preparando";
+    spacing: 8px;
+    if Actualizacion.texto != "": Text {
+        text: Actualizacion.texto;
+        wrap: word-wrap;
+        font-weight: Actualizacion.fase == "lista" ? 600 : 400;
+        color: Actualizacion.fase == "error" ? #b02a2f : Estilo.texto;
+    }
+
+    if Actualizacion.fase == "descargando": Rectangle {
+        height: 6px;
+        border-radius: 3px;
+        background: #dbe6f3;
+        Rectangle {
+            x: 0;
+            width: parent.width * Actualizacion.avance;
+            border-radius: 3px;
+            background: Estilo.acento;
+        }
+    }
+
+    if Actualizacion.fase == "lista": VerticalLayout {
+        spacing: 3px;
+        for n in Actualizacion.novedades: HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: "•";
+                color: Estilo.secundario;
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: n;
+                wrap: word-wrap;
+                color: Estilo.secundario;
+            }
+        }
+    }
+
+    if !root.ocupada: HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        if Actualizacion.fase == "lista": BotonPrincipal {
+            texto: @tr("Reiniciar y actualizar");
+            height: 28px;
+            clicked => {
+                Actualizacion.instalar();
+            }
+        }
+
+        if Actualizacion.fase != "lista": BotonSecundario {
+            texto: @tr("Buscar ahora");
+            clicked => {
+                Actualizacion.buscar();
+            }
+        }
+
+        if Actualizacion.desde-la-web: BotonSecundario {
+            texto: @tr("Descargarla de la web");
+            clicked => {
+                Actualizacion.abrir-web();
+            }
+        }
+    }
+}
+
+// En la lista de chats, cuando ya está descargada.
+export component TiraActualizacion inherits Rectangle {
+    height: 36px;
+    background: #e9f6ec;
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: #bfe0c6;
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 6px;
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            text: Actualizacion.texto;
+            color: #1f6b32;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if Actualizacion.fase == "lista": Text {
+            text: @tr("Reiniciar y actualizar");
+            color: zona.has-hover ? Estilo.titulo : Estilo.acento;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+            accessible-role: button;
+            accessible-label: self.text;
+            accessible-action-default => {
+                Actualizacion.instalar();
+            }
+            zona := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    Actualizacion.instalar();
+                }
+            }
+        }
+
+        // «Luego»: vuelve a salir al abrir Zumby otra vez.
+        if Actualizacion.fase == "lista": Rectangle {
+            width: 24px;
+            accessible-role: button;
+            accessible-label: @tr("Luego");
+            accessible-action-default => {
+                Actualizacion.ocultar();
+            }
+            Path {
+                width: 8px;
+                height: 8px;
+                viewbox-width: 8;
+                viewbox-height: 8;
+                commands: "M 1 1 L 7 7 M 7 1 L 1 7";
+                stroke: cerrar.has-hover ? Estilo.texto : Estilo.secundario;
+                stroke-width: 1.3px;
+            }
+
+            cerrar := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    Actualizacion.ocultar();
+                }
+            }
+        }
+    }
+}

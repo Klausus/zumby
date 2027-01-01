@@ -37,6 +37,7 @@ impl Ajustes {
         let ventana = VentanaAjustes::new()?;
         crate::paquetes::vestir(&ventana);
         crate::fotos::vestir(&ventana);
+        crate::actualizar::vestir(&ventana);
         let a = Rc::new(Self {
             ventana,
             reloj: Timer::default(),
@@ -50,7 +51,7 @@ impl Ajustes {
         v.set_hay_contador(cfg!(target_os = "macos"));
         v.set_sistema_disponible(crate::avisos::sistema_disponible());
         v.set_render_actual(app.render_actual.as_str().into());
-        v.set_version(env!("CARGO_PKG_VERSION").into());
+        v.set_version(crate::VERSION.into());
         v.set_hay_licencias(licencias().is_file());
         v.set_carpeta_datos(app.datos.display().to_string().into());
         crate::paquetes::conectar(v, app);
@@ -232,6 +233,7 @@ impl Ajustes {
             v.set_al_iniciar(al_iniciar == Some(true));
             v.set_sistema_denegado(crate::sistema::notificaciones_denegadas());
             self.mirar_permiso();
+            v.set_buscar_actualizaciones(p.buscar_actualizaciones);
             v.set_video(p.video.as_str().into());
             v.set_imagenes(p.imagenes.as_str().into());
             v.set_imagenes_lista(p.imagenes_lista);

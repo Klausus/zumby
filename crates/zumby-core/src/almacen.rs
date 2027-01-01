@@ -336,6 +336,12 @@ impl Almacen {
         Ok(self.db.query_row("SELECT valor FROM ajustes WHERE clave = ?1", [clave], |f| f.get(0)).optional()?)
     }
 
+    /// La deja como si la hubiera cambiado una versión más nueva de Zumby (pruebas de la vuelta atrás).
+    #[doc(hidden)]
+    pub fn como_de_otra_version(&self, version: i64) -> Result<(), AlmacenError> {
+        Ok(self.db.pragma_update(None, "user_version", version)?)
+    }
+
     pub fn poner_ajuste(&self, clave: &str, valor: &str) -> Result<(), AlmacenError> {
         self.db.execute("INSERT OR REPLACE INTO ajustes (clave, valor) VALUES (?1, ?2)", [clave, valor])?;
         Ok(())
