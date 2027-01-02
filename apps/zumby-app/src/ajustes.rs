@@ -49,6 +49,7 @@ impl Ajustes {
         v.set_video_integrado_disponible(!cfg!(target_os = "linux"));
         v.set_wayland(crate::es_wayland());
         v.set_hay_contador(cfg!(target_os = "macos"));
+        v.set_hay_barra(cfg!(target_os = "macos"));
         v.set_sistema_disponible(crate::avisos::sistema_disponible());
         v.set_render_actual(app.render_actual.as_str().into());
         v.set_version(crate::VERSION.into());
@@ -234,6 +235,7 @@ impl Ajustes {
             v.set_sistema_denegado(crate::sistema::notificaciones_denegadas());
             self.mirar_permiso();
             v.set_buscar_actualizaciones(p.buscar_actualizaciones);
+            v.set_icono_barra(p.icono_barra);
             v.set_video(p.video.as_str().into());
             v.set_imagenes(p.imagenes.as_str().into());
             v.set_imagenes_lista(p.imagenes_lista);

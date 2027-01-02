@@ -146,15 +146,18 @@ impl Lite {
             let con = con.clone();
             move |cuenta| con(&|_, app| app.pulsar_modulo(&cuenta))
         });
-        v.window().on_close_requested(|| {
-            let _ = slint::quit_event_loop();
-            slint::CloseRequestResponse::HideWindow
+        v.window().on_close_requested({
+            let con = con.clone();
+            move || {
+                con(&|_, app| app.cerrar_lista());
+                slint::CloseRequestResponse::HideWindow
+            }
         });
     }
 
     /// Botones de la barra de título. Cada `Conversacion` montada pone los suyos, así que se
-    /// vuelven a poner después de montarla: cerrar la ventana lite cierra la app, como la lista.
-    fn poner_marco(&self, _app: &Rc<App>) {
+    /// vuelven a poner después de montarla: cerrar la ventana lite es como cerrar la lista.
+    fn poner_marco(&self, app: &Rc<App>) {
         let v = &self.ventana;
         let debil = v.as_weak();
         v.on_arrastrar(move || {
@@ -174,9 +177,34 @@ impl Lite {
                 v.window().set_minimized(true);
             }
         });
-        v.on_cerrar(|| {
-            let _ = slint::quit_event_loop();
+        let app = Rc::downgrade(app);
+        v.on_cerrar(move || {
+            if let Some(app) = app.upgrade() {
+                app.cerrar_lista();
+            }
         });
+    }
+
+    pub fn a_la_vista(&self) -> bool {
+        self.ventana.window().is_visible()
+    }
+
+    /// Cierra la ventana sin cerrar Zumby. Las pestañas se recuerdan, pero la activa se desmonta: con
+    /// la ventana cerrada no hay nada sonando ni moviéndose, y lo que llegue no cuenta como leído.
+    pub fn esconder(&self, app: &App) {
+        let _ = self.ventana.hide();
+        if let Some(c) = self.conversacion() {
+            app.parar_nota_de(&c.cuenta, &c.chat);
+        }
+        self.desmontar(app);
+    }
+
+    /// La enseña otra vez, con la pestaña que había.
+    pub fn traer(&self, app: &Rc<App>) {
+        if let Some(i) = self.activa.get() {
+            self.activar(app, i);
+        }
+        crate::bandeja::traer(&self.ventana);
     }
 
     pub fn mostrar(&self) {
@@ -252,6 +280,10 @@ impl Lite {
 
     /// Vuelve a poner la pestaña activa, para cambiar de idioma.
     pub fn volver_a_montar(&self, app: &Rc<App>) {
+        // Cerrada no hay ninguna montada: se montará al abrirla.
+        if !self.a_la_vista() {
+            return;
+        }
         let Some(i) = self.activa.get() else { return };
         self.desmontar(app);
         self.activar(app, i);
@@ -373,6 +405,9 @@ impl Lite {
     pub fn zumbido(&self, app: &Rc<App>, cuenta: &str, chat: &str, tipo: ChatKind) {
         if self.anadir(app, cuenta, chat).is_none() {
             return;
+        }
+        if !self.a_la_vista() {
+            self.traer(app);
         }
         if self.activa.get().is_none() {
             let i = self.indice(cuenta, chat).unwrap_or_default();

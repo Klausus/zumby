@@ -121,6 +121,9 @@ msgstr "Open the conversation if it is closed"
 msgid "Abrir los vídeos"
 msgstr "Open videos"
 
+msgid "Abrir Zumby"
+msgstr "Open Zumby"
+
 msgid "Aceptar"
 msgstr "OK"
 
@@ -144,6 +147,15 @@ msgstr "Fit"
 
 msgid "Ajustes"
 msgstr "Settings"
+
+msgid "Ajustes..."
+msgstr "Settings..."
+
+msgid "Al cerrar la lista se cierra Zumby."
+msgstr "Closing the list quits Zumby."
+
+msgid "Al cerrar la lista, Zumby sigue abierta y te avisa de los mensajes. Para salir, usa el menú del icono o ⌘Q."
+msgstr "When you close the list, Zumby stays open and notifies you of new messages. To quit, use the icon's menu or ⌘Q."
 
 msgid "Alguien"
 msgstr "Someone"
@@ -195,6 +207,9 @@ msgstr "Add account"
 
 msgid "Añadir…"
 msgstr "Add…"
+
+msgid "Barra de menús"
+msgstr "Menu bar"
 
 msgid "Bot"
 msgstr "Bot"
@@ -994,6 +1009,9 @@ msgstr "{} module · {} · not running"
 msgid "Módulos y cuentas"
 msgstr "Modules and accounts"
 
+msgid "Mostrar el icono de Zumby"
+msgstr "Show the Zumby icon"
+
 msgid "N"
 msgstr "B"
 
@@ -1455,6 +1473,9 @@ msgstr "It appears at the bottom right without taking the focus and closes itsel
 
 msgid "Salir"
 msgstr "Leave"
+
+msgid "Salir de Zumby"
+msgstr "Quit Zumby"
 
 msgid "Salir del grupo"
 msgstr "Leave the group"

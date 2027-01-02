@@ -81,6 +81,7 @@ mod ajustes;
 mod albumes;
 mod animacion;
 mod avisos;
+mod bandeja;
 mod bienvenida;
 mod bots;
 mod busqueda;
@@ -357,6 +358,8 @@ pub struct App {
     repintar_lista: Timer,
     /// Cada 30 s: los «en línea» caducan y el «Visto hace 5 min» cambia.
     reloj_presencia: Timer,
+    /// El icono de la barra de menús, si está puesto.
+    bandeja: RefCell<Option<IconoBandeja>>,
     /// El número del Dock que se ha puesto (sin leer).
     contador: Cell<u64>,
     /// Chats en línea la última vez que se pintó la lista (para repintarla solo si cambian).
@@ -426,13 +429,16 @@ fn conectar_principal(app: &Rc<App>) {
         let con = con.clone();
         move || con(&|app| alternar_maximizada(app.principal.window()))
     });
-    // Cerrar la lista de contactos cierra la app.
-    p.on_cerrar(|| {
-        let _ = slint::quit_event_loop();
+    p.on_cerrar({
+        let con = con.clone();
+        move || con(&|app| app.cerrar_lista())
     });
-    p.window().on_close_requested(|| {
-        let _ = slint::quit_event_loop();
-        slint::CloseRequestResponse::HideWindow
+    p.window().on_close_requested({
+        let con = con.clone();
+        move || {
+            con(&|app| app.cerrar_lista());
+            slint::CloseRequestResponse::HideWindow
+        }
     });
     p.on_abrir({
         let con = con.clone();
@@ -514,14 +520,7 @@ fn conectar_principal(app: &Rc<App>) {
     });
     p.on_cambiar_estado({
         let con = con.clone();
-        move |estado| {
-            con(&|app| {
-                app.prefs.borrow_mut().estado = estado.to_string();
-                app.guardar_preferencias();
-                app.refrescar_perfil();
-                perfil::poner_en_linea(app);
-            })
-        }
+        move |estado| con(&|app| app.poner_estado(&estado))
     });
     p.on_mensaje_personal_editado({
         let con = con.clone();
@@ -730,6 +729,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         repintar_lista: Timer::default(),
         reloj_presencia: Timer::default(),
         en_linea_pintados: RefCell::default(),
+        bandeja: RefCell::default(),
         contador: Cell::new(0),
         relevo: RefCell::default(),
     });
@@ -820,6 +820,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     actualizar::empezar(&app);
+    // Con el bucle en marcha: al arrancar, macOS pone los suyos.
+    Timer::single_shot(Duration::ZERO, sistema::atender_a_macos);
+    if let Some(que) = op.accion.as_deref().and_then(|a| a.strip_prefix("bandeja:")) {
+        bandeja::probar(&app, que);
+    }
 
     // Para probar sin ratón: abrir un chat y, si se pide, actuar, capturarlo y salir.
     let _automatico = op.abrir.clone().map(|chat| {
@@ -1185,10 +1190,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
 
     slint::run_event_loop_until_quit()?;
-    // Guarda los borradores de lo que siga abierto.
-    for c in app.conversaciones.borrow().values() {
-        c.guardar_borrador(&app);
-    }
+    app.guardar_borradores();
     APP.with(|a| a.borrow_mut().take());
     // «Reiniciar y actualizar»: la cambia otro proceso cuando este termine.
     #[cfg(target_os = "macos")]
@@ -1209,6 +1211,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 impl App {
+    /// Los de lo que siga abierto, antes de salir.
+    pub fn guardar_borradores(&self) {
+        for c in self.conversaciones.borrow().values() {
+            c.guardar_borrador(self);
+        }
+    }
+
     fn atender(self: &Rc<Self>, aviso: Aviso) {
         match aviso {
             Aviso::Estado { cuenta, estado } => {
@@ -1947,6 +1956,7 @@ impl App {
         let canales = chats.iter().filter(|(_, c)| c.kind == ChatKind::Channel && c.unread > 0).count();
         self.principal.set_canales_sin_leer(canales as i32);
         self.poner_contador(&chats);
+        bandeja::pintar(self, &chats);
         let cuentas: Vec<String> = self.guardadas.borrow().iter().map(|c| c.id.clone()).collect();
         self.principal.set_filtros(ModelRc::new(VecModel::from(lista::filtros(&cuentas, vista.filtro.as_deref()))));
         drop(vista);
@@ -1982,7 +1992,50 @@ impl App {
         } else {
             crate::mostrar(&self.principal)?;
         }
+        bandeja::poner(self);
         Ok(())
+    }
+
+    /// Cerrar la lista (o la ventana del modo lite). Con el icono de la barra de menús Zumby sigue
+    /// abierta; sin él, se cierra.
+    pub fn cerrar_lista(&self) {
+        if self.bandeja.borrow().is_none() {
+            let _ = slint::quit_event_loop();
+            return;
+        }
+        match self.lite() {
+            Some(l) => l.esconder(self),
+            None => {
+                let _ = self.principal.hide();
+            }
+        }
+    }
+
+    /// La lista de chats, delante: desde el icono de la barra de menús, el Dock o al abrir Zumby otra
+    /// vez.
+    pub fn traer_lista(self: &Rc<Self>) {
+        if let Some(w) = self.bienvenida.borrow().as_ref() {
+            return bandeja::traer(w);
+        }
+        match self.lite() {
+            Some(l) => l.traer(self),
+            None => bandeja::traer(&self.principal),
+        }
+    }
+
+    pub fn lista_a_la_vista(&self) -> bool {
+        self.lite().map_or_else(|| self.principal.window().is_visible(), |l| l.a_la_vista())
+    }
+
+    /// Tu estado, desde la lista o desde el icono de la barra de menús.
+    pub fn poner_estado(&self, estado: &str) {
+        self.prefs.borrow_mut().estado = estado.into();
+        self.guardar_preferencias();
+        self.refrescar_perfil();
+        if let Some(b) = self.bandeja.borrow().as_ref() {
+            b.set_estado(estado.into());
+        }
+        perfil::poner_en_linea(self);
     }
 
     /// Crea la ventana lite y la muestra en lugar de la lista de contactos.
@@ -2354,7 +2407,7 @@ impl App {
     }
 
     /// Una casilla de Ajustes.
-    pub fn marcar_ajuste(&self, clave: &str, marcada: bool) {
+    pub fn marcar_ajuste(self: &Rc<Self>, clave: &str, marcada: bool) {
         // Este lo guarda el sistema, no Zumby.
         if clave == "al_iniciar" {
             if let Err(e) = sistema::poner_al_iniciar(marcada) {
@@ -2370,6 +2423,7 @@ impl App {
                 "zumbido_abrir" => &mut p.zumbido_abrir,
                 "zumbido_grupos" => &mut p.zumbido_grupos,
                 "buscar_actualizaciones" => &mut p.buscar_actualizaciones,
+                "icono_barra" => &mut p.icono_barra,
                 "stickers_siempre" => &mut p.stickers_siempre,
                 "barra_formato" => &mut p.barra_formato,
                 "avisar_escribiendo" => &mut p.avisar_escribiendo,
@@ -2395,6 +2449,9 @@ impl App {
             self.refrescar_chats();
         } else if clave == "emoticonos_enviar" {
             emoticonos::ajustar(&self.prefs());
+        }
+        if clave == "icono_barra" {
+            bandeja::poner(self);
         }
         if clave == "imagenes_lista" {
             self.principal.set_imagenes_lista(marcada);

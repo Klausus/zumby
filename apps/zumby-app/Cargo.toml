@@ -29,7 +29,7 @@ rfd = "0.18.0"
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav", "mp3", "vorbis", "flac", "mp4", "symphonia-alac", "symphonia-aiff"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-slint = { version = "1.19.1", features = ["raw-window-handle-06", "unstable-fontique-012", "unstable-winit-030"] }
+slint = { version = "1.19.1", features = ["raw-window-handle-06", "system-tray", "unstable-fontique-012", "unstable-winit-030"] }
 spellbook = "0.4.2"
 thorvg-sys = { version = "0.4.0", default-features = false, features = ["vendored", "lottie"] }
 unicode-normalization = "0.1.26"

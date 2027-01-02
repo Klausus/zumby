@@ -71,6 +71,8 @@ pub struct Preferencias {
     /// Ya se ha puesto Zumby a abrirse al iniciar sesión la primera vez (o lo ha decidido el usuario):
     /// si se quita, no se vuelve a poner.
     pub al_iniciar_puesto: bool,
+    /// El icono de la barra de menús; con él, cerrar la lista no cierra Zumby.
+    pub icono_barra: bool,
     /// Lo último que se sabe del mensaje personal en el servicio, por cuenta.
     pub sobre_mi: BTreeMap<String, String>,
     /// Emoticonos de texto (`emoticonos.rs`): ver `:)` como 🙂, también los de letras (`(L)`), y
@@ -152,6 +154,7 @@ impl Default for Preferencias {
             botones: String::new(),
             buscar_actualizaciones: true,
             al_iniciar_puesto: false,
+            icono_barra: true,
             sobre_mi: BTreeMap::new(),
             emoticonos: true,
             emoticonos_letras: true,
@@ -182,16 +185,18 @@ pub fn es_sala(c: &ChatSummary) -> bool {
 /// (no silenciados), `sin_grupos` (solo conversaciones individuales) o `grupos_pequenos`
 /// (individuales y grupos, sin las salas; un grupo del que no se sabe el tamaño, cuenta).
 pub fn sin_leer(chats: &[(String, ChatSummary)], modo: &str) -> u64 {
-    let cuenta = |(_, c): &&(String, ChatSummary)| {
-        !c.muted
-            && match modo {
-                "no" => false,
-                "sin_grupos" => c.kind == ChatKind::Direct,
-                "grupos_pequenos" => c.kind == ChatKind::Direct || (c.kind == ChatKind::Group && !es_sala(c)),
-                _ => true,
-            }
-    };
-    chats.iter().filter(cuenta).map(|(_, c)| u64::from(c.unread)).sum()
+    chats.iter().filter(|(_, c)| cuenta_para(c, modo)).map(|(_, c)| u64::from(c.unread)).sum()
+}
+
+/// ¿Cuentan los mensajes de este chat?
+pub fn cuenta_para(c: &ChatSummary, modo: &str) -> bool {
+    !c.muted
+        && match modo {
+            "no" => false,
+            "sin_grupos" => c.kind == ChatKind::Direct,
+            "grupos_pequenos" => c.kind == ChatKind::Direct || (c.kind == ChatKind::Group && !es_sala(c)),
+            _ => true,
+        }
 }
 
 impl Preferencias {

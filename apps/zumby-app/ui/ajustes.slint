@@ -733,6 +733,8 @@ export component VentanaAjustes inherits Window {
     // Abrirse al iniciar sesión (solo instalada, y de momento en macOS).
     in property <bool> puede-al-iniciar;
     in property <bool> al-iniciar;
+    in property <bool> hay-barra;
+    in property <bool> icono-barra;
     in property <bool> buscar-actualizaciones;
     in property <string> version;
     in property <bool> hay-licencias;
@@ -934,6 +936,29 @@ export component VentanaAjustes inherits Window {
                                                 root.marcar("al_iniciar", m);
                                             }
                                         }
+                                    }
+                                }
+
+                                if root.hay-barra: VerticalLayout {
+                                    spacing: 8px;
+                                    padding-bottom: 8px;
+                                    Subtitulo {
+                                        text: @tr("Barra de menús");
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        Casilla {
+                                            texto: @tr("Mostrar el icono de Zumby");
+                                            marcada: root.icono-barra;
+                                            cambiada(m) => {
+                                                root.marcar("icono_barra", m);
+                                            }
+                                        }
+                                    }
+
+                                    Nota {
+                                        text: root.icono-barra ? @tr("Al cerrar la lista, Zumby sigue abierta y te avisa de los mensajes. Para salir, usa el menú del icono o ⌘Q.") : @tr("Al cerrar la lista se cierra Zumby.");
                                     }
                                 }
 

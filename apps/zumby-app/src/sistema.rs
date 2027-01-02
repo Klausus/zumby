@@ -65,7 +65,7 @@ mod mac {
     use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
     use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
-    use objc2::{AnyThread, define_class, msg_send};
+    use objc2::{AnyThread, class, define_class, msg_send, sel};
     use objc2_foundation::{NSArray, NSError, NSString};
     use objc2_service_management::{SMAppService, SMAppServiceStatus};
     use objc2_user_notifications::{
@@ -117,6 +117,82 @@ mod mac {
             }
         }
     );
+
+    define_class!(
+        // SAFETY: NSObject no pide nada a sus subclases, y esta no tiene `Drop`.
+        #[unsafe(super(NSObject))]
+        #[name = "ZumbyAplicacion"]
+        struct Aplicacion;
+
+        impl Aplicacion {
+            // Pulsar el icono del Dock o abrir Zumby cuando ya lo está: la lista puede estar cerrada.
+            #[unsafe(method(volver:respuesta:))]
+            fn volver(&self, _: &NSObject, _: &NSObject) {
+                let _ = slint::invoke_from_event_loop(|| {
+                    if let Some(app) = crate::APP.with(|a| a.borrow().clone()) {
+                        eprintln!("[zumby] abierta otra vez: la lista, delante");
+                        app.traer_lista();
+                    }
+                });
+            }
+
+            // ⌘Q o apagar el equipo: el proceso termina aquí, sin volver a `main`.
+            #[unsafe(method(terminar:))]
+            fn terminar(&self, _: &NSObject) {
+                crate::APP.with(|a| {
+                    if let Ok(app) = a.try_borrow()
+                        && let Some(app) = app.as_ref()
+                    {
+                        app.guardar_borradores();
+                    }
+                });
+            }
+        }
+    );
+
+    /// Lo que hace ⌘Q, para probarlo. Con retraso: como desde el menú, fuera de las llamadas de winit.
+    pub fn terminar() {
+        // SAFETY: desde el hilo principal.
+        unsafe {
+            let app: Retained<NSObject> = msg_send![class!(NSApplication), sharedApplication];
+            let _: () = msg_send![&*app, performSelector: sel!(terminate:),
+                withObject: std::ptr::null::<NSObject>(), afterDelay: 0.1_f64];
+        }
+    }
+
+    /// Lo que macOS le dice a la app. Además, le pide que no la duerma con las ventanas cerradas: los
+    /// mensajes llegarían tarde.
+    pub fn atender_a_macos() {
+        thread_local! {
+            // Ni el gestor de sucesos ni el centro de avisos lo retienen.
+            static APLICACION: Retained<Aplicacion> = {
+                // SAFETY: `init` de NSObject.
+                unsafe { msg_send![Aplicacion::alloc(), init] }
+            };
+        }
+        // «aevt» y «rapp»: volver a abrir la app.
+        const CLASE: u32 = u32::from_be_bytes(*b"aevt");
+        const VOLVER: u32 = u32::from_be_bytes(*b"rapp");
+        /// `NSActivityUserInitiatedAllowingIdleSystemSleep`: el equipo sí se puede dormir.
+        const ACTIVIDAD: u64 = 0x00EF_FFFF;
+        // SAFETY: las firmas son las de Foundation, en el hilo principal. El objeto vive lo que el
+        // hilo, y los métodos existen en su clase.
+        APLICACION.with(|a| unsafe {
+            let sucesos: Retained<NSObject> = msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
+            let _: () = msg_send![&*sucesos, setEventHandler: &**a, andSelector: sel!(volver:respuesta:),
+                forEventClass: CLASE, andEventID: VOLVER];
+            let avisos: Retained<NSObject> = msg_send![class!(NSNotificationCenter), defaultCenter];
+            let nombre = NSString::from_str("NSApplicationWillTerminateNotification");
+            let _: () = msg_send![&*avisos, addObserver: &**a, selector: sel!(terminar:), name: &*nombre,
+                object: std::ptr::null::<NSObject>()];
+            let proceso: Retained<NSObject> = msg_send![class!(NSProcessInfo), processInfo];
+            let motivo = NSString::from_str("Recibir mensajes");
+            let actividad: Retained<NSObject> =
+                msg_send![&*proceso, beginActivityWithOptions: ACTIVIDAD, reason: &*motivo];
+            // Hasta que se cierre Zumby.
+            std::mem::forget(actividad);
+        });
+    }
 
     /// Prepara las notificaciones y, la primera vez, macOS pregunta si se permiten. `listo` recibe si
     /// se puede (desde otro hilo).
@@ -228,6 +304,7 @@ pub use mac::*;
 
 #[cfg(not(target_os = "macos"))]
 mod otros {
+    pub fn atender_a_macos() {}
     pub fn preparar_notificaciones(listo: impl Fn(bool) + Send + 'static) {
         listo(true);
     }

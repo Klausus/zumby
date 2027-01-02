@@ -1,0 +1,101 @@
+// El icono de la barra de menús (`src/bandeja.rs`). Su menú es el del sistema.
+import { Palette } from "std-widgets.slint";
+
+export struct ChatBandeja {
+    cuenta: string,
+    chat: string,
+    titulo: string,
+}
+
+export component IconoBandeja inherits SystemTrayIcon {
+    // El mismo dibujo, para una barra oscura y para una clara.
+    in property <image> blanco;
+    in property <image> negro;
+    // Los mensajes sin leer, al lado del icono.
+    in property <string> numero;
+    in property <string> estado;
+    // Los que tienen mensajes sin leer, unos pocos.
+    in property <[ChatBandeja]> chats;
+
+    callback abrir();
+    callback abrir-chat(string, string);
+    callback poner-estado(string);
+    callback ajustes();
+    callback salir();
+
+    icon: Palette.color-scheme == ColorScheme.dark ? root.blanco : root.negro;
+    tooltip: "Zumby";
+    title: root.numero;
+
+    Menu {
+        MenuItem {
+            title: @tr("Abrir Zumby");
+            activated => {
+                root.abrir();
+            }
+        }
+
+        MenuSeparator { }
+
+        for c in root.chats: MenuItem {
+            title: c.titulo;
+            activated => {
+                root.abrir-chat(c.cuenta, c.chat);
+            }
+        }
+
+        if root.chats.length > 0: MenuSeparator { }
+
+        MenuItem {
+            title: @tr("Disponible");
+            checkable: true;
+            checked: root.estado == "disponible";
+            activated => {
+                root.poner-estado("disponible");
+            }
+        }
+
+        MenuItem {
+            title: @tr("Ausente");
+            checkable: true;
+            checked: root.estado == "ausente";
+            activated => {
+                root.poner-estado("ausente");
+            }
+        }
+
+        MenuItem {
+            title: @tr("Ocupado");
+            checkable: true;
+            checked: root.estado == "ocupado";
+            activated => {
+                root.poner-estado("ocupado");
+            }
+        }
+
+        MenuItem {
+            title: @tr("Sin conexión");
+            checkable: true;
+            checked: root.estado == "invisible";
+            activated => {
+                root.poner-estado("invisible");
+            }
+        }
+
+        MenuSeparator { }
+
+        MenuItem {
+            title: @tr("Ajustes...");
+            activated => {
+                root.ajustes();
+            }
+        }
+
+        MenuItem {
+            title: @tr("Salir de Zumby");
+            activated => {
+                root.salir();
+            }
+        }
+    }
+}

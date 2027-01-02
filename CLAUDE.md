@@ -175,7 +175,7 @@ Si la prueba de la fase 0 (§13) sale mal con Slint y con iced, se vuelve a este
 | Corrector ortográfico | `spellbook` (compatible con Hunspell) + diccionarios de LibreOffice (revisar licencias) |
 | Grafemas y emojis | `unicode-segmentation` + datos de emojis de Unicode |
 | Traducciones | `zumby-i18n` (propio, catálogo `.po`; §9) |
-| Bandeja del sistema | la de Slint (feature `system-tray`) o `tray-icon` |
+| Bandeja del sistema | la de Slint (feature `system-tray`; §13, fase 3) |
 | Renderizado | Slint: **software** (modo CPU, por defecto) o **femtovg/OpenGL** (modo GPU), a elección del usuario (§2) |
 | Notificaciones del sistema | macOS, `UNUserNotificationCenter` (`src/sistema.rs`); en los demás, `notify-rust` |
 | Empaquetado y actualizaciones | macOS, `herramientas/empaquetar-macos.sh` (§16); en los demás, `cargo-packager` por probar |
@@ -605,6 +605,11 @@ El código de las pantallas está en `docs/mockup/*.dc.html`. Es HTML con estilo
      - **Contador en el Dock (macOS, 20/12/2026):** número de mensajes sin leer con `NSDockTile setBadgeLabel:` («999+» a partir de mil). Se recalcula al repintar la lista (cada mensaje nuevo y al leer) y solo se toca si cambia. **Ajustes › Notificaciones** (`contador` en `preferencias.json`): **No**; **Sí** (`todos`, los chats no silenciados, como las apps oficiales); **Sí, de las conversaciones individuales y los grupos (sin salas)** (`grupos_pequenos`: sin salas, canales ni bots; un grupo de tamaño desconocido cuenta; por defecto desde el 31/12/2026); **Sí, excepto grupos y salas** (`sin_grupos`: solo conversaciones individuales). Los silenciados no cuentan nunca.
        - Para eso `ChatSummary.members` (participantes de grupos y canales; columna `miembros`, migración 5; un aviso sin el dato no lo borra). **Telegram:** llega con `updateBasicGroup`, `updateSupergroup` y `updateSupergroupFullInfo`; como el de los supergrupos suele venir a 0, tras `list_chats` se pide `getSupergroupFullInfo` de los que falten, de uno en uno, y llega con `chat_updated`.
      - Pendiente: zona de trabajo exacta en Windows (`SPI_GETWORKAREA`) y X11, pulsar la notificación del sistema para abrir el chat, contador en la barra de tareas de Windows (`ITaskbarList3::SetOverlayIcon`) y en Linux.
+     - **Icono en la barra de menús (macOS, 2/1/2027):** `ui/bandeja.slint` y `src/bandeja.rs`, con el `SystemTrayIcon` de Slint (feature `system-tray`). El número es el mismo que el del Dock; en el menú, los últimos 5 chats sin leer, tu estado, Ajustes y Salir.
+       - **Con él, cerrar la lista (o la ventana del modo moderno) no cierra Zumby.** Vuelve desde el icono, el Dock o abriendo Zumby otra vez. Ajustes › General › Barra de menús (`icono_barra`, sí por defecto); sin él, cerrarla cierra la app.
+       - En el modo moderno, al cerrarla se desmonta la pestaña activa (`Lite::esconder`): nada sigue sonando y lo que llegue no cuenta como leído.
+       - `sistema::atender_a_macos`: volver a abrir la app (suceso `rapp`), guardar los borradores con ⌘Q (el proceso acaba sin volver a `main`) y que macOS no la duerma con las ventanas cerradas.
+       - Pruebas: `--accion bandeja:cerrar,abrir,chat,estado=ausente,quitar,poner,cmd-q`, una cada 2 s. El suceso del Dock solo llega dentro de una `.app`.
      - Columna de imágenes con degradado: el contacto (100 px) o el grupo y sus 6 primeros participantes, y la tuya abajo (72 px).
    - **Ajustes (16/12/2026):** `ui/ajustes.slint` (como `Ajustes.dc.html` y `AjustesApariencia.dc.html`) y `src/ajustes.rs`; se abre con el botón de los deslizadores junto al de la persona. Los cambios se guardan en `preferencias.json` y se aplican al momento («Aceptar» solo cierra). Secciones:
      - **General:** «Abrir los vídeos» (§5); VLC sale desactivado si no está instalado y, en Linux, «dentro del chat».
@@ -922,7 +927,7 @@ No se paga a Apple (Developer Program, 99 $/año) ni certificados de firma de Wi
   - Homebrew ya no acepta apps sin notarizar, así que en macOS no es una opción sin pagar a Apple.
 - WebView2 viene con Windows 10/11; el instalador comprueba que esté.
 - Linux: `zumby-web` depende de WebKitGTK; si no está instalado, la app funciona igual y el vídeo y las webs se abren en el navegador del sistema.
-- Pendiente: icono en la bandeja del sistema (`tray-icon`), arranque automático en Windows y Linux, y registro del esquema `zumby://`.
+- Pendiente: icono en la bandeja de Windows y Linux, arranque automático en Windows y Linux, y registro del esquema `zumby://`.
 
 ### Decisiones pendientes (las toma el propietario del proyecto)
 

@@ -1,0 +1,12 @@
+{
+  "es": [
+    "Zumby tiene un icono en la barra de menús, con los mensajes sin leer, los últimos chats y tu estado.",
+    "Al cerrar la lista, Zumby sigue abierta y te avisa de los mensajes. Para salir, usa el menú del icono o ⌘Q. Si prefieres que se cierre como antes, quita el icono en Ajustes › General.",
+    "Arreglado: al salir con ⌘Q se perdía lo que tenías a medio escribir."
+  ],
+  "en": [
+    "Zumby now has a menu bar icon with your unread messages, latest chats and status.",
+    "When you close the list, Zumby stays open and notifies you of new messages. To quit, use the icon's menu or ⌘Q. If you would rather have it quit as before, turn off the icon in Settings › General.",
+    "Fixed: quitting with ⌘Q lost any message you were still writing."
+  ]
+}
